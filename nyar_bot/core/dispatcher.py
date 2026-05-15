@@ -1,4 +1,4 @@
-from commands.dice import handle_dice_command
+from nyar_bot.commands.dice import handle_dice_command
 
 
 def dispatch_message(content: str) -> str:

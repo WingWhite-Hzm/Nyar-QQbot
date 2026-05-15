@@ -1,18 +1,18 @@
-from botpy import Client
-from botpy import Intents
+import botpy
 
+from nyar_bot.bot import NyarClient
 from nyar_bot.config import load_config
 
 
 def main():
     config = load_config()
 
-    intents = Intents.all()
+    intents = botpy.Intents.all()
+    client = NyarClient(intents=intents)
 
-    client = Client(intents=intents)
     client.run(
         appid=config["appid"],
-        secret=config["secret"]
+        secret=config["secret"],
     )
 
 

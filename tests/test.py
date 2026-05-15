@@ -1,26 +1,16 @@
-from ollama import chat
+from nyar_bot.core.dispatcher import dispatch_message
 
-from memory_manager import save_history, load_history
 
-messages = load_history()   # 启动时加载历史
+test_messages = [
+    ".r",
+    ".r 1d100",
+    ".r d10",
+    ".r 2d6+3",
+    ".r 3#1d20",
+    "你好",
+]
 
-# 用户输入
-user_input = input("你: ")
-messages.append({"role": "user", "content": user_input})
-
-# 调用模型（流式）
-stream = chat(model='deepseek-r1:14b', messages=messages, stream=True)
-
-# 收集完整的助手回复
-assistant_reply = ""
-for chunk in stream:
-    content = chunk['message']['content']
-    print(content, end='', flush=True)
-    assistant_reply += content
-print()  # 换行
-
-# 将助手回复加入历史
-messages.append({"role": "assistant", "content": assistant_reply})
-
-# 保存更新后的历史
-save_history(messages)
+for message in test_messages:
+    print("=" * 30)
+    print("输入：", message)
+    print("输出：", dispatch_message(message))
