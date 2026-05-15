@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.pyc
+
+# Virtual environment
+.venv/
+venv/
+env/
+
+# PyCharm
+.idea/
+
+# Secrets
+account.json
+config.json
+.env
+
+# Local data
+data/*.json
+data/*.db
+data/
+logs/
+
+# Test / cache
+.pytest_cache/
+.coverage
+htmlcov/
+merge_file.py
+
+# Ruff / mypy
+.ruff_cache/
+.mypy_cache/
+
+# divided
+chat
+chat_test.py
