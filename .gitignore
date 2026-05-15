@@ -35,5 +35,6 @@ merge_file.py
 .mypy_cache/
 
 # divided
+asset
 chat
 chat_test.py
