@@ -1,6 +1,6 @@
 import botpy
 from botpy import logging
-from botpy.message import C2CMessage, GroupMessage, Message
+from botpy.message import C2CMessage, GroupMessage
 
 from nyar_bot.core.dispatcher import dispatch_message
 
@@ -11,15 +11,6 @@ _log = logging.get_logger()
 class NyarClient(botpy.Client):
     async def on_ready(self):
         _log.info(f"robot 「{self.robot.name}」 on_ready!")
-
-    async def on_at_message_create(self, message: Message):
-        """
-        频道 @ 消息。
-        """
-        reply = dispatch_message(message.content)
-
-        if reply:
-            await message.reply(content=reply)
 
     async def on_group_at_message_create(self, message: GroupMessage):
         """
