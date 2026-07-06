@@ -12,7 +12,10 @@ MAX_DICE_COUNT = 100
 MAX_DICE_FACE = 600
 MAX_ABS_RESULT = 1_000_000
 
-COMMAND_PATTERN = re.compile(r"^[./]?(r|rd)\s*(.*)$", re.IGNORECASE)
+COMMAND_PATTERN = re.compile(
+    r"^[./]?(rd|r)(?=$|\s|[dD0-9()+\-])\s*(.*)$",
+    re.IGNORECASE,
+)
 DICE_PATTERN = re.compile(r"(?<![A-Za-z0-9_])(\d*)d(\d+)(?![A-Za-z0-9_])", re.IGNORECASE)
 ALLOWED_CHARS_PATTERN = re.compile(r"^[0-9dD+\-*/() #\s]+$")
 
