@@ -1,10 +1,15 @@
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, Literal
 
 
+ChatType = Literal["private", "group"]
+
+
+@dataclass(slots=True)
 class MessageContext:
-    raw_content: Any = None
+    """与具体 QQ SDK 解耦的统一消息上下文。"""
 
-    chat_type: str
+    chat_type: ChatType
     event_type: str
 
     chat_id: str
@@ -14,17 +19,18 @@ class MessageContext:
     clean_content: str
 
     message_id: str
-    message_seq: str
-    timestamp: str
+    message_seq: str = ""
+    timestamp: str = ""
 
     group_id: str = ""
     private_id: str = ""
 
     is_at: bool = False
-
     is_admin: bool = False
 
-    attachments: list = []
+    # 每条消息都需要独立列表，避免不同上下文共享附件数据。
+    attachments: list[Any] = field(default_factory=list)
+    raw_content: Any = None
 
     def is_private_chat(self) -> bool:
         return self.chat_type == "private"
@@ -38,4 +44,4 @@ class MessageContext:
         return f"private:user:{self.user_id}"
 
     def can_use_admin_command(self) -> bool:
-        return self.chat_type == "private" and self.is_admin
+        return self.is_private_chat() and self.is_admin
