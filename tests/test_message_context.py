@@ -41,6 +41,17 @@ class MessageContextTest(unittest.TestCase):
         self.assertEqual(actions[0].type, "reply_text")
         self.assertIn("= 1", actions[0].content)
 
+    def test_group_full_message_is_not_marked_as_at(self):
+        context = build_group_message_context(
+            make_message(),
+            event_type="group_message_create",
+            is_at=False,
+        )
+
+        self.assertEqual(context.event_type, "group_message_create")
+        self.assertFalse(context.is_at)
+        self.assertFalse(context.is_from_bot)
+
     def test_c2c_message_is_converted_and_dispatched(self):
         context = build_c2c_message_context(make_message())
 

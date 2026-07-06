@@ -27,6 +27,7 @@ class MessageContext:
 
     is_at: bool = False
     is_admin: bool = False
+    is_from_bot: bool = False
 
     # 每条消息都需要独立列表，避免不同上下文共享附件数据。
     attachments: list[Any] = field(default_factory=list)

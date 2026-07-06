@@ -13,7 +13,11 @@ def _to_string(value) -> str:
     return "" if value is None else str(value)
 
 
-def build_group_message_context(message: GroupMessage) -> MessageContext:
+def build_group_message_context(
+    message: GroupMessage,
+    event_type: str = "group_at_message_create",
+    is_at: bool = True,
+) -> MessageContext:
     """将 botpy 群聊事件转换为项目内部的统一消息上下文。"""
     raw_content = message.content
     content = _to_string(raw_content)
@@ -21,7 +25,7 @@ def build_group_message_context(message: GroupMessage) -> MessageContext:
 
     return MessageContext(
         chat_type="group",
-        event_type="group_at_message_create",
+        event_type=event_type,
         chat_id=group_id,
         group_id=group_id,
         user_id=_to_string(message.author.member_openid),
@@ -30,7 +34,8 @@ def build_group_message_context(message: GroupMessage) -> MessageContext:
         message_id=_to_string(message.id),
         message_seq=_to_string(message.msg_seq),
         timestamp=_to_string(message.timestamp),
-        is_at=True,
+        is_at=is_at,
+        is_from_bot=bool(getattr(message.author, "bot", False)),
         attachments=list(message.attachments or []),
         raw_content=raw_content,
     )
