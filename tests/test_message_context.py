@@ -1,7 +1,10 @@
 import unittest
 from types import SimpleNamespace
 
-from nyar_bot.bot import build_c2c_message_context, build_group_message_context
+from nyar_bot.adapters.qq_message import (
+    build_c2c_message_context,
+    build_group_message_context,
+)
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.dispatcher import dispatch_message
 

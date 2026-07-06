@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import AsyncMock
 
-from nyar_bot.bot import ActionExecutionError, execute_actions
+from nyar_bot.adapters.qq_message import ActionExecutionError, execute_actions
 from nyar_bot.core.action import Action
 from nyar_bot.core.context import MessageContext
 
