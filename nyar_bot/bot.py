@@ -8,6 +8,7 @@ from nyar_bot.adapters.qq_message import (
     execute_actions,
 )
 from nyar_bot.core.dispatcher import dispatch_message
+from nyar_bot.storage.chat_target_store import ChatTargetStore
 
 
 _log = logging.get_logger()
@@ -20,10 +21,12 @@ class NyarClient(botpy.Client):
         self,
         intents: botpy.Intents,
         admin_openid: str,
+        target_store: ChatTargetStore | None = None,
         **kwargs,
     ):
         super().__init__(intents=intents, **kwargs)
         self.admin_openid = admin_openid
+        self.target_store = target_store or ChatTargetStore()
 
     async def on_ready(self):
         _log.info(f"robot 「{self.robot.name}」 on_ready!")
@@ -31,11 +34,13 @@ class NyarClient(botpy.Client):
     async def on_group_at_message_create(self, message: GroupMessage):
         """处理 QQ 群 @ 消息。"""
         context = build_group_message_context(message)
-        actions = dispatch_message(context)
+        self.target_store.remember_context(context)
+        actions = dispatch_message(context, self.target_store)
         await execute_actions(message._api, context, actions)
 
     async def on_c2c_message_create(self, message: C2CMessage):
         """处理 QQ 单聊消息。"""
         context = build_c2c_message_context(message, self.admin_openid)
-        actions = dispatch_message(context)
+        self.target_store.remember_context(context)
+        actions = dispatch_message(context, self.target_store)
         await execute_actions(message._api, context, actions)

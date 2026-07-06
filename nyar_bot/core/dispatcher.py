@@ -1,9 +1,14 @@
+from nyar_bot.commands.admin import handle_admin_command
 from nyar_bot.commands.dice import handle_dice_command
 from nyar_bot.core.action import Action
 from nyar_bot.core.context import MessageContext
+from nyar_bot.storage.chat_target_store import ChatTargetStore
 
 
-def dispatch_message(context: MessageContext) -> list[Action]:
+def dispatch_message(
+    context: MessageContext,
+    target_store: ChatTargetStore | None = None,
+) -> list[Action]:
     """
     统一指令分发入口。
 
@@ -19,6 +24,10 @@ def dispatch_message(context: MessageContext) -> list[Action]:
 
     if not content:
         return []
+
+    admin_actions = handle_admin_command(context, target_store)
+    if admin_actions is not None:
+        return admin_actions
 
     dice_reply = handle_dice_command(content)
     if dice_reply:
