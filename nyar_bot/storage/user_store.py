@@ -3,13 +3,16 @@ from pathlib import Path
 from typing import Any
 from datetime import datetime
 
+from nyar_bot.core.context import MessageContext
 from nyar_bot.storage.json_store import JsonStore
 
 
 DEFAULT_USER_DATA: dict[str, Any] = {
     "user_openid": "",
     "nickname": "",
+    "last_message_id": "",
     "last_message_time": "",
+    "last_message_seq": "",
     "last_reply_count": 0,
     "last_sign_date": "",
     "luck": 0,
@@ -41,6 +44,14 @@ class UserStore:
 
     def get_all_users(self) -> dict[str, Any]:
         return self.store.load()
+
+    def list_user_ids(self) -> list[str]:
+        """返回所有可用于 C2C 主动消息的用户 OpenID。"""
+        return [
+            str(user_id).strip()
+            for user_id in self.store.load()
+            if str(user_id).strip()
+        ]
 
     def get_user(self, user_id: str) -> dict[str, Any] | None:
         users = self.store.load()
@@ -96,6 +107,31 @@ class UserStore:
         user["last_reply_count"] = 0
 
         self.save_user(user_id, user)
+        return user
+
+    def record_private_message(self, context: MessageContext) -> dict[str, Any]:
+        """记录一条单聊消息，并保留用户已有的昵称和业务数据。"""
+        if not context.is_private_chat():
+            raise ValueError("只能将单聊上下文记录到 UserStore")
+
+        user_id = self._normalize_user_id(context.user_id)
+        users = self.store.load()
+        current_user = users.get(user_id, {})
+
+        if not isinstance(current_user, dict):
+            current_user = {}
+
+        user = self._merge_default_fields(current_user)
+        user["user_openid"] = user_id
+        user["last_message_id"] = context.message_id
+        user["last_message_time"] = (
+            context.timestamp or datetime.now().astimezone().isoformat()
+        )
+        user["last_message_seq"] = context.message_seq
+        user["last_reply_count"] = 0
+
+        users[user_id] = user
+        self.store.save(users)
         return user
 
     def increase_last_reply_count(self, user_id: str) -> int:

@@ -4,7 +4,9 @@ from pathlib import Path
 
 from nyar_bot.commands.admin import handle_admin_command
 from nyar_bot.core.context import MessageContext
-from nyar_bot.storage.chat_target_store import ChatTargetStore
+from nyar_bot.storage.group_store import GroupStore
+from nyar_bot.storage.message_recorder import MessageRecorder
+from nyar_bot.storage.user_store import UserStore
 
 
 def make_context(content: str, is_admin: bool = True) -> MessageContext:
@@ -24,16 +26,47 @@ def make_context(content: str, is_admin: bool = True) -> MessageContext:
 class AdminCommandTest(unittest.TestCase):
     def setUp(self):
         self.temp_directory = tempfile.TemporaryDirectory()
-        target_path = Path(self.temp_directory.name) / "chat_targets.json"
-        self.target_store = ChatTargetStore(target_path)
+        directory = Path(self.temp_directory.name)
+        self.message_recorder = MessageRecorder(
+            user_store=UserStore(directory / "users.json"),
+            group_store=GroupStore(directory / "groups.json"),
+        )
 
     def tearDown(self):
         self.temp_directory.cleanup()
 
+    def remember_private_user(self, user_id: str) -> None:
+        self.message_recorder.record(
+            MessageContext(
+                chat_type="private",
+                event_type="test",
+                chat_id=user_id,
+                private_id=user_id,
+                user_id=user_id,
+                content="",
+                clean_content="",
+                message_id=f"message-{user_id}",
+            )
+        )
+
+    def remember_group(self, group_id: str) -> None:
+        self.message_recorder.record(
+            MessageContext(
+                chat_type="group",
+                event_type="test",
+                chat_id=group_id,
+                group_id=group_id,
+                user_id="member-1",
+                content="",
+                clean_content="",
+                message_id=f"message-{group_id}",
+            )
+        )
+
     def test_send_message_to_specific_group(self):
         actions = handle_admin_command(
             make_context(".admin send group group-1 测试消息"),
-            self.target_store,
+            self.message_recorder,
         )
 
         self.assertIsNotNone(actions)
@@ -46,7 +79,7 @@ class AdminCommandTest(unittest.TestCase):
     def test_send_message_to_specific_private_user(self):
         actions = handle_admin_command(
             make_context(".admin send private user-1 这是一条 单聊消息"),
-            self.target_store,
+            self.message_recorder,
         )
 
         self.assertEqual(actions[0].target_type, "private")
@@ -56,18 +89,18 @@ class AdminCommandTest(unittest.TestCase):
     def test_non_admin_command_is_silently_rejected(self):
         actions = handle_admin_command(
             make_context(".admin send private user-1 消息", is_admin=False),
-            self.target_store,
+            self.message_recorder,
         )
 
         self.assertEqual(actions, [])
 
     def test_group_broadcast_uses_remembered_groups(self):
-        self.target_store.remember_target("group", "group-1")
-        self.target_store.remember_target("group", "group-2")
+        self.remember_group("group-1")
+        self.remember_group("group-2")
 
         actions = handle_admin_command(
             make_context("/admin broadcast group 今晚八点 开团通知"),
-            self.target_store,
+            self.message_recorder,
         )
 
         send_actions = [action for action in actions if action.type == "send_text"]
@@ -79,13 +112,13 @@ class AdminCommandTest(unittest.TestCase):
         self.assertEqual(actions[-1].type, "reply_text")
 
     def test_private_broadcast_excludes_current_admin(self):
-        self.target_store.remember_target("private", "admin-1")
-        self.target_store.remember_target("private", "user-1")
-        self.target_store.remember_target("private", "user-2")
+        self.remember_private_user("admin-1")
+        self.remember_private_user("user-1")
+        self.remember_private_user("user-2")
 
         actions = handle_admin_command(
             make_context(".admin broadcast private 维护通知"),
-            self.target_store,
+            self.message_recorder,
         )
 
         send_actions = [action for action in actions if action.type == "send_text"]
@@ -97,7 +130,7 @@ class AdminCommandTest(unittest.TestCase):
     def test_broadcast_without_targets_returns_explanation(self):
         actions = handle_admin_command(
             make_context(".admin broadcast group 消息"),
-            self.target_store,
+            self.message_recorder,
         )
 
         self.assertEqual(len(actions), 1)

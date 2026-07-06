@@ -2,7 +2,7 @@ import re
 
 from nyar_bot.core.action import Action, TargetType
 from nyar_bot.core.context import MessageContext
-from nyar_bot.storage.chat_target_store import ChatTargetStore
+from nyar_bot.storage.message_recorder import MessageRecorder
 
 
 ADMIN_COMMAND_PATTERN = re.compile(r"^[./]admin(?:\s+|$)", re.IGNORECASE)
@@ -29,7 +29,7 @@ def _parse_target_type(value: str) -> TargetType | None:
 
 def handle_admin_command(
     context: MessageContext,
-    target_store: ChatTargetStore | None,
+    message_recorder: MessageRecorder | None,
 ) -> list[Action] | None:
     """
     处理管理员主动消息指令。
@@ -58,7 +58,7 @@ def handle_admin_command(
         return _handle_broadcast(
             content.split(maxsplit=3),
             context,
-            target_store,
+            message_recorder,
         )
 
     return [Action.reply_text(USAGE_TEXT)]
@@ -85,7 +85,7 @@ def _handle_send(parts: list[str]) -> list[Action]:
 def _handle_broadcast(
     parts: list[str],
     context: MessageContext,
-    target_store: ChatTargetStore | None,
+    message_recorder: MessageRecorder | None,
 ) -> list[Action]:
     # broadcast 只需要四段，消息正文中的空格会保留在最后一段。
     if len(parts) != 4:
@@ -97,10 +97,10 @@ def _handle_broadcast(
     if target_type is None or not message:
         return [Action.reply_text(USAGE_TEXT)]
 
-    if target_store is None:
-        return [Action.reply_text("聊天目标存储尚未初始化，无法执行广播。")]
+    if message_recorder is None:
+        return [Action.reply_text("消息记录器尚未初始化，无法执行广播。")]
 
-    target_ids = target_store.get_targets(target_type)
+    target_ids = message_recorder.list_targets(target_type)
 
     # 单聊广播不重复发给正在下达指令的管理员本人。
     if target_type == "private":
