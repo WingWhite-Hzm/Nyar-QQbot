@@ -86,6 +86,22 @@ class AdminCommandTest(unittest.TestCase):
         self.assertEqual(actions[0].target_id, "user-1")
         self.assertEqual(actions[0].content, "这是一条 单聊消息")
 
+    def test_private_nickname_has_priority_over_openid(self):
+        self.remember_private_user("user-by-nickname")
+        self.remember_private_user("target-text")
+        self.message_recorder.user_store.set_nickname(
+            "user-by-nickname",
+            "target-text",
+        )
+
+        actions = handle_admin_command(
+            make_context(".admin send private target-text 昵称优先"),
+            self.message_recorder,
+        )
+
+        self.assertEqual(actions[0].target_id, "user-by-nickname")
+        self.assertEqual(actions[0].content, "昵称优先")
+
     def test_non_admin_command_is_silently_rejected(self):
         actions = handle_admin_command(
             make_context(".admin send private user-1 消息", is_admin=False),

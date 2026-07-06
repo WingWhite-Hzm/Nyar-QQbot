@@ -30,3 +30,7 @@ class MessageRecorder:
         if target_type == "private":
             return self.user_store.list_user_ids()
         return self.group_store.list_group_ids()
+
+    def find_private_targets_by_nickname(self, nickname: str) -> list[str]:
+        """提供管理员单聊寻址所需的昵称查询。"""
+        return self.user_store.find_user_ids_by_nickname(nickname)

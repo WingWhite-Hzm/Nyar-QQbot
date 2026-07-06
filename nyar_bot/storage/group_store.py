@@ -44,6 +44,78 @@ class GroupStore:
             if str(group_id).strip()
         ]
 
+    def get_member(self, group_id: str, member_id: str) -> dict[str, Any] | None:
+        group = self.get_group(group_id)
+        if group is None:
+            return None
+
+        members = group.get("members", {})
+        if not isinstance(members, dict):
+            raise StorageError(f"群成员数据必须是字典：{group_id}")
+
+        return members.get(self._normalize_id(member_id, "member_id"))
+
+    def set_member_nickname(
+        self,
+        group_id: str,
+        member_id: str,
+        nickname: str,
+    ) -> dict[str, Any]:
+        """设置成员在指定群聊中的昵称。"""
+        group_id = self._normalize_id(group_id, "group_id")
+        member_id = self._normalize_id(member_id, "member_id")
+        groups = self.store.load()
+        current_group = groups.get(group_id, {})
+
+        if not isinstance(current_group, dict):
+            raise StorageError(f"群聊数据必须是字典：{group_id}")
+
+        group = self._merge_defaults(DEFAULT_GROUP_DATA, current_group)
+        members = group.get("members")
+        if not isinstance(members, dict):
+            raise StorageError(f"群成员数据必须是字典：{group_id}")
+
+        current_member = members.get(member_id, {})
+        if not isinstance(current_member, dict):
+            raise StorageError(f"群成员数据必须是字典：{member_id}")
+
+        member = self._merge_defaults(DEFAULT_MEMBER_DATA, current_member)
+        member["member_openid"] = member_id
+        member["nickname"] = nickname.strip()
+        members[member_id] = member
+        groups[group_id] = group
+        self.store.save(groups)
+        return member
+
+    def find_member_ids_by_nickname(
+        self,
+        group_id: str,
+        nickname: str,
+    ) -> list[str]:
+        """在指定群内按不区分大小写的昵称精确查找成员。"""
+        group = self.get_group(group_id)
+        if group is None:
+            return []
+
+        members = group.get("members", {})
+        if not isinstance(members, dict):
+            raise StorageError(f"群成员数据必须是字典：{group_id}")
+
+        normalized_nickname = nickname.strip().casefold()
+        if not normalized_nickname:
+            return []
+
+        matches: list[str] = []
+        for member_id, member in members.items():
+            if not isinstance(member, dict):
+                continue
+
+            saved_nickname = str(member.get("nickname", "")).strip().casefold()
+            if saved_nickname == normalized_nickname:
+                matches.append(str(member_id))
+
+        return matches
+
     def record_group_message(self, context: MessageContext) -> dict[str, Any]:
         """同时更新群聊和消息发送成员的最近消息信息。"""
         if not context.is_group_chat():

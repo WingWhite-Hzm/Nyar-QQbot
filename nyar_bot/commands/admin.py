@@ -52,7 +52,10 @@ def handle_admin_command(
     operation = command_parts[1].lower()
 
     if operation in {"send", "发送"}:
-        return _handle_send(content.split(maxsplit=4))
+        return _handle_send(
+            content.split(maxsplit=4),
+            message_recorder,
+        )
 
     if operation in {"broadcast", "广播"}:
         return _handle_broadcast(
@@ -64,7 +67,10 @@ def handle_admin_command(
     return [Action.reply_text(USAGE_TEXT)]
 
 
-def _handle_send(parts: list[str]) -> list[Action]:
+def _handle_send(
+    parts: list[str],
+    message_recorder: MessageRecorder | None,
+) -> list[Action]:
     if len(parts) != 5:
         return [Action.reply_text(USAGE_TEXT)]
 
@@ -74,6 +80,14 @@ def _handle_send(parts: list[str]) -> list[Action]:
 
     if target_type is None or not target_id or not message:
         return [Action.reply_text(USAGE_TEXT)]
+
+    if target_type == "private" and message_recorder is not None:
+        nickname_matches = message_recorder.find_private_targets_by_nickname(target_id)
+        if len(nickname_matches) > 1:
+            return [Action.reply_text("该昵称对应多个用户，暂时无法确定发送目标。")]
+        if nickname_matches:
+            # 昵称解析优先于把输入内容直接视为 OpenID。
+            target_id = nickname_matches[0]
 
     target_name = "群聊" if target_type == "group" else "单聊"
     return [

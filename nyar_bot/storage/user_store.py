@@ -109,6 +109,23 @@ class UserStore:
         self.save_user(user_id, user)
         return user
 
+    def find_user_ids_by_nickname(self, nickname: str) -> list[str]:
+        """按不区分大小写的昵称精确查找单聊用户。"""
+        normalized_nickname = nickname.strip().casefold()
+        if not normalized_nickname:
+            return []
+
+        matches: list[str] = []
+        for user_id, user in self.store.load().items():
+            if not isinstance(user, dict):
+                continue
+
+            saved_nickname = str(user.get("nickname", "")).strip().casefold()
+            if saved_nickname == normalized_nickname:
+                matches.append(str(user_id))
+
+        return matches
+
     def record_private_message(self, context: MessageContext) -> dict[str, Any]:
         """记录一条单聊消息，并保留用户已有的昵称和业务数据。"""
         if not context.is_private_chat():
