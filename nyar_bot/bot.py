@@ -37,7 +37,10 @@ def build_group_message_context(message: GroupMessage) -> MessageContext:
     )
 
 
-def build_c2c_message_context(message: C2CMessage) -> MessageContext:
+def build_c2c_message_context(
+    message: C2CMessage,
+    admin_openid: str = "",
+) -> MessageContext:
     """将 botpy 单聊事件转换为项目内部的统一消息上下文。"""
     raw_content = message.content
     content = _to_string(raw_content)
@@ -54,12 +57,23 @@ def build_c2c_message_context(message: C2CMessage) -> MessageContext:
         message_id=_to_string(message.id),
         message_seq=_to_string(message.msg_seq),
         timestamp=_to_string(message.timestamp),
+        # 管理权限只会在单聊上下文中赋予，空管理员配置永远不会匹配。
+        is_admin=bool(admin_openid) and user_id == admin_openid,
         attachments=list(message.attachments or []),
         raw_content=raw_content,
     )
 
 
 class NyarClient(botpy.Client):
+    def __init__(
+        self,
+        intents: botpy.Intents,
+        admin_openid: str,
+        **kwargs,
+    ):
+        super().__init__(intents=intents, **kwargs)
+        self.admin_openid = admin_openid
+
     async def on_ready(self):
         _log.info(f"robot 「{self.robot.name}」 on_ready!")
 
@@ -82,7 +96,7 @@ class NyarClient(botpy.Client):
         """
         QQ 单聊消息。
         """
-        context = build_c2c_message_context(message)
+        context = build_c2c_message_context(message, self.admin_openid)
         reply = dispatch_message(context)
 
         if reply:

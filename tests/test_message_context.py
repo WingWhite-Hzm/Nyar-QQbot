@@ -43,6 +43,19 @@ class MessageContextTest(unittest.TestCase):
         self.assertEqual(context.private_id, "user-1")
         self.assertEqual(dispatch_message(context).splitlines()[-1][-1], "1")
 
+    def test_only_configured_private_user_is_admin(self):
+        admin_context = build_c2c_message_context(
+            make_message(),
+            admin_openid="user-1",
+        )
+        normal_context = build_c2c_message_context(
+            make_message(),
+            admin_openid="another-user",
+        )
+
+        self.assertTrue(admin_context.can_use_admin_command())
+        self.assertFalse(normal_context.is_admin)
+
     def test_attachment_lists_are_not_shared(self):
         first = MessageContext(
             chat_type="private",

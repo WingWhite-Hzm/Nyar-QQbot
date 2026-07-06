@@ -1,4 +1,3 @@
 {
-  "appid": "your_appid_here",
-  "secret": "your_secret_here"
+  "admin_openid": "your_admin_openid_here"
 }

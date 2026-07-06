@@ -1,27 +1,68 @@
 import json
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 
 class ConfigError(Exception):
-    pass
+    """配置文件缺失或内容不合法。"""
 
 
-def load_config(config_path: str = "config.json") -> dict:
-    path = Path(config_path)
+@dataclass(frozen=True, slots=True)
+class AppConfig:
+    """机器人启动所需的配置。"""
+
+    appid: str
+    secret: str
+    admin_openid: str
+
+
+def _load_json_object(file_path: str | Path) -> dict[str, Any]:
+    """读取 JSON 对象，并把底层异常转换为易理解的配置错误。"""
+    path = Path(file_path)
 
     if not path.exists():
-        raise ConfigError(f"配置文件不存在：{config_path}")
+        raise ConfigError(f"配置文件不存在：{path}")
 
     try:
-        with path.open("r", encoding="utf-8") as f:
-            config = json.load(f)
-    except json.JSONDecodeError as e:
-        raise ConfigError(f"配置文件格式错误：{e}") from e
+        with path.open("r", encoding="utf-8") as file:
+            data = json.load(file)
+    except json.JSONDecodeError as error:
+        raise ConfigError(f"配置文件格式错误：{path}：{error}") from error
+    except OSError as error:
+        raise ConfigError(f"无法读取配置文件：{path}：{error}") from error
 
-    required_fields = ["appid", "secret"]
-    missing_fields = [field for field in required_fields if not config.get(field)]
+    if not isinstance(data, dict):
+        raise ConfigError(f"配置文件根对象必须是字典：{path}")
 
-    if missing_fields:
-        raise ConfigError(f"配置文件缺少字段：{', '.join(missing_fields)}")
+    return data
 
-    return config
+
+def _required_string(data: dict[str, Any], field_name: str, source: str | Path) -> str:
+    """读取必填字符串，并拒绝空值和其他数据类型。"""
+    value = data.get(field_name)
+
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(f"配置文件缺少有效字段：{source} -> {field_name}")
+
+    return value.strip()
+
+
+def load_config(
+    account_path: str | Path = "account.json",
+    settings_path: str | Path = "config.json",
+) -> AppConfig:
+    """
+    加载机器人配置。
+
+    account.json 只保存 QQ 平台凭据；config.json 保存管理员等运行设置。
+    两个本地文件都已被 Git 忽略，避免密钥和 OpenID 被提交。
+    """
+    account = _load_json_object(account_path)
+    settings = _load_json_object(settings_path)
+
+    return AppConfig(
+        appid=_required_string(account, "appid", account_path),
+        secret=_required_string(account, "secret", account_path),
+        admin_openid=_required_string(settings, "admin_openid", settings_path),
+    )
