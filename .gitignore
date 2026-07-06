@@ -19,27 +19,21 @@ config.json
 .env
 
 # Local data
-data/*.json
-data/*.db
-data/*.sqlite
-data/*.txt
+data/**
+!data/.gitkeep
 logs/
 
 # Test / cache
 .pytest_cache/
 .coverage
 htmlcov/
-merge_file.py
 output_merged/
-tests/
 
 # Ruff / mypy
 .ruff_cache/
 .mypy_cache/
 
-# divided
-old_file
-old_file/
+# Local / experimental
 asset/
-chat
+chat/
 chat_test.py
