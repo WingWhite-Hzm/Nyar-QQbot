@@ -21,7 +21,8 @@ config.json
 # Local data
 data/*.json
 data/*.db
-data/
+data/*.sqlite
+data/*.txt
 logs/
 
 # Test / cache
@@ -29,6 +30,8 @@ logs/
 .coverage
 htmlcov/
 merge_file.py
+output_merged/
+tests/
 
 # Ruff / mypy
 .ruff_cache/
