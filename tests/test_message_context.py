@@ -33,7 +33,10 @@ class MessageContextTest(unittest.TestCase):
         self.assertEqual(context.user_id, "member-1")
         self.assertEqual(context.clean_content, ".r 1d1")
         self.assertEqual(context.user_key(), "group:group-1:user:member-1")
-        self.assertIn("= 1", dispatch_message(context))
+        actions = dispatch_message(context)
+        self.assertEqual(len(actions), 1)
+        self.assertEqual(actions[0].type, "reply_text")
+        self.assertIn("= 1", actions[0].content)
 
     def test_c2c_message_is_converted_and_dispatched(self):
         context = build_c2c_message_context(make_message())
@@ -41,7 +44,8 @@ class MessageContextTest(unittest.TestCase):
         self.assertTrue(context.is_private_chat())
         self.assertEqual(context.chat_id, "user-1")
         self.assertEqual(context.private_id, "user-1")
-        self.assertEqual(dispatch_message(context).splitlines()[-1][-1], "1")
+        actions = dispatch_message(context)
+        self.assertEqual(actions[0].content.splitlines()[-1][-1], "1")
 
     def test_only_configured_private_user_is_admin(self):
         admin_context = build_c2c_message_context(

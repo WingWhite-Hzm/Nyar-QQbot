@@ -1,0 +1,87 @@
+import unittest
+from unittest.mock import AsyncMock
+
+from nyar_bot.bot import ActionExecutionError, execute_actions
+from nyar_bot.core.action import Action
+from nyar_bot.core.context import MessageContext
+
+
+def make_context(chat_type="group") -> MessageContext:
+    """构造动作执行测试所需的消息上下文。"""
+    chat_id = "group-1" if chat_type == "group" else "user-1"
+    return MessageContext(
+        chat_type=chat_type,
+        event_type="test",
+        chat_id=chat_id,
+        group_id=chat_id if chat_type == "group" else "",
+        private_id=chat_id if chat_type == "private" else "",
+        user_id="user-1",
+        content=".r 1d1",
+        clean_content=".r 1d1",
+        message_id="message-1",
+    )
+
+
+class ActionExecutionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_reply_text_uses_current_group_message(self):
+        api = AsyncMock()
+
+        await execute_actions(
+            api,
+            make_context("group"),
+            [Action.reply_text("第一条"), Action.reply_text("第二条")],
+        )
+
+        self.assertEqual(api.post_group_message.await_count, 2)
+        first_call = api.post_group_message.await_args_list[0].kwargs
+        second_call = api.post_group_message.await_args_list[1].kwargs
+        self.assertEqual(first_call["group_openid"], "group-1")
+        self.assertEqual(first_call["msg_id"], "message-1")
+        self.assertEqual(first_call["msg_seq"], 1)
+        self.assertEqual(second_call["msg_seq"], 2)
+
+    async def test_reply_text_uses_current_private_message(self):
+        api = AsyncMock()
+
+        await execute_actions(
+            api,
+            make_context("private"),
+            [Action.reply_text("回复内容")],
+        )
+
+        api.post_c2c_message.assert_awaited_once_with(
+            openid="user-1",
+            msg_type=0,
+            content="回复内容",
+            msg_id="message-1",
+            msg_seq=1,
+        )
+
+    async def test_send_text_does_not_carry_source_message_id(self):
+        api = AsyncMock()
+
+        await execute_actions(
+            api,
+            make_context("private"),
+            [Action.send_text("group", "target-group", "主动消息")],
+        )
+
+        api.post_group_message.assert_awaited_once_with(
+            group_openid="target-group",
+            msg_type=0,
+            content="主动消息",
+        )
+
+    async def test_rejects_empty_send_target(self):
+        api = AsyncMock()
+
+        with self.assertRaisesRegex(ActionExecutionError, "目标 ID"):
+            await execute_actions(
+                api,
+                make_context("private"),
+                [Action.send_text("private", "", "消息")],
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
