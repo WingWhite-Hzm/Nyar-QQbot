@@ -4,6 +4,7 @@ from pathlib import Path
 
 from nyar_bot.commands.admin import handle_admin_command
 from nyar_bot.core.context import MessageContext
+from nyar_bot.core.services import CommandServices
 from nyar_bot.storage.group_store import GroupStore
 from nyar_bot.storage.message_recorder import MessageRecorder
 from nyar_bot.storage.user_store import UserStore
@@ -31,6 +32,7 @@ class AdminCommandTest(unittest.TestCase):
             user_store=UserStore(directory / "users.json"),
             group_store=GroupStore(directory / "groups.json"),
         )
+        self.services = CommandServices(self.message_recorder)
 
     def tearDown(self):
         self.temp_directory.cleanup()
@@ -66,7 +68,7 @@ class AdminCommandTest(unittest.TestCase):
     def test_send_message_to_specific_group(self):
         actions = handle_admin_command(
             make_context(".admin send group group-1 测试消息"),
-            self.message_recorder,
+            self.services,
         )
 
         self.assertIsNotNone(actions)
@@ -79,7 +81,7 @@ class AdminCommandTest(unittest.TestCase):
     def test_send_message_to_specific_private_user(self):
         actions = handle_admin_command(
             make_context(".admin send private user-1 这是一条 单聊消息"),
-            self.message_recorder,
+            self.services,
         )
 
         self.assertEqual(actions[0].target_type, "private")
@@ -96,7 +98,7 @@ class AdminCommandTest(unittest.TestCase):
 
         actions = handle_admin_command(
             make_context(".admin send private target-text 昵称优先"),
-            self.message_recorder,
+            self.services,
         )
 
         self.assertEqual(actions[0].target_id, "user-by-nickname")
@@ -105,7 +107,7 @@ class AdminCommandTest(unittest.TestCase):
     def test_non_admin_command_is_silently_rejected(self):
         actions = handle_admin_command(
             make_context(".admin send private user-1 消息", is_admin=False),
-            self.message_recorder,
+            self.services,
         )
 
         self.assertEqual(actions, [])
@@ -116,7 +118,7 @@ class AdminCommandTest(unittest.TestCase):
 
         actions = handle_admin_command(
             make_context("/admin broadcast group 今晚八点 开团通知"),
-            self.message_recorder,
+            self.services,
         )
 
         send_actions = [action for action in actions if action.type == "send_text"]
@@ -134,7 +136,7 @@ class AdminCommandTest(unittest.TestCase):
 
         actions = handle_admin_command(
             make_context(".admin broadcast private 维护通知"),
-            self.message_recorder,
+            self.services,
         )
 
         send_actions = [action for action in actions if action.type == "send_text"]
@@ -146,7 +148,7 @@ class AdminCommandTest(unittest.TestCase):
     def test_broadcast_without_targets_returns_explanation(self):
         actions = handle_admin_command(
             make_context(".admin broadcast group 消息"),
-            self.message_recorder,
+            self.services,
         )
 
         self.assertEqual(len(actions), 1)

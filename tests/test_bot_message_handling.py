@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, Mock
 from nyar_bot.bot import NyarClient
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.deduplicator import MessageDeduplicator
+from nyar_bot.core.services import CommandServices
 
 
 def make_group_context(message_id: str, is_from_bot: bool = False) -> MessageContext:
@@ -26,6 +27,7 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
         client = object.__new__(NyarClient)
         client.message_recorder = Mock()
         client.deduplicator = MessageDeduplicator()
+        client.command_services = CommandServices(client.message_recorder)
         return client
 
     async def test_bot_message_is_ignored(self):

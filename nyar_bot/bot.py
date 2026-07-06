@@ -11,6 +11,7 @@ from nyar_bot.adapters.qq_message import (
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.deduplicator import MessageDeduplicator
 from nyar_bot.core.dispatcher import dispatch_message
+from nyar_bot.core.services import CommandServices
 from nyar_bot.storage.message_recorder import MessageRecorder
 
 
@@ -32,6 +33,7 @@ class NyarClient(botpy.Client):
         self.admin_openid = admin_openid
         self.message_recorder = message_recorder or MessageRecorder()
         self.deduplicator = deduplicator or MessageDeduplicator()
+        self.command_services = CommandServices(self.message_recorder)
 
     async def _bot_login(self, token):
         """登录后为旧版 SDK 安装官方新增的群全量消息解析器。"""
@@ -72,5 +74,5 @@ class NyarClient(botpy.Client):
             return
 
         self.message_recorder.record(context)
-        actions = dispatch_message(context, self.message_recorder)
+        actions = dispatch_message(context, self.command_services)
         await execute_actions(api, context, actions)

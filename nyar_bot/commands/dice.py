@@ -5,6 +5,10 @@ import re
 from dataclasses import dataclass
 from typing import Callable
 
+from nyar_bot.core.action import Action
+from nyar_bot.core.context import MessageContext
+from nyar_bot.core.services import CommandServices
+
 
 MAX_FORMULA_LENGTH = 80
 MAX_REPEAT_COUNT = 19
@@ -71,6 +75,17 @@ def handle_dice_command(message: str) -> str:
         return format_roll_result(result)
     except DiceError as e:
         return f"骰子表达式错误：{e}"
+
+
+def handle_dice(
+    context: MessageContext,
+    _services: CommandServices,
+) -> list[Action] | None:
+    """将独立骰点逻辑适配为统一指令处理器。"""
+    reply = handle_dice_command(context.clean_content)
+    if not reply:
+        return None
+    return [Action.reply_text(reply)]
 
 
 def roll_expression(expression: str, rng: random.Random | None = None) -> RollResult:

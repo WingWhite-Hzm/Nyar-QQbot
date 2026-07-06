@@ -4,6 +4,7 @@ from pathlib import Path
 
 from nyar_bot.commands.nickname import handle_nickname_command
 from nyar_bot.core.context import MessageContext
+from nyar_bot.core.services import CommandServices
 from nyar_bot.storage.group_store import GroupStore
 from nyar_bot.storage.message_recorder import MessageRecorder
 from nyar_bot.storage.user_store import UserStore
@@ -43,6 +44,7 @@ class NicknameCommandTest(unittest.TestCase):
             UserStore(directory / "users.json"),
             GroupStore(directory / "groups.json"),
         )
+        self.services = CommandServices(self.recorder)
 
     def tearDown(self):
         self.temp_directory.cleanup()
@@ -51,7 +53,7 @@ class NicknameCommandTest(unittest.TestCase):
         context = make_private_context("user-1", ".nn Alice")
         self.recorder.record(context)
 
-        actions = handle_nickname_command(context, self.recorder)
+        actions = handle_nickname_command(context, self.services)
 
         self.assertEqual(actions[0].type, "reply_text")
         self.assertEqual(
@@ -64,9 +66,9 @@ class NicknameCommandTest(unittest.TestCase):
         second = make_private_context("user-2", ".nn alice")
         self.recorder.record(first)
         self.recorder.record(second)
-        handle_nickname_command(first, self.recorder)
+        handle_nickname_command(first, self.services)
 
-        actions = handle_nickname_command(second, self.recorder)
+        actions = handle_nickname_command(second, self.services)
 
         self.assertIn("已经被其他用户使用", actions[0].content)
         self.assertEqual(
@@ -78,7 +80,7 @@ class NicknameCommandTest(unittest.TestCase):
         context = make_group_context("group-1", "member-1", ".nn 调查员")
         self.recorder.record(context)
 
-        actions = handle_nickname_command(context, self.recorder)
+        actions = handle_nickname_command(context, self.services)
         member = self.recorder.group_store.get_member("group-1", "member-1")
 
         self.assertIn("本群昵称已修改", actions[0].content)
@@ -89,9 +91,9 @@ class NicknameCommandTest(unittest.TestCase):
         second = make_group_context("group-1", "member-2", ".nn kp")
         self.recorder.record(first)
         self.recorder.record(second)
-        handle_nickname_command(first, self.recorder)
+        handle_nickname_command(first, self.services)
 
-        actions = handle_nickname_command(second, self.recorder)
+        actions = handle_nickname_command(second, self.services)
 
         self.assertIn("本群其他成员", actions[0].content)
 
@@ -100,9 +102,9 @@ class NicknameCommandTest(unittest.TestCase):
         second = make_group_context("group-2", "member-2", ".nn KP")
         self.recorder.record(first)
         self.recorder.record(second)
-        handle_nickname_command(first, self.recorder)
+        handle_nickname_command(first, self.services)
 
-        actions = handle_nickname_command(second, self.recorder)
+        actions = handle_nickname_command(second, self.services)
 
         self.assertIn("本群昵称已修改", actions[0].content)
 
@@ -110,7 +112,7 @@ class NicknameCommandTest(unittest.TestCase):
         context = make_private_context("user-1", ".nn Alice Smith")
         self.recorder.record(context)
 
-        actions = handle_nickname_command(context, self.recorder)
+        actions = handle_nickname_command(context, self.services)
 
         self.assertIn("不能包含空格", actions[0].content)
 

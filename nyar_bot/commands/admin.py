@@ -2,6 +2,7 @@ import re
 
 from nyar_bot.core.action import Action, TargetType
 from nyar_bot.core.context import MessageContext
+from nyar_bot.core.services import CommandServices
 from nyar_bot.storage.message_recorder import MessageRecorder
 
 
@@ -29,7 +30,7 @@ def _parse_target_type(value: str) -> TargetType | None:
 
 def handle_admin_command(
     context: MessageContext,
-    message_recorder: MessageRecorder | None,
+    services: CommandServices,
 ) -> list[Action] | None:
     """
     处理管理员主动消息指令。
@@ -44,6 +45,8 @@ def handle_admin_command(
     # 管理员指令只允许从配置管理员的单聊中发起。
     if not context.can_use_admin_command():
         return []
+
+    message_recorder = services.message_recorder
 
     command_parts = content.split(maxsplit=2)
     if len(command_parts) < 2:

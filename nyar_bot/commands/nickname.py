@@ -2,6 +2,7 @@ import re
 
 from nyar_bot.core.action import Action
 from nyar_bot.core.context import MessageContext
+from nyar_bot.core.services import CommandServices
 from nyar_bot.storage.message_recorder import MessageRecorder
 
 
@@ -12,13 +13,14 @@ USAGE_TEXT = f"昵称指令格式：.nn <昵称>（最多 {MAX_NICKNAME_LENGTH} 
 
 def handle_nickname_command(
     context: MessageContext,
-    message_recorder: MessageRecorder | None,
+    services: CommandServices,
 ) -> list[Action] | None:
     """处理单聊和群聊中的用户自助改名。"""
     content = context.clean_content.strip()
     if not NICKNAME_COMMAND_PATTERN.match(content):
         return None
 
+    message_recorder = services.message_recorder
     if message_recorder is None:
         return [Action.reply_text("消息记录器尚未初始化，无法修改昵称。")]
 
