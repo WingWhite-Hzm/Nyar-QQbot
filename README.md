@@ -60,6 +60,8 @@ Copy-Item config.example.json config.json
 .rd 角色名 侦查+1d6
 .rd 侦查#1
 .rd 侦查#-1+20
+.rc 60 50
+.rc 60#1+10 50#-1 闪避
 .st 角色名-力量40str40敏捷50dex50
 .st 力量40str40敏捷50dex50
 .st list
@@ -87,6 +89,8 @@ Copy-Item config.example.json config.json
 - 奖励/惩罚骰表达式：以 `#` 开头，`#` 后第一个带符号整数是十位重投次数，正数为奖励骰取最小，负数为惩罚骰取最大；后面可以继续接加值表达式，例如 `.rd 侦查#1`、`.rd 侦查#-1+20`、`.rd 侦查#1+1d4*2`。
 
 在复杂表达式中，`#` 会先决定本次 D100 的奖惩骰结构，`D` 会先掷出并替换为数值，再进行普通四则运算。`.rd` 回复会按成功等级使用 `dice.check.critical_success`、`dice.check.extreme_success`、`dice.check.hard_success`、`dice.check.success`、`dice.check.failure`、`dice.check.fumble` 模板；默认内容目前相同。若旧配置只自定义了 `dice.check` 而没有配置具体等级模板，会继续作为通用模板使用。
+
+`.rc 数值A[表达式] 数值B[表达式] [指示字段]` 会进行对抗骰。A、B 双方各进行一次 1D100 检定，表达式规则与 `.rd` 的属性后缀一致，例如 `.rc 60#1+10 50#-1`。先比较成功等级，等级高的一方获胜；等级相同时，默认点数较低的一方获胜；若点数也相同，按 B 方获胜处理。A 获胜时对抗结果为成功，B 获胜时对抗结果为失败。指示字段可选：`.rc 60 50 闪避` 在同成功等级时判 B 方获胜，`.rc 60 50 反击` 在同成功等级时判 A 方获胜。对抗骰回复分别使用 `dice.opposed.success` 和 `dice.opposed.failure` 模板。
 
 角色卡独立保存在 `data/character_cards.json`，角色名只用于展示，不作为唯一索引，因此允许重名角色卡。`users.json` 与 `groups.json` 只保存角色卡 ID 指针。
 

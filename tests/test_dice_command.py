@@ -9,11 +9,14 @@ from nyar_bot.commands.dice import (
     DiceError,
     determine_success_level,
     format_check_result,
+    format_opposed_result,
     handle_dice,
     parse_check_request,
+    parse_opposed_request,
     parse_roll_request,
     roll_bonus_penalty,
     roll_d100_check,
+    roll_opposed_check,
     roll_expression,
 )
 from nyar_bot.core.context import MessageContext
@@ -118,6 +121,71 @@ class DiceCommandTest(unittest.TestCase):
 
         self.assertIn("调查员", actions[0].content)
         self.assertIn("理智=70", actions[0].content)
+
+    def test_opposed_roll_success_by_success_level(self):
+        request = parse_opposed_request("60 60")
+        result = roll_opposed_check(request, SequenceRng([30, 50]))
+
+        self.assertEqual(result.winner, "A")
+        self.assertEqual(result.outcome, "成功")
+        self.assertEqual(result.side_a.success_level, "困难成功")
+        self.assertEqual(result.side_b.success_level, "成功")
+
+    def test_opposed_roll_failure_by_lower_roll_same_level(self):
+        request = parse_opposed_request("60 60")
+        result = roll_opposed_check(request, SequenceRng([50, 40]))
+
+        self.assertEqual(result.winner, "B")
+        self.assertEqual(result.outcome, "失败")
+        self.assertIn("B 方点数更低", result.compare)
+
+    def test_opposed_roll_dodge_gives_b_on_same_level(self):
+        request = parse_opposed_request("60 60 闪避")
+        result = roll_opposed_check(request, SequenceRng([40, 50]))
+
+        self.assertEqual(result.winner, "B")
+        self.assertEqual(result.outcome, "失败")
+        self.assertIn("闪避规则", result.compare)
+
+    def test_opposed_roll_counter_gives_a_on_same_level(self):
+        request = parse_opposed_request("60 60 反击")
+        result = roll_opposed_check(request, SequenceRng([50, 40]))
+
+        self.assertEqual(result.winner, "A")
+        self.assertEqual(result.outcome, "成功")
+        self.assertIn("反击规则", result.compare)
+
+    def test_opposed_roll_uses_rd_style_expressions(self):
+        request = parse_opposed_request("60#1+1D4*2 50#-1 闪避")
+
+        self.assertEqual(request.side_a.base_value, 60)
+        self.assertEqual(request.side_a.modifier, "+1D4*2")
+        self.assertEqual(request.side_a.bonus_penalty_count, 1)
+        self.assertEqual(request.side_b.base_value, 50)
+        self.assertEqual(request.side_b.modifier, "")
+        self.assertEqual(request.side_b.bonus_penalty_count, -1)
+        self.assertEqual(request.indicator, "闪避")
+
+    def test_opposed_reply_template_can_be_overridden(self):
+        request = parse_opposed_request("60 60")
+        result = roll_opposed_check(request, SequenceRng([30, 50]))
+        services = CommandServices(
+            self.recorder,
+            reply_templates=ReplyTemplates(
+                overrides={
+                    "dice.opposed.success": "对抗自定义:{winner}:{a_roll}:{b_roll}"
+                }
+            ),
+        )
+
+        reply = format_opposed_result(result, services)
+
+        self.assertEqual(reply, "对抗自定义:A:30:50")
+
+    def test_opposed_command_reports_usage_error(self):
+        actions = handle_dice(make_context(".rc 60"), self.services)
+
+        self.assertIn("对抗骰格式错误", actions[0].content)
 
     def test_roll_d100_check_success_levels(self):
         request = CheckRequest(

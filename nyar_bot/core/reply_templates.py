@@ -4,6 +4,18 @@ from typing import Any
 
 
 DEFAULT_DICE_CHECK_TEMPLATE = "<{name}>进行 {attribute} 检定：D100={roll}/{target}，{success_level}\n{details}"
+DEFAULT_DICE_OPPOSED_SUCCESS_TEMPLATE = (
+    "对抗检定成功：A 方获胜\n"
+    "A：D100={a_roll}/{a_target}，{a_success_level}\n"
+    "B：D100={b_roll}/{b_target}，{b_success_level}\n"
+    "{compare}\n{details}"
+)
+DEFAULT_DICE_OPPOSED_FAILURE_TEMPLATE = (
+    "对抗检定失败：B 方获胜\n"
+    "A：D100={a_roll}/{a_target}，{a_success_level}\n"
+    "B：D100={b_roll}/{b_target}，{b_success_level}\n"
+    "{compare}\n{details}"
+)
 
 DEFAULT_REPLY_TEMPLATES: dict[str, str] = {
     "dice.single": "{reason_prefix}<{name}>掷出了 {expression} = {total}\n{details}",
@@ -15,6 +27,8 @@ DEFAULT_REPLY_TEMPLATES: dict[str, str] = {
     "dice.check.success": DEFAULT_DICE_CHECK_TEMPLATE,
     "dice.check.failure": DEFAULT_DICE_CHECK_TEMPLATE,
     "dice.check.fumble": DEFAULT_DICE_CHECK_TEMPLATE,
+    "dice.opposed.success": DEFAULT_DICE_OPPOSED_SUCCESS_TEMPLATE,
+    "dice.opposed.failure": DEFAULT_DICE_OPPOSED_FAILURE_TEMPLATE,
     "dice.dark_notice": "<{name}>进行了一次暗骰，结果已私聊发送。",
     "dice.dark_result": "来自群聊暗骰：\n{result}",
     "attribute.updated": "<{name}>已更新 {count} 项属性：{attributes}",

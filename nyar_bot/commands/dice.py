@@ -26,6 +26,10 @@ CHECK_COMMAND_PATTERN = re.compile(
     r"^[./]?rd(?=$|\s)\s*(.*)$",
     re.IGNORECASE,
 )
+OPPOSED_COMMAND_PATTERN = re.compile(
+    r"^[./]?rc(?=$|\s)\s*(.*)$",
+    re.IGNORECASE,
+)
 DICE_PATTERN = re.compile(
     r"(?<![A-Za-z0-9_])(\d*)d(\d+)(?![A-Za-z0-9_])",
     re.IGNORECASE,
@@ -36,6 +40,18 @@ CHECK_USAGE_TEXT = (
     "检定格式：.rd [角色名] 属性名[+/-修正|#奖惩次数[+/-修正]]，"
     "例如 .rd 侦查、.rd 调查员 侦查+1d6 或 .rd 侦查#-1+20"
 )
+OPPOSED_USAGE_TEXT = (
+    "对抗骰格式：.rc <数值A[+/-修正|#奖惩次数[+/-修正]]> "
+    "<数值B[+/-修正|#奖惩次数[+/-修正]]> [闪避|反击]"
+)
+SUCCESS_LEVEL_RANK: dict[str, int] = {
+    "大成功": 5,
+    "极难成功": 4,
+    "困难成功": 3,
+    "成功": 2,
+    "失败": 1,
+    "大失败": 0,
+}
 # .rd 检定按成功等级选择回复模板，默认内容可以相同，后续只改模板即可分别个性化。
 CHECK_TEMPLATE_KEYS: dict[str, str] = {
     "大成功": "dice.check.critical_success",
@@ -94,12 +110,52 @@ class CheckResult:
     target_value: int
 
 
+@dataclass(frozen=True, slots=True)
+class OpposedSideRequest:
+    label: str
+    original_spec: str
+    base_value: int
+    modifier: str
+    bonus_penalty_count: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class OpposedRequest:
+    side_a: OpposedSideRequest
+    side_b: OpposedSideRequest
+    indicator: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class OpposedSideResult:
+    request: OpposedSideRequest
+    roll: int
+    success_level: str
+    details: str
+    target_expression: str
+    target_value: int
+
+
+@dataclass(frozen=True, slots=True)
+class OpposedResult:
+    request: OpposedRequest
+    side_a: OpposedSideResult
+    side_b: OpposedSideResult
+    winner: str
+    outcome: str
+    compare: str
+
+
 def handle_dice(
     context: MessageContext,
     services: CommandServices,
 ) -> list[Action] | None:
     """处理普通骰点、暗骰和 D100 属性检定，并使用统一回复模板生成动作。"""
     content = context.clean_content.strip()
+    opposed_match = OPPOSED_COMMAND_PATTERN.match(content)
+    if opposed_match:
+        return _handle_opposed(services, opposed_match.group(1))
+
     check_match = CHECK_COMMAND_PATTERN.match(content)
     if check_match:
         return _handle_check(context, services, check_match.group(1))
@@ -178,6 +234,20 @@ def _handle_check(
         return [Action.reply_text(f"检定格式错误：{error}")]
 
     reply = format_check_result(result, services)
+    return [Action.reply_text(reply)]
+
+
+def _handle_opposed(
+    services: CommandServices,
+    arguments: str,
+) -> list[Action]:
+    try:
+        request = parse_opposed_request(arguments)
+        result = roll_opposed_check(request)
+    except DiceError as error:
+        return [Action.reply_text(f"对抗骰格式错误：{error}")]
+
+    reply = format_opposed_result(result, services)
     return [Action.reply_text(reply)]
 
 
@@ -288,6 +358,130 @@ def parse_repeat(expression: str) -> tuple[int, str]:
         raise DiceError("多轮骰点缺少表达式")
 
     return repeat_count, formula
+
+
+def parse_opposed_request(arguments: str) -> OpposedRequest:
+    """解析 .rc 数值A表达式 数值B表达式 [闪避|反击]。"""
+    parts = arguments.split()
+    if len(parts) not in {2, 3}:
+        raise DiceError(OPPOSED_USAGE_TEXT)
+
+    indicator = parts[2] if len(parts) == 3 else ""
+    if indicator and indicator not in {"闪避", "反击"}:
+        raise DiceError("指示字段只能为“闪避”或“反击”")
+
+    return OpposedRequest(
+        side_a=parse_opposed_side_spec("A", parts[0]),
+        side_b=parse_opposed_side_spec("B", parts[1]),
+        indicator=indicator,
+    )
+
+
+def parse_opposed_side_spec(label: str, spec: str) -> OpposedSideRequest:
+    """解析对抗骰一侧的数值和 .rd 同款后缀表达式。"""
+    spec = spec.strip()
+    match = re.match(r"^(?P<base>\d+)(?P<modifier>.*)$", spec)
+    if not match:
+        raise DiceError(f"{label} 方数值格式错误")
+
+    base_value = int(match.group("base"))
+    if abs(base_value) > MAX_ABS_RESULT:
+        raise DiceError(f"{label} 方数值过大，绝对值不能超过 {MAX_ABS_RESULT}")
+
+    modifier, bonus_penalty_count = _parse_check_modifier(match.group("modifier"))
+    return OpposedSideRequest(
+        label=label,
+        original_spec=spec,
+        base_value=base_value,
+        modifier=modifier,
+        bonus_penalty_count=bonus_penalty_count,
+    )
+
+
+def roll_opposed_check(
+    request: OpposedRequest,
+    rng: random.Random | None = None,
+) -> OpposedResult:
+    rng = rng or random.Random()
+    side_a = roll_opposed_side(request.side_a, rng)
+    side_b = roll_opposed_side(request.side_b, rng)
+    winner, compare = determine_opposed_winner(
+        side_a,
+        side_b,
+        request.indicator,
+    )
+    outcome = "成功" if winner == "A" else "失败"
+    return OpposedResult(
+        request=request,
+        side_a=side_a,
+        side_b=side_b,
+        winner=winner,
+        outcome=outcome,
+        compare=compare,
+    )
+
+
+def roll_opposed_side(
+    request: OpposedSideRequest,
+    rng: random.Random,
+) -> OpposedSideResult:
+    check_request = CheckRequest(
+        card_name=request.label,
+        attribute_name=request.label,
+        attribute_value=request.base_value,
+        modifier=request.modifier,
+        bonus_penalty_count=request.bonus_penalty_count,
+    )
+    (
+        target_expression,
+        calculated_target_expression,
+        target_value,
+        target_dice_details,
+    ) = _calculate_check_target(check_request, rng)
+    roll, roll_detail = roll_check_d100(request.bonus_penalty_count, rng)
+    success_level = determine_success_level(roll, target_value)
+    details = _format_check_details(
+        check_request,
+        roll_detail,
+        target_expression,
+        calculated_target_expression,
+        target_value,
+        target_dice_details,
+    )
+    return OpposedSideResult(
+        request=request,
+        roll=roll,
+        success_level=success_level,
+        details=details,
+        target_expression=target_expression,
+        target_value=target_value,
+    )
+
+
+def determine_opposed_winner(
+    side_a: OpposedSideResult,
+    side_b: OpposedSideResult,
+    indicator: str = "",
+) -> tuple[str, str]:
+    rank_a = SUCCESS_LEVEL_RANK[side_a.success_level]
+    rank_b = SUCCESS_LEVEL_RANK[side_b.success_level]
+    if rank_a > rank_b:
+        return "A", "A 方成功等级更高"
+    if rank_b > rank_a:
+        return "B", "B 方成功等级更高"
+
+    if indicator == "闪避":
+        return "B", "成功等级同级，按闪避规则 B 方获胜"
+    if indicator == "反击":
+        return "A", "成功等级同级，按反击规则 A 方获胜"
+
+    if side_a.roll < side_b.roll:
+        return "A", "成功等级同级，A 方点数更低"
+    if side_b.roll < side_a.roll:
+        return "B", "成功等级同级，B 方点数更低"
+
+    # 对抗骰只输出成功/失败两类结果；完全同点时按 B 方获胜处理。
+    return "B", "成功等级同级且点数相同，按 B 方获胜"
 
 
 def parse_check_request(
@@ -747,6 +941,46 @@ def format_check_result(
         success_level=result.success_level,
         details=result.details,
     ).rstrip()
+
+
+def format_opposed_result(
+    result: OpposedResult,
+    services: CommandServices,
+) -> str:
+    template_key = (
+        "dice.opposed.success"
+        if result.outcome == "成功"
+        else "dice.opposed.failure"
+    )
+    side_a = result.side_a
+    side_b = result.side_b
+    return services.reply_templates.render(
+        template_key,
+        outcome=result.outcome,
+        winner=result.winner,
+        indicator=result.request.indicator or "普通",
+        compare=result.compare,
+        a_expression=side_a.request.original_spec,
+        a_target_expression=side_a.target_expression,
+        a_target=side_a.target_value,
+        a_roll=side_a.roll,
+        a_success_level=side_a.success_level,
+        a_details=side_a.details,
+        b_expression=side_b.request.original_spec,
+        b_target_expression=side_b.target_expression,
+        b_target=side_b.target_value,
+        b_roll=side_b.roll,
+        b_success_level=side_b.success_level,
+        b_details=side_b.details,
+        details=_format_opposed_details(result),
+    ).rstrip()
+
+
+def _format_opposed_details(result: OpposedResult) -> str:
+    return (
+        f"A 明细：{result.side_a.details}\n"
+        f"B 明细：{result.side_b.details}"
+    )
 
 
 def _select_check_template_key(success_level: str, services: CommandServices) -> str:
