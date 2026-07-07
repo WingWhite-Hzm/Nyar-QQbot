@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from nyar_bot.core.action import Action
-from nyar_bot.core.attribute_aliases import build_attribute_lookup
+from nyar_bot.core.attribute_aliases import find_attribute
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.services import CommandServices
 
@@ -18,8 +18,12 @@ MAX_DICE_FACE = 600
 MAX_BONUS_PENALTY_COUNT = 10
 MAX_ABS_RESULT = 1_000_000
 
-COMMAND_PATTERN = re.compile(
-    r"^[./]?(rh|roll|rd|r)(?=$|\s)\s*(.*)$",
+DICE_COMMAND_PATTERN = re.compile(
+    r"^[./]?(rh|roll|r)(?=$|\s)\s*(.*)$",
+    re.IGNORECASE,
+)
+CHECK_COMMAND_PATTERN = re.compile(
+    r"^[./]?rd(?=$|\s)\s*(.*)$",
     re.IGNORECASE,
 )
 DICE_PATTERN = re.compile(
@@ -27,12 +31,20 @@ DICE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 BONUS_PENALTY_PATTERN = re.compile(r"^([bp])(\d*)$", re.IGNORECASE)
-TOKEN_PATTERN = re.compile(
-    r"(?P<dice>(?<![A-Za-z0-9_])\d*d\d+(?![A-Za-z0-9_]))"
-    r"|(?P<name>[A-Za-z_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff]*)",
-    re.IGNORECASE,
-)
 ALLOWED_CHARS_PATTERN = re.compile(r"^[0-9dD+\-*/()\s]+$")
+CHECK_USAGE_TEXT = (
+    "检定格式：.rd [角色名] 属性名[+/-修正|#奖惩次数[+/-修正]]，"
+    "例如 .rd 侦查、.rd 调查员 侦查+1d6 或 .rd 侦查#-1+20"
+)
+# .rd 检定按成功等级选择回复模板，默认内容可以相同，后续只改模板即可分别个性化。
+CHECK_TEMPLATE_KEYS: dict[str, str] = {
+    "大成功": "dice.check.critical_success",
+    "极难成功": "dice.check.extreme_success",
+    "困难成功": "dice.check.hard_success",
+    "成功": "dice.check.success",
+    "失败": "dice.check.failure",
+    "大失败": "dice.check.fumble",
+}
 
 
 class DiceError(Exception):
@@ -63,26 +75,48 @@ class RollRequest:
     hidden: bool
 
 
+@dataclass(frozen=True, slots=True)
+class CheckRequest:
+    card_name: str
+    attribute_name: str
+    attribute_value: int
+    modifier: str
+    bonus_penalty_count: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class CheckResult:
+    request: CheckRequest
+    roll: int
+    success_level: str
+    details: str
+    target_expression: str
+    target_value: int
+
+
 def handle_dice(
     context: MessageContext,
     services: CommandServices,
 ) -> list[Action] | None:
-    """处理普通骰点和暗骰，并使用统一回复模板生成动作。"""
-    command_match = COMMAND_PATTERN.match(context.clean_content.strip())
+    """处理普通骰点、暗骰和 D100 属性检定，并使用统一回复模板生成动作。"""
+    content = context.clean_content.strip()
+    check_match = CHECK_COMMAND_PATTERN.match(content)
+    if check_match:
+        return _handle_check(context, services, check_match.group(1))
+
+    command_match = DICE_COMMAND_PATTERN.match(content)
     if not command_match:
         return None
 
     recorder = services.message_recorder
-    attributes = recorder.get_attributes(context) if recorder else {}
     name = recorder.get_character_card_display_name(context) if recorder else "用户"
 
     try:
         request = parse_roll_request(
             command_match.group(1),
             command_match.group(2),
-            attributes,
         )
-        result = roll_expression(request.expression, attributes=attributes)
+        result = roll_expression(request.expression)
         reply = format_roll_result(result, request.reason, name, services)
     except DiceError as error:
         return [Action.reply_text(f"骰子表达式错误：{error}")]
@@ -108,35 +142,56 @@ def handle_dice(
 
 def handle_dice_command(message: str) -> str:
     """保留一个不依赖上下文的基础骰点入口，便于独立调用。"""
-    match = COMMAND_PATTERN.match(message.strip())
+    match = DICE_COMMAND_PATTERN.match(message.strip())
     if not match:
         return ""
 
     try:
-        request = parse_roll_request(match.group(1), match.group(2), {})
+        request = parse_roll_request(match.group(1), match.group(2))
         result = roll_expression(request.expression)
         return _format_plain_result(result)
     except DiceError as error:
         return f"骰子表达式错误：{error}"
 
 
+def _handle_check(
+    context: MessageContext,
+    services: CommandServices,
+    arguments: str,
+) -> list[Action]:
+    recorder = services.message_recorder
+    if recorder is None:
+        return [Action.reply_text("消息记录器尚未初始化，无法进行检定。")]
+
+    cards = recorder.get_accessible_character_cards(context)
+    if not cards:
+        return [Action.reply_text("当前没有可用于检定的角色卡。")]
+
+    try:
+        request = parse_check_request(arguments, cards)
+        result = roll_d100_check(request)
+    except DiceError as error:
+        return [Action.reply_text(f"检定格式错误：{error}")]
+
+    reply = format_check_result(result, services)
+    return [Action.reply_text(reply)]
+
+
 def parse_roll_request(
     command_name: str,
     arguments: str,
-    attributes: dict[str, int],
 ) -> RollRequest:
     hidden = command_name.lower() == "rh"
     arguments = arguments.strip()
     if not arguments:
         return RollRequest(expression="d100", reason="", hidden=hidden)
 
-    expression, reason = split_expression_and_reason(arguments, attributes)
+    expression, reason = split_expression_and_reason(arguments)
     return RollRequest(expression=expression, reason=reason, hidden=hidden)
 
 
 def split_expression_and_reason(
     arguments: str,
-    attributes: dict[str, int],
 ) -> tuple[str, str]:
     """从左侧提取最长的有效表达式，剩余内容视为骰点原因。"""
     parts = arguments.split()
@@ -144,7 +199,7 @@ def split_expression_and_reason(
     for end_index in range(len(parts), 0, -1):
         expression = " ".join(parts[:end_index])
         try:
-            validate_roll_expression(expression, attributes)
+            validate_roll_expression(expression)
         except DiceError as error:
             last_error = error
             continue
@@ -157,7 +212,6 @@ def split_expression_and_reason(
 
 def validate_roll_expression(
     expression: str,
-    attributes: dict[str, int],
 ) -> None:
     normalized = expression.strip().replace(" ", "")
     if len(normalized) > MAX_FORMULA_LENGTH:
@@ -168,8 +222,7 @@ def validate_roll_expression(
         parse_bonus_penalty(formula)
         return
 
-    resolved, _ = resolve_attributes(formula, attributes)
-    normalized_formula = normalize_expression(resolved)
+    normalized_formula = normalize_expression(formula)
     validation_details: list[str] = []
     calculated = replace_dice_terms(
         normalized_formula,
@@ -185,10 +238,8 @@ def validate_roll_expression(
 def roll_expression(
     expression: str,
     rng: random.Random | None = None,
-    attributes: dict[str, int] | None = None,
 ) -> RollResult:
     rng = rng or random.Random()
-    attributes = attributes or {}
     normalized = expression.strip().replace(" ", "")
 
     if not normalized:
@@ -203,7 +254,7 @@ def roll_expression(
         if BONUS_PENALTY_PATTERN.fullmatch(formula):
             results.append(roll_bonus_penalty(formula, rng))
         else:
-            results.append(calculate_single_formula(formula, rng, attributes))
+            results.append(calculate_single_formula(formula, rng))
 
     return RollResult(
         original_expression=normalized,
@@ -235,29 +286,242 @@ def parse_repeat(expression: str) -> tuple[int, str]:
     return repeat_count, formula
 
 
-def resolve_attributes(
-    formula: str,
-    attributes: dict[str, int],
-) -> tuple[str, list[str]]:
-    attribute_lookup = build_attribute_lookup(attributes)
-    used_attributes: dict[str, int] = {}
+def parse_check_request(arguments: str, cards: list[dict]) -> CheckRequest:
+    """解析 .rd [角色名] 属性名[修正表达式]。"""
+    arguments = arguments.strip()
+    if not arguments:
+        raise DiceError(CHECK_USAGE_TEXT)
 
-    def replace(match: re.Match) -> str:
-        if match.group("dice") is not None:
-            return match.group("dice")
+    role_name, attribute_spec = _split_check_arguments(arguments)
+    card = _select_check_card(cards, role_name)
+    attribute_name, attribute_value, modifier, bonus_penalty_count = _parse_attribute_spec(
+        card,
+        attribute_spec,
+    )
 
-        requested_name = match.group("name")
-        found = attribute_lookup.get(requested_name.casefold())
+    return CheckRequest(
+        card_name=str(card.get("name", "")).strip() or "未命名角色",
+        attribute_name=attribute_name,
+        attribute_value=attribute_value,
+        modifier=modifier,
+        bonus_penalty_count=bonus_penalty_count,
+    )
+
+
+def _split_check_arguments(arguments: str) -> tuple[str, str]:
+    parts = arguments.split()
+    if not parts:
+        raise DiceError(CHECK_USAGE_TEXT)
+
+    # 允许把表达式和属性名分开写，例如“.rd 侦查 #1+10”等价于“.rd 侦查#1+10”。
+    if len(parts) >= 2 and parts[-1][0] in "+-#":
+        attribute_spec = f"{parts[-2]}{parts[-1]}"
+        role_name = " ".join(parts[:-2]).strip()
+        return role_name, attribute_spec
+
+    attribute_spec = parts[-1]
+    role_name = " ".join(parts[:-1]).strip()
+    return role_name, attribute_spec
+
+
+def _select_check_card(cards: list[dict], role_name: str) -> dict:
+    if not cards:
+        raise DiceError("当前没有可用于检定的角色卡")
+
+    if not role_name:
+        return cards[0]
+
+    normalized_role_name = role_name.casefold()
+    matches = [
+        card
+        for card in cards
+        if str(card.get("name", "")).strip().casefold() == normalized_role_name
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise DiceError(f"角色名 {role_name} 对应多张角色卡，请先使用更明确的选择方式")
+    raise DiceError(f"未找到角色卡：{role_name}")
+
+
+def _parse_attribute_spec(
+    card: dict,
+    attribute_spec: str,
+) -> tuple[str, int, str, int]:
+    attributes = card.get("attributes", {})
+    if not isinstance(attributes, dict) or not attributes:
+        raise DiceError(f"{card.get('name', '角色卡')} 没有可用于检定的属性")
+
+    attribute_spec = attribute_spec.strip()
+    for split_index in range(len(attribute_spec), 0, -1):
+        attribute_name = attribute_spec[:split_index]
+        raw_modifier = attribute_spec[split_index:]
+        if raw_modifier and raw_modifier[0] not in "+-#":
+            continue
+
+        found = find_attribute(
+            {str(key): int(value) for key, value in attributes.items()},
+            attribute_name,
+        )
         if found is None:
-            raise DiceError(f"未找到属性：{requested_name}")
+            continue
 
         saved_name, value = found
-        used_attributes[saved_name] = value
-        return str(value)
+        modifier, bonus_penalty_count = _parse_check_modifier(raw_modifier)
+        return saved_name, value, modifier, bonus_penalty_count
 
-    resolved = TOKEN_PATTERN.sub(replace, formula)
-    details = [f"{name}={value}" for name, value in used_attributes.items()]
-    return resolved, details
+    raise DiceError(f"未找到属性：{attribute_spec}")
+
+
+def _parse_check_modifier(raw_modifier: str) -> tuple[str, int]:
+    """拆分 .rd 后缀：# 控制 D100 奖惩骰，剩余 +/- 表达式只修正目标值。"""
+    if not raw_modifier:
+        return "", 0
+
+    if raw_modifier[0] in "+-":
+        return raw_modifier, 0
+
+    match = re.match(r"^#(?P<count>[+-]?\d+)(?P<modifier>.*)$", raw_modifier)
+    if not match:
+        raise DiceError("奖惩骰格式应为 #次数，例如 #1、#-2 或 #1+10")
+
+    bonus_penalty_count = int(match.group("count"))
+    if bonus_penalty_count == 0:
+        raise DiceError("奖惩骰次数不能为 0")
+    if abs(bonus_penalty_count) > MAX_BONUS_PENALTY_COUNT:
+        raise DiceError(f"奖惩骰次数不能超过 {MAX_BONUS_PENALTY_COUNT}")
+
+    modifier = match.group("modifier")
+    if modifier and modifier[0] not in "+-":
+        raise DiceError("奖惩骰后的目标值修正必须以 + 或 - 开头")
+    return modifier, bonus_penalty_count
+
+
+def _calculate_check_target(
+    request: CheckRequest,
+    rng: random.Random,
+) -> tuple[str, str, int, list[str]]:
+    raw_expression = f"{request.attribute_value}{request.modifier}"
+    if len(raw_expression) > MAX_FORMULA_LENGTH:
+        raise DiceError(f"检定修正表达式过长，最多 {MAX_FORMULA_LENGTH} 个字符")
+    if not ALLOWED_CHARS_PATTERN.fullmatch(raw_expression):
+        raise DiceError("检定修正表达式只能包含整数、D、+、-、*、/ 和括号")
+
+    dice_details: list[str] = []
+    calculated_expression = replace_dice_terms(raw_expression, dice_details, rng)
+
+    try:
+        target_value = safe_eval(calculated_expression)
+    except ZeroDivisionError as error:
+        raise DiceError("检定修正表达式不能除以 0") from error
+
+    if isinstance(target_value, float):
+        target_value = int(target_value)
+    if abs(target_value) > MAX_ABS_RESULT:
+        raise DiceError(f"检定目标值过大，绝对值不能超过 {MAX_ABS_RESULT}")
+    return raw_expression, calculated_expression, int(target_value), dice_details
+
+
+def roll_d100_check(
+    request: CheckRequest,
+    rng: random.Random | None = None,
+) -> CheckResult:
+    rng = rng or random.Random()
+    (
+        target_expression,
+        calculated_target_expression,
+        target_value,
+        target_dice_details,
+    ) = _calculate_check_target(request, rng)
+    roll, roll_detail = roll_check_d100(request.bonus_penalty_count, rng)
+    success_level = determine_success_level(roll, target_value)
+    details = _format_check_details(
+        request,
+        roll_detail,
+        target_expression,
+        calculated_target_expression,
+        target_value,
+        target_dice_details,
+    )
+    return CheckResult(
+        request=request,
+        roll=roll,
+        success_level=success_level,
+        details=details,
+        target_expression=target_expression,
+        target_value=target_value,
+    )
+
+
+def roll_check_d100(
+    bonus_penalty_count: int,
+    rng: random.Random,
+) -> tuple[int, str]:
+    if bonus_penalty_count == 0:
+        roll = rng.randint(1, 100)
+        return roll, f"D100={roll}"
+
+    reroll_count = abs(bonus_penalty_count)
+    unit = rng.randint(0, 9)
+    tens = [rng.randint(0, 9) for _ in range(reroll_count + 1)]
+    candidates = [_percentile_value(ten, unit) for ten in tens]
+    if bonus_penalty_count > 0:
+        roll = min(candidates)
+        mode_name = "奖励"
+    else:
+        roll = max(candidates)
+        mode_name = "惩罚"
+
+    detail = (
+        f"D100{mode_name}{reroll_count}："
+        f"个位={unit}，十位={tens}，候选={candidates}=>{roll}"
+    )
+    return roll, detail
+
+
+def determine_success_level(roll: int, target_value: int) -> str:
+    if 1 <= roll <= 5:
+        return "大成功"
+    if 96 <= roll <= 100:
+        return "大失败"
+    if roll <= target_value // 5:
+        return "极难成功"
+    if roll <= target_value // 2:
+        return "困难成功"
+    if roll <= target_value:
+        return "成功"
+    return "失败"
+
+
+def _format_check_details(
+    request: CheckRequest,
+    roll_detail: str,
+    target_expression: str,
+    calculated_target_expression: str,
+    target_value: int,
+    target_dice_details: list[str],
+) -> str:
+    thresholds = (
+        f"极难≤{target_value // 5}，"
+        f"困难≤{target_value // 2}，"
+        f"成功≤{target_value}"
+    )
+    details = [
+        f"{request.attribute_name}={request.attribute_value}",
+        roll_detail,
+        f"阈值：{thresholds}",
+    ]
+    if request.modifier:
+        if calculated_target_expression != target_expression:
+            target_detail = (
+                f"目标={target_expression}->{calculated_target_expression}={target_value}"
+            )
+        else:
+            target_detail = f"目标={target_expression}={target_value}"
+        details.insert(1, target_detail)
+    if target_dice_details:
+        details.insert(2, f"修正骰：{'；'.join(target_dice_details)}")
+    return "；".join(details)
 
 
 def normalize_expression(expression: str) -> str:
@@ -272,10 +536,8 @@ def normalize_expression(expression: str) -> str:
 def calculate_single_formula(
     formula: str,
     rng: random.Random,
-    attributes: dict[str, int],
 ) -> SingleRollResult:
-    resolved_expression, attribute_details = resolve_attributes(formula, attributes)
-    resolved_expression = normalize_expression(resolved_expression)
+    resolved_expression = normalize_expression(formula)
     dice_details: list[str] = []
     calculated_expression = replace_dice_terms(
         resolved_expression,
@@ -299,7 +561,7 @@ def calculate_single_formula(
         resolved_expression=resolved_expression,
         calculated_expression=calculated_expression,
         dice_details=dice_details,
-        attribute_details=attribute_details,
+        attribute_details=[],
     )
 
 
@@ -451,6 +713,39 @@ def format_roll_result(
         count=result.repeat_count,
         results="\n".join(result_lines),
     ).rstrip()
+
+
+def format_check_result(
+    result: CheckResult,
+    services: CommandServices,
+) -> str:
+    request = result.request
+    template_key = _select_check_template_key(result.success_level, services)
+    return services.reply_templates.render(
+        template_key,
+        name=request.card_name,
+        attribute=request.attribute_name,
+        attribute_value=request.attribute_value,
+        modifier=request.modifier,
+        expression=result.target_expression,
+        target=result.target_value,
+        roll=result.roll,
+        success_level=result.success_level,
+        details=result.details,
+    ).rstrip()
+
+
+def _select_check_template_key(success_level: str, services: CommandServices) -> str:
+    level_template_key = CHECK_TEMPLATE_KEYS.get(success_level)
+    if level_template_key is None:
+        return "dice.check"
+
+    # 兼容旧版个性化配置：只改 dice.check 时，继续作为所有成功等级的通用模板。
+    has_generic_override = services.reply_templates.has_custom_template("dice.check")
+    has_level_override = services.reply_templates.has_custom_template(level_template_key)
+    if has_generic_override and not has_level_override:
+        return "dice.check"
+    return level_template_key
 
 
 def _format_single_details(single: SingleRollResult) -> str:

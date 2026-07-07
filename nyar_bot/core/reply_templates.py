@@ -3,9 +3,18 @@ from pathlib import Path
 from typing import Any
 
 
+DEFAULT_DICE_CHECK_TEMPLATE = "<{name}>进行 {attribute} 检定：D100={roll}/{target}，{success_level}\n{details}"
+
 DEFAULT_REPLY_TEMPLATES: dict[str, str] = {
     "dice.single": "{reason_prefix}<{name}>掷出了 {expression} = {total}\n{details}",
     "dice.repeat": "{reason_prefix}<{name}>进行了 {count} 轮骰点：\n{results}",
+    "dice.check": DEFAULT_DICE_CHECK_TEMPLATE,
+    "dice.check.critical_success": DEFAULT_DICE_CHECK_TEMPLATE,
+    "dice.check.extreme_success": DEFAULT_DICE_CHECK_TEMPLATE,
+    "dice.check.hard_success": DEFAULT_DICE_CHECK_TEMPLATE,
+    "dice.check.success": DEFAULT_DICE_CHECK_TEMPLATE,
+    "dice.check.failure": DEFAULT_DICE_CHECK_TEMPLATE,
+    "dice.check.fumble": DEFAULT_DICE_CHECK_TEMPLATE,
     "dice.dark_notice": "<{name}>进行了一次暗骰，结果已私聊发送。",
     "dice.dark_result": "来自群聊暗骰：\n{result}",
     "attribute.updated": "<{name}>已更新 {count} 项属性：{attributes}",
@@ -26,6 +35,8 @@ class ReplyTemplates:
         overrides: dict[str, str] | None = None,
     ):
         self.templates = dict(DEFAULT_REPLY_TEMPLATES)
+        # 记录用户实际配置过的 key，便于命令层在“默认模板”和“用户自定义模板”之间做兼容选择。
+        self.custom_keys: set[str] = set()
         path = Path(file_path)
 
         if path.exists():
@@ -40,10 +51,13 @@ class ReplyTemplates:
             for key, value in data.items():
                 if not isinstance(value, str):
                     raise ReplyTemplateError(f"回复模板必须是字符串：{key}")
-                self.templates[str(key)] = value
+                normalized_key = str(key)
+                self.templates[normalized_key] = value
+                self.custom_keys.add(normalized_key)
 
         if overrides:
             self.templates.update(overrides)
+            self.custom_keys.update(str(key) for key in overrides)
 
     def render(self, key: str, **values: object) -> str:
         template = self.templates.get(key)
@@ -56,3 +70,6 @@ class ReplyTemplates:
             raise ReplyTemplateError(
                 f"回复模板 {key} 缺少变量：{error.args[0]}"
             ) from error
+
+    def has_custom_template(self, key: str) -> bool:
+        return key in self.custom_keys

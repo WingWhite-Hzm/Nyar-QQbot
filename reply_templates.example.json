@@ -1,6 +1,13 @@
 {
   "dice.single": "{reason_prefix}<{name}>掷出了 {expression} = {total}\n{details}",
   "dice.repeat": "{reason_prefix}<{name}>进行了 {count} 轮骰点：\n{results}",
+  "dice.check": "<{name}>进行 {attribute} 检定：D100={roll}/{target}，{success_level}\n{details}",
+  "dice.check.critical_success": "<{name}>进行 {attribute} 检定：D100={roll}/{target}，{success_level}\n{details}",
+  "dice.check.extreme_success": "<{name}>进行 {attribute} 检定：D100={roll}/{target}，{success_level}\n{details}",
+  "dice.check.hard_success": "<{name}>进行 {attribute} 检定：D100={roll}/{target}，{success_level}\n{details}",
+  "dice.check.success": "<{name}>进行 {attribute} 检定：D100={roll}/{target}，{success_level}\n{details}",
+  "dice.check.failure": "<{name}>进行 {attribute} 检定：D100={roll}/{target}，{success_level}\n{details}",
+  "dice.check.fumble": "<{name}>进行 {attribute} 检定：D100={roll}/{target}，{success_level}\n{details}",
   "dice.dark_notice": "<{name}>进行了一次暗骰，结果已私聊发送。",
   "dice.dark_result": "来自群聊暗骰：\n{result}",
   "attribute.updated": "<{name}>已更新 {count} 项属性：{attributes}",

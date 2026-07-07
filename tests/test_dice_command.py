@@ -4,10 +4,16 @@ import unittest
 from pathlib import Path
 
 from nyar_bot.commands.dice import (
+    CheckRequest,
+    CheckResult,
     DiceError,
+    determine_success_level,
+    format_check_result,
     handle_dice,
+    parse_check_request,
     parse_roll_request,
     roll_bonus_penalty,
+    roll_d100_check,
     roll_expression,
 )
 from nyar_bot.core.context import MessageContext
@@ -62,28 +68,17 @@ class DiceCommandTest(unittest.TestCase):
         self.assertEqual(result.repeat_count, 3)
         self.assertEqual([single.total for single in result.results], [1, 1, 1])
 
-    def test_uses_attributes_in_expression(self):
-        result = roll_expression(
-            "侦查+1d1",
-            rng=random.Random(0),
-            attributes={"侦查": 60},
-        )
-
-        self.assertEqual(result.results[0].total, 61)
-        self.assertEqual(result.results[0].attribute_details, ["侦查=60"])
-
-    def test_uses_attribute_aliases_in_expression(self):
-        result = roll_expression(
-            "san+1d1",
-            rng=random.Random(0),
-            attributes={"理智": 70},
-        )
-
-        self.assertEqual(result.results[0].total, 71)
-        self.assertEqual(result.results[0].attribute_details, ["理智=70"])
-
-    def test_context_dice_uses_current_character_card_attributes(self):
+    def test_plain_roll_no_longer_uses_attributes_in_expression(self):
         context = make_context(".r 侦查+1d1")
+        self.recorder.record(context)
+        self.recorder.save_attributes(context, {"侦查": 60}, card_name="调查员")
+
+        actions = handle_dice(context, self.services)
+
+        self.assertIn("骰子表达式错误", actions[0].content)
+
+    def test_rd_uses_current_character_card_attributes(self):
+        context = make_context(".rd 侦查+20")
         self.recorder.record(context)
         self.recorder.save_attributes(context, {"侦查": 60}, card_name="调查员")
 
@@ -91,10 +86,90 @@ class DiceCommandTest(unittest.TestCase):
 
         self.assertIn("调查员", actions[0].content)
         self.assertIn("侦查=60", actions[0].content)
-        self.assertIn("61", actions[0].content)
+        self.assertIn("D100=", actions[0].content)
+        self.assertIn("/80", actions[0].content)
+
+    def test_rd_can_use_card_name_and_attribute_alias(self):
+        context = make_context(".rd 调查员 san")
+        self.recorder.record(context)
+        self.recorder.save_attributes(context, {"力量": 40}, card_name="其他")
+        self.recorder.save_attributes(context, {"理智": 70}, card_name="调查员")
+
+        actions = handle_dice(context, self.services)
+
+        self.assertIn("调查员", actions[0].content)
+        self.assertIn("理智=70", actions[0].content)
+
+    def test_roll_d100_check_success_levels(self):
+        request = CheckRequest(
+            card_name="调查员",
+            attribute_name="侦查",
+            attribute_value=60,
+            modifier="+20",
+        )
+        result = roll_d100_check(request, SequenceRng([39]))
+
+        self.assertEqual(result.roll, 39)
+        self.assertEqual(result.target_value, 80)
+        self.assertEqual(result.success_level, "困难成功")
+        self.assertIn("目标=60+20=80", result.details)
+
+    def test_rd_modifier_can_roll_dice_before_target_calculation(self):
+        request = parse_check_request(
+            "侦查+1d4*2",
+            [{"name": "调查员", "attributes": {"侦查": 60}}],
+        )
+        result = roll_d100_check(request, SequenceRng([3, 30]))
+
+        self.assertEqual(result.target_expression, "60+1d4*2")
+        self.assertEqual(result.target_value, 66)
+        self.assertEqual(result.roll, 30)
+        self.assertIn("目标=60+1d4*2->60+3*2=66", result.details)
+        self.assertIn("修正骰：1d4=3", result.details)
+
+    def test_rd_bonus_and_penalty_expression_changes_d100_tens(self):
+        bonus_request = parse_check_request(
+            "侦查#1+5",
+            [{"name": "调查员", "attributes": {"侦查": 60}}],
+        )
+        penalty_request = parse_check_request(
+            "侦查#-1",
+            [{"name": "调查员", "attributes": {"侦查": 60}}],
+        )
+
+        bonus_result = roll_d100_check(bonus_request, SequenceRng([0, 9, 0]))
+        penalty_result = roll_d100_check(penalty_request, SequenceRng([0, 9, 0]))
+
+        self.assertEqual(bonus_result.target_value, 65)
+        self.assertEqual(bonus_result.roll, 90)
+        self.assertIn("D100奖励1", bonus_result.details)
+        self.assertEqual(penalty_result.target_value, 60)
+        self.assertEqual(penalty_result.roll, 100)
+        self.assertIn("D100惩罚1", penalty_result.details)
+
+    def test_rd_complex_expression_resolves_hash_and_dice_before_arithmetic(self):
+        request = parse_check_request(
+            "侦查#1+1D4*2",
+            [{"name": "调查员", "attributes": {"侦查": 60}}],
+        )
+        result = roll_d100_check(request, SequenceRng([3, 0, 9, 0]))
+
+        self.assertEqual(request.bonus_penalty_count, 1)
+        self.assertEqual(result.target_value, 66)
+        self.assertEqual(result.roll, 90)
+        self.assertIn("目标=60+1D4*2->60+3*2=66", result.details)
+        self.assertIn("D100奖励1", result.details)
+
+    def test_determine_success_level(self):
+        self.assertEqual(determine_success_level(1, 80), "大成功")
+        self.assertEqual(determine_success_level(96, 100), "大失败")
+        self.assertEqual(determine_success_level(16, 80), "极难成功")
+        self.assertEqual(determine_success_level(40, 80), "困难成功")
+        self.assertEqual(determine_success_level(80, 80), "成功")
+        self.assertEqual(determine_success_level(81, 80), "失败")
 
     def test_splits_reason_after_longest_valid_expression(self):
-        request = parse_roll_request("r", "100 + 3 * 2 天气不错", {})
+        request = parse_roll_request("r", "100 + 3 * 2 天气不错")
 
         self.assertEqual(request.expression, "100 + 3 * 2")
         self.assertEqual(request.reason, "天气不错")
@@ -108,7 +183,7 @@ class DiceCommandTest(unittest.TestCase):
 
     def test_zero_division_is_reported_as_dice_error(self):
         with self.assertRaisesRegex(DiceError, "不能除以 0"):
-            parse_roll_request("r", "1/0", {})
+            parse_roll_request("r", "1/0")
 
     def test_hidden_roll_uses_member_openid_as_private_target(self):
         context = make_context(".rh d1", "group")
@@ -133,6 +208,60 @@ class DiceCommandTest(unittest.TestCase):
         actions = handle_dice(context, services)
 
         self.assertTrue(actions[0].content.startswith("自定义:"))
+
+    def test_check_reply_template_can_be_overridden_by_success_level(self):
+        request = CheckRequest(
+            card_name="调查员",
+            attribute_name="侦查",
+            attribute_value=60,
+            modifier="+20",
+        )
+        result = CheckResult(
+            request=request,
+            roll=40,
+            success_level="困难成功",
+            details="侦查=60；目标=60+20=80",
+            target_expression="60+20",
+            target_value=80,
+        )
+        services = CommandServices(
+            self.recorder,
+            reply_templates=ReplyTemplates(
+                overrides={
+                    "dice.check.hard_success": "检定自定义:{name}:{attribute}:{target}"
+                }
+            ),
+        )
+
+        reply = format_check_result(result, services)
+
+        self.assertEqual(reply, "检定自定义:调查员:侦查:80")
+
+    def test_check_reply_template_keeps_generic_override_compatible(self):
+        request = CheckRequest(
+            card_name="调查员",
+            attribute_name="侦查",
+            attribute_value=60,
+            modifier="",
+        )
+        result = CheckResult(
+            request=request,
+            roll=55,
+            success_level="成功",
+            details="侦查=60",
+            target_expression="60",
+            target_value=60,
+        )
+        services = CommandServices(
+            self.recorder,
+            reply_templates=ReplyTemplates(
+                overrides={"dice.check": "旧模板仍可用:{name}:{success_level}"}
+            ),
+        )
+
+        reply = format_check_result(result, services)
+
+        self.assertEqual(reply, "旧模板仍可用:调查员:成功")
 
 
 if __name__ == "__main__":
