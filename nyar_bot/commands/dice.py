@@ -167,8 +167,12 @@ def _handle_check(
     if not cards:
         return [Action.reply_text("当前没有可用于检定的角色卡。")]
 
+    owned_cards = recorder.get_owned_accessible_character_cards(context)
+    # 省略角色名时，如果当前发言者在本窗口只有一张自己的卡，就优先使用它。
+    default_card = owned_cards[0] if len(owned_cards) == 1 else None
+
     try:
-        request = parse_check_request(arguments, cards)
+        request = parse_check_request(arguments, cards, default_card=default_card)
         result = roll_d100_check(request)
     except DiceError as error:
         return [Action.reply_text(f"检定格式错误：{error}")]
@@ -286,14 +290,18 @@ def parse_repeat(expression: str) -> tuple[int, str]:
     return repeat_count, formula
 
 
-def parse_check_request(arguments: str, cards: list[dict]) -> CheckRequest:
+def parse_check_request(
+    arguments: str,
+    cards: list[dict],
+    default_card: dict | None = None,
+) -> CheckRequest:
     """解析 .rd [角色名] 属性名[修正表达式]。"""
     arguments = arguments.strip()
     if not arguments:
         raise DiceError(CHECK_USAGE_TEXT)
 
     role_name, attribute_spec = _split_check_arguments(arguments)
-    card = _select_check_card(cards, role_name)
+    card = _select_check_card(cards, role_name, default_card)
     attribute_name, attribute_value, modifier, bonus_penalty_count = _parse_attribute_spec(
         card,
         attribute_spec,
@@ -324,11 +332,17 @@ def _split_check_arguments(arguments: str) -> tuple[str, str]:
     return role_name, attribute_spec
 
 
-def _select_check_card(cards: list[dict], role_name: str) -> dict:
+def _select_check_card(
+    cards: list[dict],
+    role_name: str,
+    default_card: dict | None = None,
+) -> dict:
     if not cards:
         raise DiceError("当前没有可用于检定的角色卡")
 
     if not role_name:
+        if default_card is not None:
+            return default_card
         return cards[0]
 
     normalized_role_name = role_name.casefold()

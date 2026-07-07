@@ -15,6 +15,7 @@ ASSIGNMENT_AT_PATTERN = re.compile(
     r"\s*([A-Za-z_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff]*?)(\d+)"
 )
 IMPORT_USAGE_TEXT = "角色卡导入格式错误，请使用：.st 角色名-力量40str40 或 .st 力量40str40"
+SHOW_USAGE_TEXT = "角色卡查看格式：.st show <角色名|序号|card_id|@all> [属性名]；@all 必须指定属性名"
 MAX_ATTRIBUTE_COUNT = 100
 MAX_ATTRIBUTE_NAME_LENGTH = 20
 MAX_ATTRIBUTE_VALUE = 1_000_000
@@ -36,11 +37,16 @@ def handle_attribute_command(
 
     arguments = ATTRIBUTE_COMMAND_PATTERN.sub("", content, count=1).strip()
     parts = arguments.split()
-    if not arguments or parts[0].lower() == "show":
-        requested_name = parts[1] if len(parts) == 2 else ""
-        return _show_attributes(context, services, requested_name)
+    if not arguments:
+        return [Action.reply_text(SHOW_USAGE_TEXT)]
 
     operation = parts[0].lower()
+    if operation == "list":
+        return _list_character_cards(context, services)
+
+    if operation == "show":
+        return _show_attributes(context, services, parts[1:])
+
     if operation == "clr":
         deleted_count = recorder.clear_character_cards(context)
         return [Action.reply_text(f"已删除当前作用域下你的 {deleted_count} 张角色卡。")]
@@ -114,27 +120,123 @@ def handle_attribute_command(
 def _show_attributes(
     context: MessageContext,
     services: CommandServices,
-    requested_name: str,
+    arguments: list[str],
 ) -> list[Action]:
     recorder = services.message_recorder
-    attributes = recorder.get_attributes(context)
+    cards = recorder.get_accessible_character_cards(context)
 
+    if not arguments:
+        return [Action.reply_text(SHOW_USAGE_TEXT)]
+
+    if arguments[0].casefold() == "@all":
+        if len(arguments) != 2:
+            return [Action.reply_text("使用 @all 查看时必须指定一个属性名，例如：.st show @all 侦查")]
+        if not cards:
+            return [Action.reply_text("当前没有可查看的角色卡。")]
+        return _show_attribute_for_all_cards(cards, arguments[1])
+
+    if not cards:
+        return [Action.reply_text("当前没有可查看的角色卡。")]
+
+    card, requested_name, error = _resolve_show_target(context, recorder, arguments)
+    if error:
+        return [Action.reply_text(error)]
+
+    attributes = _card_attributes(card)
+    card_name = _card_name(card)
     if not attributes:
-        return [Action.reply_text("当前人物还没有录入属性。")]
+        return [Action.reply_text(f"<{card_name}>还没有录入属性。")]
 
     if requested_name:
         match = find_attribute(attributes, requested_name)
         if match is None:
-            return [Action.reply_text(f"未找到属性：{requested_name}")]
+            return [Action.reply_text(f"<{card_name}>未找到属性：{requested_name}")]
         attributes = {match[0]: match[1]}
 
     summary = "，".join(f"{key}={value}" for key, value in attributes.items())
     reply = services.reply_templates.render(
         "attribute.show",
-        name=recorder.get_character_card_display_name(context),
+        name=card_name,
         attributes=summary,
     )
     return [Action.reply_text(reply)]
+
+
+def _list_character_cards(
+    context: MessageContext,
+    services: CommandServices,
+) -> list[Action]:
+    recorder = services.message_recorder
+    cards = recorder.get_accessible_character_cards(context)
+
+    if not cards:
+        return [Action.reply_text("当前没有可访问的角色卡。")]
+
+    lines = ["当前可访问角色卡："]
+    for index, card in enumerate(cards, start=1):
+        card_id = str(card.get("card_id", "")).strip()
+        attributes = _card_attributes(card)
+        scope = str(card.get("scope", "")).strip()
+        scope_name = "群聊" if scope == "group" else "私聊"
+        lines.append(
+            f"{index}. {_card_name(card)}（{scope_name}，属性 {len(attributes)} 项，card_id={card_id}）"
+        )
+
+    return [Action.reply_text("\n".join(lines))]
+
+
+def _show_attribute_for_all_cards(
+    cards: list[dict],
+    requested_name: str,
+) -> list[Action]:
+    lines = [f"当前可访问角色卡的「{requested_name}」："]
+
+    for index, card in enumerate(cards, start=1):
+        attributes = _card_attributes(card)
+        match = find_attribute(attributes, requested_name)
+        if match is None:
+            lines.append(f"{index}. {_card_name(card)}：未录入 {requested_name}")
+            continue
+
+        attribute_name, value = match
+        lines.append(f"{index}. {_card_name(card)}：{attribute_name}={value}")
+
+    return [Action.reply_text("\n".join(lines))]
+
+
+def _resolve_show_target(
+    context: MessageContext,
+    recorder,
+    arguments: list[str],
+) -> tuple[dict, str, str]:
+    """解析 show 参数；角色卡必须唯一，属性名只允许额外占用最后一段。"""
+    selector = " ".join(arguments).strip()
+    card = recorder.resolve_accessible_character_card(context, selector)
+    if isinstance(card, dict):
+        return card, "", ""
+    full_selector_was_ambiguous = card == "ambiguous"
+
+    if len(arguments) >= 2:
+        selector = " ".join(arguments[:-1]).strip()
+        requested_name = arguments[-1]
+        card = recorder.resolve_accessible_character_card(context, selector)
+        if isinstance(card, dict):
+            return card, requested_name, ""
+
+    if card == "ambiguous" or full_selector_was_ambiguous:
+        return {}, "", "该角色名对应多张角色卡，请先使用 .st list 查看序号或 card_id。"
+    return {}, "", f"未找到角色卡：{' '.join(arguments)}"
+
+
+def _card_attributes(card: dict) -> dict[str, int]:
+    attributes = card.get("attributes", {})
+    if not isinstance(attributes, dict):
+        return {}
+    return {str(key): int(value) for key, value in attributes.items()}
+
+
+def _card_name(card: dict) -> str:
+    return str(card.get("name", "")).strip() or "未命名角色"
 
 
 def _extract_card_name_and_assignment_text(

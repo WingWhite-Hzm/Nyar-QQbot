@@ -57,10 +57,54 @@ class AttributeCommandTest(unittest.TestCase):
         )
 
         show_actions = handle_attribute_command(
-            make_context(".st show 侦查"),
+            make_context(".st show 调查员 侦查"),
             self.services,
         )
         self.assertIn("侦查=60", show_actions[0].content)
+
+    def test_lists_accessible_character_cards(self):
+        handle_attribute_command(self.context, self.services)
+        handle_attribute_command(make_context(".st 备用卡-力量40"), self.services)
+
+        actions = handle_attribute_command(make_context(".st list"), self.services)
+
+        self.assertIn("当前可访问角色卡", actions[0].content)
+        self.assertIn("1. 调查员", actions[0].content)
+        self.assertIn("2. 备用卡", actions[0].content)
+        self.assertIn("card_id=", actions[0].content)
+
+    def test_show_requires_character_selector(self):
+        actions = handle_attribute_command(make_context(".st show"), self.services)
+
+        self.assertIn("角色卡查看格式", actions[0].content)
+
+    def test_show_named_character_can_return_full_card(self):
+        handle_attribute_command(self.context, self.services)
+
+        actions = handle_attribute_command(make_context(".st show 调查员"), self.services)
+
+        self.assertIn("侦查=60", actions[0].content)
+        self.assertIn("力量=50", actions[0].content)
+
+    def test_show_all_requires_attribute_and_marks_missing_values(self):
+        handle_attribute_command(self.context, self.services)
+        handle_attribute_command(make_context(".st 备用卡-力量40"), self.services)
+
+        missing_actions = handle_attribute_command(make_context(".st show @all"), self.services)
+        self.assertIn("必须指定一个属性名", missing_actions[0].content)
+
+        actions = handle_attribute_command(make_context(".st show @all 侦查"), self.services)
+
+        self.assertIn("调查员：侦查=60", actions[0].content)
+        self.assertIn("备用卡：未录入 侦查", actions[0].content)
+
+    def test_show_duplicate_character_name_requires_list_selector(self):
+        handle_attribute_command(make_context(".st 同名-力量40"), self.services)
+        handle_attribute_command(make_context(".st 同名-敏捷50"), self.services)
+
+        actions = handle_attribute_command(make_context(".st show 同名"), self.services)
+
+        self.assertIn("对应多张角色卡", actions[0].content)
 
     def test_deletes_specified_character_card_and_clears_remaining_cards(self):
         handle_attribute_command(self.context, self.services)
@@ -125,7 +169,10 @@ class AttributeCommandTest(unittest.TestCase):
             },
         )
 
-        show_actions = handle_attribute_command(make_context(".st show san"), self.services)
+        show_actions = handle_attribute_command(
+            make_context(".st show 压力马斯·克劳利 san"),
+            self.services,
+        )
         self.assertIn("理智=70", show_actions[0].content)
 
     def test_same_character_name_can_create_multiple_cards(self):
@@ -181,12 +228,12 @@ class AttributeCommandTest(unittest.TestCase):
             user_id="user-1",
         )
         other_group_context = make_context(
-            ".st show 侦查",
+            ".st show 群卡 侦查",
             chat_type="group",
             user_id="user-2",
         )
-        owner_private_context = make_context(".st show 侦查", user_id="user-1")
-        other_private_context = make_context(".st show 侦查", user_id="user-2")
+        owner_private_context = make_context(".st show 群卡 侦查", user_id="user-1")
+        other_private_context = make_context(".st show 群卡 侦查", user_id="user-2")
         self.recorder.record(owner_group_context)
 
         handle_attribute_command(owner_group_context, self.services)
@@ -202,7 +249,7 @@ class AttributeCommandTest(unittest.TestCase):
             handle_attribute_command(owner_private_context, self.services)[0].content,
         )
         self.assertIn(
-            "当前人物还没有录入属性",
+            "当前没有可查看的角色卡",
             handle_attribute_command(other_private_context, self.services)[0].content,
         )
         self.assertEqual(
@@ -217,7 +264,7 @@ class AttributeCommandTest(unittest.TestCase):
     def test_private_card_is_not_accessible_from_group(self):
         private_context = make_context(".st 私聊卡-侦查60", user_id="user-1")
         group_context = make_context(
-            ".st show 侦查",
+            ".st show 私聊卡 侦查",
             chat_type="group",
             user_id="user-1",
         )
@@ -226,7 +273,7 @@ class AttributeCommandTest(unittest.TestCase):
         handle_attribute_command(private_context, self.services)
 
         self.assertIn(
-            "当前人物还没有录入属性",
+            "当前没有可查看的角色卡",
             handle_attribute_command(group_context, self.services)[0].content,
         )
 

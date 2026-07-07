@@ -217,6 +217,25 @@ class MessageRecorder:
             group_openid=context.group_id or context.chat_id,
         )
 
+    def get_owned_accessible_character_cards(self, context: MessageContext) -> list[dict]:
+        """返回当前窗口可访问且属于发言者自己的角色卡。"""
+        return [
+            card
+            for card in self.get_accessible_character_cards(context)
+            if str(card.get("owner_openid", "")).strip() == context.user_id
+        ]
+
+    def resolve_accessible_character_card(
+        self,
+        context: MessageContext,
+        selector: str,
+    ) -> dict | str | None:
+        """在当前窗口可访问角色卡中按序号、card_id 或唯一角色名定位一张卡。"""
+        return self._resolve_card_selector(
+            self.get_accessible_character_cards(context),
+            selector,
+        )
+
     def get_current_character_card(self, context: MessageContext) -> dict | None:
         cards = self.get_accessible_character_cards(context)
         return cards[0] if cards else None

@@ -33,15 +33,20 @@ class SequenceRng:
         return next(self.values)
 
 
-def make_context(content: str, chat_type: str = "private") -> MessageContext:
+def make_context(
+    content: str,
+    chat_type: str = "private",
+    user_id: str | None = None,
+) -> MessageContext:
     chat_id = "user-1" if chat_type == "private" else "group-1"
+    resolved_user_id = user_id or ("user-1" if chat_type == "private" else "member-1")
     return MessageContext(
         chat_type=chat_type,
         event_type="test",
         chat_id=chat_id,
         private_id=chat_id if chat_type == "private" else "",
         group_id=chat_id if chat_type == "group" else "",
-        user_id="user-1" if chat_type == "private" else "member-1",
+        user_id=resolved_user_id,
         content=content,
         clean_content=content,
         message_id="message-1",
@@ -88,6 +93,20 @@ class DiceCommandTest(unittest.TestCase):
         self.assertIn("侦查=60", actions[0].content)
         self.assertIn("D100=", actions[0].content)
         self.assertIn("/80", actions[0].content)
+
+    def test_rd_defaults_to_only_owned_card_in_current_scope(self):
+        other_context = make_context(".rd 侦查", "group", user_id="member-2")
+        own_context = make_context(".rd 侦查", "group", user_id="member-1")
+        self.recorder.record(other_context)
+        self.recorder.record(own_context)
+        self.recorder.save_attributes(other_context, {"侦查": 20}, card_name="别人的卡")
+        self.recorder.save_attributes(own_context, {"侦查": 70}, card_name="自己的卡")
+
+        actions = handle_dice(own_context, self.services)
+
+        self.assertIn("自己的卡", actions[0].content)
+        self.assertIn("侦查=70", actions[0].content)
+        self.assertNotIn("别人的卡", actions[0].content)
 
     def test_rd_can_use_card_name_and_attribute_alias(self):
         context = make_context(".rd 调查员 san")
