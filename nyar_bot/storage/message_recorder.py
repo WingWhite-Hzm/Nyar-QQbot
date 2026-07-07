@@ -1,5 +1,6 @@
 from nyar_bot.core.action import TargetType
 from nyar_bot.core.context import MessageContext
+from nyar_bot.storage.character_card_store import CharacterCardStore
 from nyar_bot.storage.group_store import GroupStore
 from nyar_bot.storage.user_store import UserStore
 
@@ -11,9 +12,11 @@ class MessageRecorder:
         self,
         user_store: UserStore | None = None,
         group_store: GroupStore | None = None,
+        character_card_store: CharacterCardStore | None = None,
     ):
         self.user_store = user_store or UserStore()
         self.group_store = group_store or GroupStore()
+        self.character_card_store = character_card_store or CharacterCardStore()
 
     def record(self, context: MessageContext) -> None:
         if context.is_private_chat():
@@ -41,26 +44,190 @@ class MessageRecorder:
         return self.user_store.find_user_ids_by_nickname(nickname)
 
     def get_attributes(self, context: MessageContext) -> dict[str, int]:
-        if context.is_private_chat():
-            return self.user_store.get_attributes(context.user_id)
-        return self.group_store.get_member_attributes(
-            context.group_id or context.chat_id,
-            context.user_id,
-        )
+        card = self.get_current_character_card(context)
+        if card is None:
+            return {}
+
+        attributes = card.get("attributes", {})
+        if not isinstance(attributes, dict):
+            return {}
+        return {str(key): int(value) for key, value in attributes.items()}
 
     def save_attributes(
         self,
         context: MessageContext,
         attributes: dict[str, int],
-    ) -> None:
-        if context.is_private_chat():
-            self.user_store.save_attributes(context.user_id, attributes)
-            return
-        self.group_store.save_member_attributes(
-            context.group_id or context.chat_id,
-            context.user_id,
+        card_name: str = "",
+    ) -> dict:
+        # 带角色名的 .st 视为新建一张角色卡；无角色名时更新当前可访问的第一张卡。
+        if card_name.strip():
+            return self.create_character_card(context, card_name, attributes)
+
+        card = self.get_current_character_card(context)
+        if card is None:
+            return self.create_character_card(context, "未命名角色", attributes)
+
+        return self.character_card_store.save_attributes(
+            str(card.get("card_id", "")),
             attributes,
         )
+
+    def create_character_card(
+        self,
+        context: MessageContext,
+        card_name: str,
+        attributes: dict[str, int],
+    ) -> dict:
+        """按当前窗口创建私聊或群聊作用域角色卡，并写入用户/群聊指针。"""
+        if context.is_group_chat():
+            group_id = context.group_id or context.chat_id
+            card = self.character_card_store.create_card(
+                name=card_name,
+                owner_openid=context.user_id,
+                scope="group",
+                group_openid=group_id,
+                attributes=attributes,
+                created_in="group",
+            )
+            card_id = str(card.get("card_id", ""))
+            self.user_store.add_character_card(context.user_id, card_id, group_id)
+            self.group_store.add_character_card(group_id, card_id)
+            return card
+
+        card = self.character_card_store.create_card(
+            name=card_name,
+            owner_openid=context.user_id,
+            scope="private",
+            attributes=attributes,
+            created_in="private",
+        )
+        self.user_store.add_character_card(context.user_id, str(card.get("card_id", "")))
+        return card
+
+    def clear_character_cards(self, context: MessageContext) -> int:
+        """删除当前作用域下当前用户拥有的角色卡，并清理用户/群聊中的 ID 指针。"""
+        if context.is_group_chat():
+            group_id = context.group_id or context.chat_id
+            cards = self.character_card_store.list_cards_by_owner_scope(
+                owner_openid=context.user_id,
+                scope="group",
+                group_openid=group_id,
+            )
+            card_ids = [str(card.get("card_id", "")) for card in cards]
+            deleted_count = self.character_card_store.delete_cards(card_ids)
+            self.user_store.remove_character_cards(context.user_id, card_ids, group_id)
+            self.group_store.remove_character_cards(group_id, card_ids)
+            return deleted_count
+
+        cards = self.character_card_store.list_cards_by_owner_scope(
+            owner_openid=context.user_id,
+            scope="private",
+        )
+        card_ids = [str(card.get("card_id", "")) for card in cards]
+        deleted_count = self.character_card_store.delete_cards(card_ids)
+        self.user_store.remove_character_cards(context.user_id, card_ids)
+        return deleted_count
+
+    def delete_character_cards(
+        self,
+        context: MessageContext,
+        selectors: list[str],
+    ) -> dict[str, list[str] | int]:
+        """按序号、card_id 或唯一角色名删除当前窗口可访问且属于当前用户的角色卡。"""
+        accessible_cards = self.get_accessible_character_cards(context)
+        selected_cards: list[dict] = []
+        ambiguous: list[str] = []
+        forbidden: list[str] = []
+        not_found: list[str] = []
+
+        for selector in selectors:
+            selector = str(selector).strip()
+            if not selector:
+                continue
+
+            card = self._resolve_card_selector(accessible_cards, selector)
+            if card == "ambiguous":
+                ambiguous.append(selector)
+                continue
+            if card is None:
+                not_found.append(selector)
+                continue
+
+            if str(card.get("owner_openid", "")).strip() != context.user_id:
+                forbidden.append(_format_card_reference(card))
+                continue
+
+            selected_cards.append(card)
+
+        unique_cards: dict[str, dict] = {}
+        for card in selected_cards:
+            card_id = str(card.get("card_id", "")).strip()
+            if card_id:
+                unique_cards[card_id] = card
+
+        deleted_count = self.character_card_store.delete_cards(list(unique_cards))
+        for card_id, card in unique_cards.items():
+            scope = str(card.get("scope", "")).strip()
+            group_id = str(card.get("group_openid", "")).strip()
+            owner_openid = str(card.get("owner_openid", "")).strip()
+            if scope == "group":
+                self.user_store.remove_character_cards(owner_openid, [card_id], group_id)
+                self.group_store.remove_character_cards(group_id, [card_id])
+            else:
+                self.user_store.remove_character_cards(owner_openid, [card_id])
+
+        return {
+            "deleted": deleted_count,
+            "ambiguous": ambiguous,
+            "forbidden": forbidden,
+            "not_found": not_found,
+        }
+
+    @staticmethod
+    def _resolve_card_selector(
+        cards: list[dict],
+        selector: str,
+    ) -> dict | str | None:
+        if selector.isdigit():
+            index = int(selector) - 1
+            if 0 <= index < len(cards):
+                return cards[index]
+            return None
+
+        for card in cards:
+            if str(card.get("card_id", "")).strip() == selector:
+                return card
+
+        normalized_selector = selector.casefold()
+        name_matches = [
+            card
+            for card in cards
+            if str(card.get("name", "")).strip().casefold() == normalized_selector
+        ]
+        if len(name_matches) == 1:
+            return name_matches[0]
+        if len(name_matches) > 1:
+            return "ambiguous"
+        return None
+
+    def get_accessible_character_cards(self, context: MessageContext) -> list[dict]:
+        return self.character_card_store.list_accessible_cards(
+            chat_type=context.chat_type,
+            user_openid=context.user_id,
+            group_openid=context.group_id or context.chat_id,
+        )
+
+    def get_current_character_card(self, context: MessageContext) -> dict | None:
+        cards = self.get_accessible_character_cards(context)
+        return cards[0] if cards else None
+
+    def get_character_card_display_name(self, context: MessageContext) -> str:
+        card = self.get_current_character_card(context)
+        if card is not None:
+            card_name = str(card.get("name", "")).strip()
+            if card_name:
+                return card_name
+        return self.get_display_name(context)
 
     def get_display_name(self, context: MessageContext) -> str:
         if context.is_private_chat():
@@ -78,3 +245,9 @@ class MessageRecorder:
         # 群内没有单独昵称时，退回全局昵称；群昵称仍然拥有最高优先级。
         user = self.user_store.get_user(context.user_id) or {}
         return str(user.get("nickname", "")).strip() or "调查员"
+
+
+def _format_card_reference(card: dict) -> str:
+    name = str(card.get("name", "")).strip() or "未命名角色"
+    card_id = str(card.get("card_id", "")).strip()
+    return f"{name}({card_id})" if card_id else name

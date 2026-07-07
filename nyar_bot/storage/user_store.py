@@ -17,7 +17,10 @@ DEFAULT_USER_DATA: dict[str, Any] = {
     "last_reply_count": 0,
     "last_sign_date": "",
     "luck": 0,
-    "character_cards": {},
+    "character_cards": {
+        "private": [],
+        "groups": {},
+    },
 }
 
 
@@ -34,8 +37,8 @@ class UserStore:
         "last_sign_date": "2026-05-17",
         "luck": 100,
         "character_cards": {
-          "group_OPENID_1": "card_id_001",
-          "c2c": "card_id_002"},
+          "private": ["card_id_002"],
+          "groups": {"group_OPENID_1": ["card_id_001"]}},
       }
     }
     """
@@ -172,20 +175,95 @@ class UserStore:
         self.save_user(user_id, user)
         return user["last_reply_count"]
 
-    def bind_character_card(self, user_id: str, chat_id: str, card_id: str) -> dict[str, Any]:
+    def add_character_card(
+        self,
+        user_id: str,
+        card_id: str,
+        group_id: str = "",
+    ) -> dict[str, Any]:
+        """在用户数据中保存角色卡 ID 指针，真正卡数据存放在 CharacterCardStore。"""
         user = self.ensure_user(user_id)
+        character_cards = self._normalize_character_card_links(user)
+        card_id = str(card_id).strip()
+        if not card_id:
+            raise ValueError("card_id 不能为空")
 
-        character_cards = user.setdefault("character_cards", {})
-        character_cards[str(chat_id)] = str(card_id)
+        group_id = str(group_id).strip()
+        if group_id:
+            group_cards = character_cards.setdefault("groups", {}).setdefault(
+                group_id,
+                [],
+            )
+            if card_id not in group_cards:
+                group_cards.append(card_id)
+        else:
+            private_cards = character_cards.setdefault("private", [])
+            if card_id not in private_cards:
+                private_cards.append(card_id)
 
+        user["character_cards"] = character_cards
         self.save_user(user_id, user)
         return user
 
-    def get_character_card_id(self, user_id: str, chat_id: str) -> str:
+    def list_character_card_ids(self, user_id: str, group_id: str = "") -> list[str]:
         user = self.ensure_user(user_id)
+        character_cards = self._normalize_character_card_links(user)
+        group_id = str(group_id).strip()
+        if group_id:
+            return list(character_cards.get("groups", {}).get(group_id, []))
+        return list(character_cards.get("private", []))
 
-        character_cards = user.get("character_cards", {})
-        return character_cards.get(str(chat_id), "")
+    def remove_character_cards(
+        self,
+        user_id: str,
+        card_ids: list[str],
+        group_id: str = "",
+    ) -> dict[str, Any]:
+        """从用户数据中移除指定角色卡 ID 指针。"""
+        user = self.ensure_user(user_id)
+        character_cards = self._normalize_character_card_links(user)
+        normalized_ids = {
+            str(card_id).strip()
+            for card_id in card_ids
+            if str(card_id).strip()
+        }
+        if not normalized_ids:
+            return user
+
+        group_id = str(group_id).strip()
+        if group_id:
+            group_cards = character_cards.setdefault("groups", {}).get(group_id, [])
+            character_cards["groups"][group_id] = [
+                card_id for card_id in group_cards if card_id not in normalized_ids
+            ]
+            if not character_cards["groups"][group_id]:
+                character_cards["groups"].pop(group_id)
+        else:
+            private_cards = character_cards.setdefault("private", [])
+            character_cards["private"] = [
+                card_id for card_id in private_cards if card_id not in normalized_ids
+            ]
+
+        user["character_cards"] = character_cards
+        self.save_user(user_id, user)
+        return user
+
+    def bind_character_card(self, user_id: str, chat_id: str, card_id: str) -> dict[str, Any]:
+        """兼容旧调用：chat_id 为 c2c/private 时视作私聊卡，否则视作群卡。"""
+        normalized_chat_id = str(chat_id).strip()
+        group_id = "" if normalized_chat_id in {"", "c2c", "private"} else normalized_chat_id
+        return self.add_character_card(user_id, card_id, group_id)
+
+    def get_character_card_id(self, user_id: str, chat_id: str) -> str:
+        """兼容旧调用：返回指定场景下记录的第一张角色卡 ID。"""
+        user = self.ensure_user(user_id)
+        character_cards = self._normalize_character_card_links(user)
+        normalized_chat_id = str(chat_id).strip()
+        if normalized_chat_id in {"", "c2c", "private"}:
+            cards = character_cards.get("private", [])
+        else:
+            cards = character_cards.get("groups", {}).get(normalized_chat_id, [])
+        return str(cards[0]) if cards else ""
 
     @staticmethod
     def _normalize_user_id(user_id: str) -> str:
@@ -207,6 +285,58 @@ class UserStore:
                 merged[key] = value
 
         return merged
+
+    @staticmethod
+    def _normalize_character_card_links(user: dict[str, Any]) -> dict[str, Any]:
+        """将旧版/异常角色卡指针数据整理成 private + groups 结构。"""
+        raw_links = user.get("character_cards", {})
+        normalized: dict[str, Any] = {"private": [], "groups": {}}
+
+        if not isinstance(raw_links, dict):
+            return normalized
+
+        private_cards = raw_links.get("private", [])
+        if isinstance(private_cards, list):
+            normalized["private"] = [
+                str(card_id).strip()
+                for card_id in private_cards
+                if str(card_id).strip()
+            ]
+        elif isinstance(private_cards, str) and private_cards.strip():
+            normalized["private"] = [private_cards.strip()]
+
+        groups = raw_links.get("groups", {})
+        if isinstance(groups, dict):
+            for group_id, card_ids in groups.items():
+                group_id = str(group_id).strip()
+                if not group_id:
+                    continue
+                if isinstance(card_ids, list):
+                    normalized["groups"][group_id] = [
+                        str(card_id).strip()
+                        for card_id in card_ids
+                        if str(card_id).strip()
+                    ]
+                elif isinstance(card_ids, str) and card_ids.strip():
+                    normalized["groups"][group_id] = [card_ids.strip()]
+
+        # 兼容旧结构：{"c2c": "card1", "group_id": "card2"}。
+        for key, value in raw_links.items():
+            key = str(key).strip()
+            if key in {"private", "groups"} or not key:
+                continue
+            card_id = str(value).strip()
+            if not card_id:
+                continue
+            if key == "c2c":
+                if card_id not in normalized["private"]:
+                    normalized["private"].append(card_id)
+            else:
+                group_cards = normalized["groups"].setdefault(key, [])
+                if card_id not in group_cards:
+                    group_cards.append(card_id)
+
+        return normalized
 
 
 _default_user_store: UserStore | None = None

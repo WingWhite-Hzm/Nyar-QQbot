@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from nyar_bot.core.action import Action
+from nyar_bot.core.attribute_aliases import build_attribute_lookup
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.services import CommandServices
 
@@ -73,7 +74,7 @@ def handle_dice(
 
     recorder = services.message_recorder
     attributes = recorder.get_attributes(context) if recorder else {}
-    name = recorder.get_display_name(context) if recorder else "用户"
+    name = recorder.get_character_card_display_name(context) if recorder else "用户"
 
     try:
         request = parse_roll_request(
@@ -238,10 +239,7 @@ def resolve_attributes(
     formula: str,
     attributes: dict[str, int],
 ) -> tuple[str, list[str]]:
-    attribute_lookup = {
-        name.casefold(): (name, int(value))
-        for name, value in attributes.items()
-    }
+    attribute_lookup = build_attribute_lookup(attributes)
     used_attributes: dict[str, int] = {}
 
     def replace(match: re.Match) -> str:

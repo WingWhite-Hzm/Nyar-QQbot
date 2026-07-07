@@ -21,6 +21,7 @@ DEFAULT_GROUP_DATA: dict[str, Any] = {
     "last_message_id": "",
     "last_message_time": "",
     "last_message_seq": "",
+    "character_cards": [],
     "members": {},
 }
 
@@ -44,6 +45,64 @@ class GroupStore:
             for group_id in self.store.load()
             if str(group_id).strip()
         ]
+
+    def add_character_card(self, group_id: str, card_id: str) -> dict[str, Any]:
+        """在群聊数据中保存角色卡 ID 指针，真正卡数据存放在 CharacterCardStore。"""
+        group_id = self._normalize_id(group_id, "group_id")
+        card_id = self._normalize_id(card_id, "card_id")
+        groups = self.store.load()
+        current_group = groups.get(group_id, {})
+        if not isinstance(current_group, dict):
+            raise StorageError(f"群聊数据必须是字典：{group_id}")
+
+        group = self._merge_defaults(DEFAULT_GROUP_DATA, current_group)
+        card_ids = group.get("character_cards", [])
+        if not isinstance(card_ids, list):
+            card_ids = []
+        card_ids = [str(saved_id).strip() for saved_id in card_ids if str(saved_id).strip()]
+        if card_id not in card_ids:
+            card_ids.append(card_id)
+
+        group["group_openid"] = group_id
+        group["character_cards"] = card_ids
+        groups[group_id] = group
+        self.store.save(groups)
+        return group
+
+    def list_character_card_ids(self, group_id: str) -> list[str]:
+        group = self.get_group(group_id) or {}
+        card_ids = group.get("character_cards", [])
+        if not isinstance(card_ids, list):
+            return []
+        return [str(card_id).strip() for card_id in card_ids if str(card_id).strip()]
+
+    def remove_character_cards(self, group_id: str, card_ids: list[str]) -> dict[str, Any]:
+        """从群聊数据中移除指定角色卡 ID 指针。"""
+        group_id = self._normalize_id(group_id, "group_id")
+        normalized_ids = {
+            str(card_id).strip()
+            for card_id in card_ids
+            if str(card_id).strip()
+        }
+        groups = self.store.load()
+        current_group = groups.get(group_id, {})
+        if not isinstance(current_group, dict):
+            raise StorageError(f"群聊数据必须是字典：{group_id}")
+
+        group = self._merge_defaults(DEFAULT_GROUP_DATA, current_group)
+        card_id_list = group.get("character_cards", [])
+        if not isinstance(card_id_list, list):
+            card_id_list = []
+
+        group["character_cards"] = [
+            str(card_id).strip()
+            for card_id in card_id_list
+            if str(card_id).strip() and str(card_id).strip() not in normalized_ids
+        ]
+        group["group_openid"] = group_id
+        groups[group_id] = group
+        self.store.save(groups)
+        return group
 
     def get_member(self, group_id: str, member_id: str) -> dict[str, Any] | None:
         group = self.get_group(group_id)

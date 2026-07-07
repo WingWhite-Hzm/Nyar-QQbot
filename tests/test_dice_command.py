@@ -13,6 +13,7 @@ from nyar_bot.commands.dice import (
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.reply_templates import ReplyTemplates
 from nyar_bot.core.services import CommandServices
+from nyar_bot.storage.character_card_store import CharacterCardStore
 from nyar_bot.storage.group_store import GroupStore
 from nyar_bot.storage.message_recorder import MessageRecorder
 from nyar_bot.storage.user_store import UserStore
@@ -48,6 +49,7 @@ class DiceCommandTest(unittest.TestCase):
         self.recorder = MessageRecorder(
             UserStore(directory / "users.json"),
             GroupStore(directory / "groups.json"),
+            CharacterCardStore(directory / "character_cards.json"),
         )
         self.services = CommandServices(self.recorder)
 
@@ -69,6 +71,27 @@ class DiceCommandTest(unittest.TestCase):
 
         self.assertEqual(result.results[0].total, 61)
         self.assertEqual(result.results[0].attribute_details, ["侦查=60"])
+
+    def test_uses_attribute_aliases_in_expression(self):
+        result = roll_expression(
+            "san+1d1",
+            rng=random.Random(0),
+            attributes={"理智": 70},
+        )
+
+        self.assertEqual(result.results[0].total, 71)
+        self.assertEqual(result.results[0].attribute_details, ["理智=70"])
+
+    def test_context_dice_uses_current_character_card_attributes(self):
+        context = make_context(".r 侦查+1d1")
+        self.recorder.record(context)
+        self.recorder.save_attributes(context, {"侦查": 60}, card_name="调查员")
+
+        actions = handle_dice(context, self.services)
+
+        self.assertIn("调查员", actions[0].content)
+        self.assertIn("侦查=60", actions[0].content)
+        self.assertIn("61", actions[0].content)
 
     def test_splits_reason_after_longest_valid_expression(self):
         request = parse_roll_request("r", "100 + 3 * 2 天气不错", {})
