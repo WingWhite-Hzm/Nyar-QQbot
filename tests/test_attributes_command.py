@@ -2,13 +2,21 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from nyar_bot.commands.attributes import handle_attribute_command
+from nyar_bot.commands.attributes import calculate_attribute_delta, handle_attribute_command
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.services import CommandServices
 from nyar_bot.storage.character_card_store import CharacterCardStore
 from nyar_bot.storage.group_store import GroupStore
 from nyar_bot.storage.message_recorder import MessageRecorder
 from nyar_bot.storage.user_store import UserStore
+
+
+class SequenceRng:
+    def __init__(self, values):
+        self.values = iter(values)
+
+    def randint(self, start, end):
+        return next(self.values)
 
 
 def make_context(
@@ -61,6 +69,91 @@ class AttributeCommandTest(unittest.TestCase):
             self.services,
         )
         self.assertIn("侦查=60", show_actions[0].content)
+
+    def test_add_changes_named_character_attribute(self):
+        handle_attribute_command(self.context, self.services)
+
+        actions = handle_attribute_command(
+            make_context(".add 调查员 侦查 +5"),
+            self.services,
+        )
+
+        self.assertIn("侦查", actions[0].content)
+        self.assertIn("60 -> 65", actions[0].content)
+        self.assertEqual(self.recorder.get_attributes(self.context)["侦查"], 65)
+
+    def test_add_uses_default_owned_card_when_role_name_is_empty(self):
+        other_context = make_context(
+            ".st 别人的卡-侦查20",
+            chat_type="group",
+            user_id="user-2",
+        )
+        own_context = make_context(
+            ".st 自己的卡-侦查70",
+            chat_type="group",
+            user_id="user-1",
+        )
+        self.recorder.record(other_context)
+        self.recorder.record(own_context)
+        handle_attribute_command(other_context, self.services)
+        handle_attribute_command(own_context, self.services)
+
+        actions = handle_attribute_command(
+            make_context(".add 侦查 -10", chat_type="group", user_id="user-1"),
+            self.services,
+        )
+
+        self.assertIn("自己的卡", actions[0].content)
+        self.assertIn("70 -> 60", actions[0].content)
+        cards = self.recorder.get_accessible_character_cards(own_context)
+        self.assertEqual(cards[0]["attributes"]["侦查"], 20)
+        self.assertEqual(cards[1]["attributes"]["侦查"], 60)
+
+    def test_add_rejects_other_users_card(self):
+        owner_context = make_context(
+            ".st 群卡-侦查70",
+            chat_type="group",
+            user_id="user-1",
+        )
+        other_context = make_context(
+            ".add 群卡 侦查 +5",
+            chat_type="group",
+            user_id="user-2",
+        )
+        self.recorder.record(owner_context)
+        self.recorder.record(other_context)
+        handle_attribute_command(owner_context, self.services)
+
+        actions = handle_attribute_command(other_context, self.services)
+
+        self.assertIn("不属于你", actions[0].content)
+
+    def test_add_reports_missing_attribute(self):
+        handle_attribute_command(self.context, self.services)
+
+        actions = handle_attribute_command(
+            make_context(".add 调查员 敏捷 +5"),
+            self.services,
+        )
+
+        self.assertIn("未找到属性：敏捷", actions[0].content)
+
+    def test_attribute_delta_supports_negative_dice_expression(self):
+        delta, detail = calculate_attribute_delta("-2D3", SequenceRng([2, 3]))
+
+        self.assertEqual(delta, -5)
+        self.assertIn("2d3=[2, 3]=5", detail)
+        self.assertIn("计算=-5", detail)
+
+    def test_attribute_delta_rejects_hash_and_non_positive_dice_operands(self):
+        with self.assertRaisesRegex(ValueError, "不支持 #"):
+            calculate_attribute_delta("#1")
+
+        with self.assertRaisesRegex(ValueError, "骰子数量至少为 1"):
+            calculate_attribute_delta("0D3")
+
+        with self.assertRaisesRegex(ValueError, "骰子面数至少为 1"):
+            calculate_attribute_delta("2D0")
 
     def test_lists_accessible_character_cards(self):
         handle_attribute_command(self.context, self.services)

@@ -13,5 +13,6 @@
   "dice.dark_notice": "<{name}>进行了一次暗骰，结果已私聊发送。",
   "dice.dark_result": "来自群聊暗骰：\n{result}",
   "attribute.updated": "<{name}>已更新 {count} 项属性：{attributes}",
-  "attribute.show": "<{name}>的属性：{attributes}"
+  "attribute.show": "<{name}>的属性：{attributes}",
+  "attribute.changed": "<{name}>的 {attribute}：{old_value} -> {new_value}（变动 {change}）\n{details}"
 }

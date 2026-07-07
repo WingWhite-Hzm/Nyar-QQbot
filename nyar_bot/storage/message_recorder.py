@@ -72,6 +72,14 @@ class MessageRecorder:
             attributes,
         )
 
+    def save_character_card_attributes(
+        self,
+        card_id: str,
+        attributes: dict[str, int],
+    ) -> dict:
+        """按角色卡 ID 更新属性，用于 .add 这类只修改已有卡的命令。"""
+        return self.character_card_store.save_attributes(card_id, attributes)
+
     def create_character_card(
         self,
         context: MessageContext,
