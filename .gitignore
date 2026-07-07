@@ -16,6 +16,7 @@ env/
 # Secrets
 account.json
 config.json
+reply_templates.json
 .env
 
 # Local data

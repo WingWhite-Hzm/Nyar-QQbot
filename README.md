@@ -51,7 +51,15 @@ Copy-Item config.example.json config.json
 ## 当前指令
 
 ```text
-.r 1d100
+.r 1d100 [原因]
+.r 3#d100
+.r b2
+.r p2
+.rh d100
+.st 侦查60 力量50
+.st show [属性]
+.st del <属性> [属性...]
+.st clr
 .nn <昵称>
 .admin send group <群OpenID> <消息>
 .admin send private <用户OpenID或昵称> <消息>
@@ -60,6 +68,24 @@ Copy-Item config.example.json config.json
 ```
 
 管理员指令仅允许配置管理员在单聊中使用。
+
+属性卡按聊天场景隔离：单聊使用单聊人物属性，群聊使用该成员在当前群的人物属性。例如录入 `.st 侦查60` 后，可使用 `.r 侦查+10`。
+
+群聊使用 `.rh <表达式>` 时，群内只显示暗骰提示，结果会通过同一用户的 OpenID 私聊发送。
+
+群聊成员身份采用弱绑定：经实际测试，群聊 `member_openid` 与同一用户单聊 `user_openid` 一致，因此群聊发言者会自动进入全局用户表，便于管理员私聊发送和后续 AI 记忆索引。群内昵称与属性仍保存在当前群内；群内显示名优先级为“本群昵称 > 全局昵称 > 默认名”。
+
+群聊中使用 `.nn <昵称>` 时，如果该用户还没有全局昵称，项目会在不冲突的前提下同步设置全局昵称；如果全局昵称已存在，则只修改本群昵称。
+
+## 个性化回复
+
+复制示例文件后可修改固定回复文案：
+
+```powershell
+Copy-Item reply_templates.example.json reply_templates.json
+```
+
+`reply_templates.json` 已被 Git 忽略。模板中的 `{name}`、`{total}`、`{details}` 等占位符会在回复时替换；建议从示例文件开始修改并保留所需占位符。
 
 ## 测试
 

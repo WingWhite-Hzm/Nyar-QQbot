@@ -81,6 +81,52 @@ class MessageRecorderTest(unittest.TestCase):
             "message-1",
         )
         self.assertEqual(self.recorder.list_targets("group"), ["group-1"])
+        self.assertEqual(
+            set(self.recorder.list_targets("private")),
+            {"member-1", "member-2"},
+        )
+
+    def test_group_message_registers_global_user_without_private_message_state(self):
+        context = MessageContext(
+            chat_type="group",
+            event_type="test",
+            chat_id="group-1",
+            group_id="group-1",
+            user_id="member-1",
+            content="群聊消息",
+            clean_content="群聊消息",
+            message_id="message-1",
+            message_seq="8",
+            timestamp="2026-07-06T12:01:00+08:00",
+        )
+
+        self.recorder.record(context)
+        user = self.user_store.get_user("member-1")
+
+        self.assertEqual(user["user_openid"], "member-1")
+        self.assertEqual(user["nickname"], "")
+        self.assertEqual(user["last_message_id"], "")
+        self.assertEqual(user["last_message_seq"], "")
+
+    def test_group_display_name_prefers_group_nickname_then_global_nickname(self):
+        context = MessageContext(
+            chat_type="group",
+            event_type="test",
+            chat_id="group-1",
+            group_id="group-1",
+            user_id="member-1",
+            content="群聊消息",
+            clean_content="群聊消息",
+            message_id="message-1",
+        )
+
+        self.assertEqual(self.recorder.get_display_name(context), "调查员")
+
+        self.user_store.set_nickname("member-1", "Alice")
+        self.assertEqual(self.recorder.get_display_name(context), "Alice")
+
+        self.group_store.set_member_nickname("group-1", "member-1", "本群调查员")
+        self.assertEqual(self.recorder.get_display_name(context), "本群调查员")
 
 
 if __name__ == "__main__":

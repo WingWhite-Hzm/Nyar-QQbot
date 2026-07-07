@@ -82,9 +82,26 @@ class NicknameCommandTest(unittest.TestCase):
 
         actions = handle_nickname_command(context, self.services)
         member = self.recorder.group_store.get_member("group-1", "member-1")
+        user = self.recorder.user_store.get_user("member-1")
 
         self.assertIn("本群昵称已修改", actions[0].content)
+        self.assertIn("已同步为全局昵称", actions[0].content)
         self.assertEqual(member["nickname"], "调查员")
+        self.assertEqual(user["nickname"], "调查员")
+
+    def test_group_nickname_does_not_overwrite_existing_global_nickname(self):
+        context = make_group_context("group-1", "member-1", ".nn 本群调查员")
+        self.recorder.record(context)
+        self.recorder.user_store.set_nickname("member-1", "全局调查员")
+
+        actions = handle_nickname_command(context, self.services)
+
+        self.assertIn("本群昵称已修改", actions[0].content)
+        self.assertNotIn("已同步为全局昵称", actions[0].content)
+        self.assertEqual(
+            self.recorder.user_store.get_user("member-1")["nickname"],
+            "全局调查员",
+        )
 
     def test_same_group_nickname_is_unique(self):
         first = make_group_context("group-1", "member-1", ".nn KP")
@@ -107,6 +124,11 @@ class NicknameCommandTest(unittest.TestCase):
         actions = handle_nickname_command(second, self.services)
 
         self.assertIn("本群昵称已修改", actions[0].content)
+        self.assertIn("全局昵称未同步", actions[0].content)
+        self.assertEqual(
+            self.recorder.user_store.get_user("member-2")["nickname"],
+            "",
+        )
 
     def test_nickname_rejects_whitespace(self):
         context = make_private_context("user-1", ".nn Alice Smith")

@@ -85,4 +85,31 @@ def _set_group_nickname(
         context.user_id,
         nickname,
     )
-    return [Action.reply_text(f"本群昵称已修改为：{nickname}")]
+
+    sync_message = _sync_global_nickname_if_empty(
+        context,
+        nickname,
+        message_recorder,
+    )
+    return [Action.reply_text(f"本群昵称已修改为：{nickname}{sync_message}")]
+
+
+def _sync_global_nickname_if_empty(
+    context: MessageContext,
+    nickname: str,
+    message_recorder: MessageRecorder,
+) -> str:
+    """群昵称首次设置时，顺手补齐全局昵称，但不破坏全局昵称唯一性。"""
+    user = message_recorder.user_store.ensure_user(context.user_id)
+    current_global_nickname = str(user.get("nickname", "")).strip()
+    if current_global_nickname:
+        return ""
+
+    matches = message_recorder.user_store.find_user_ids_by_nickname(nickname)
+    conflicts = [user_id for user_id in matches if user_id != context.user_id]
+    if conflicts:
+        return "（全局昵称未同步：该昵称已被其他用户使用。）"
+
+    # 群聊 member_openid 与单聊 user_openid 同值，因此可以直接写入全局用户表。
+    message_recorder.user_store.set_nickname(context.user_id, nickname)
+    return "（已同步为全局昵称。）"

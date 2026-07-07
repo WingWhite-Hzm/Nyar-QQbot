@@ -1,4 +1,5 @@
 from nyar_bot.commands.admin import handle_admin_command
+from nyar_bot.commands.attributes import handle_attribute_command
 from nyar_bot.commands.dice import handle_dice
 from nyar_bot.commands.nickname import handle_nickname_command
 from nyar_bot.core.action import Action
@@ -11,6 +12,7 @@ DEFAULT_COMMAND_REGISTRY = CommandRegistry(
     [
         RegisteredCommand("admin", handle_admin_command),
         RegisteredCommand("nickname", handle_nickname_command),
+        RegisteredCommand("attributes", handle_attribute_command),
         RegisteredCommand("dice", handle_dice),
     ]
 )

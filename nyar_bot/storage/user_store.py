@@ -10,6 +10,7 @@ from nyar_bot.storage.json_store import JsonStore
 DEFAULT_USER_DATA: dict[str, Any] = {
     "user_openid": "",
     "nickname": "",
+    "attributes": {},
     "last_message_id": "",
     "last_message_time": "",
     "last_message_seq": "",
@@ -125,6 +126,18 @@ class UserStore:
                 matches.append(str(user_id))
 
         return matches
+
+    def get_attributes(self, user_id: str) -> dict[str, int]:
+        user = self.ensure_user(user_id)
+        attributes = user.get("attributes", {})
+        if not isinstance(attributes, dict):
+            return {}
+        return {str(key): int(value) for key, value in attributes.items()}
+
+    def save_attributes(self, user_id: str, attributes: dict[str, int]) -> None:
+        user = self.ensure_user(user_id)
+        user["attributes"] = dict(attributes)
+        self.save_user(user_id, user)
 
     def record_private_message(self, context: MessageContext) -> dict[str, Any]:
         """记录一条单聊消息，并保留用户已有的昵称和业务数据。"""
