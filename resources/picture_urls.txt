@@ -7,15 +7,6 @@ https://s3.bmp.ovh/imgs/2024/08/13/bd508d0c303b715f.png
 https://s3.bmp.ovh/imgs/2024/08/13/414f595375d7d281.jpg
 https://s3.bmp.ovh/imgs/2024/08/13/e7394fc5c9081039.jpg
 https://s3.bmp.ovh/imgs/2024/08/13/fd85f6d30bcbefb4.jpg
-https://s3.bmp.ovh/imgs/2024/08/13/d594abaec217d8f9.jpg
-https://s3.bmp.ovh/imgs/2024/08/13/e46ac1eeb08104c9.jpg
-https://s3.bmp.ovh/imgs/2024/08/13/9dcf3f80daec32d3.jpg
-https://s3.bmp.ovh/imgs/2024/08/13/16e048bf12f9992b.jpg
-https://s3.bmp.ovh/imgs/2024/08/13/fab4f20e1c8efe08.jpg
-https://s3.bmp.ovh/imgs/2024/08/13/bd508d0c303b715f.png
-https://s3.bmp.ovh/imgs/2024/08/13/414f595375d7d281.jpg
-https://s3.bmp.ovh/imgs/2024/08/13/e7394fc5c9081039.jpg
-https://s3.bmp.ovh/imgs/2024/08/13/fd85f6d30bcbefb4.jpg
 https://s3.bmp.ovh/imgs/2024/08/13/c886bcecd7087ab3.jpg
 https://s3.bmp.ovh/imgs/2024/08/13/64f6e64545eca987.jpg
 https://s3.bmp.ovh/imgs/2024/08/19/2e0f4b2162b101b9.jpg
@@ -34,4 +25,3 @@ https://s3.bmp.ovh/imgs/2024/08/19/bba450d9ee7352d0.jpg
 https://s3.bmp.ovh/imgs/2024/08/19/193d2653f9c7907b.jpg
 https://s3.bmp.ovh/imgs/2024/08/19/3ad0eb322ec7516e.jpg
 https://s3.bmp.ovh/imgs/2024/08/19/e4259f2b35df8e98.jpg
-https://pic.vm.mba/data/e49f3adf-3edc-45a6-8841-3aeb7133399d

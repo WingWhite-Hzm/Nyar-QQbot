@@ -72,6 +72,68 @@ class ActionExecutionTest(unittest.IsolatedAsyncioTestCase):
             content="主动消息",
         )
 
+    async def test_reply_image_uploads_group_url_then_sends_media(self):
+        api = AsyncMock()
+        media = {"file_uuid": "file-1", "file_info": "info", "ttl": 3600}
+        api.post_group_file.return_value = media
+
+        await execute_actions(
+            api,
+            make_context("group"),
+            [Action.send_image("随机图片：", "https://example.com/a.jpg")],
+        )
+
+        api.post_group_file.assert_awaited_once_with(
+            group_openid="group-1",
+            file_type=1,
+            url="https://example.com/a.jpg",
+            srv_send_msg=False,
+        )
+        api.post_group_message.assert_awaited_once_with(
+            group_openid="group-1",
+            msg_type=7,
+            content="随机图片：",
+            media=media,
+            msg_id="message-1",
+            msg_seq=1,
+        )
+
+    async def test_reply_image_uploads_private_url_then_sends_media(self):
+        api = AsyncMock()
+        media = {"file_uuid": "file-1", "file_info": "info", "ttl": 3600}
+        api.post_c2c_file.return_value = media
+
+        await execute_actions(
+            api,
+            make_context("private"),
+            [Action.send_image("随机图片：", "https://example.com/a.jpg")],
+        )
+
+        api.post_c2c_file.assert_awaited_once_with(
+            openid="user-1",
+            file_type=1,
+            url="https://example.com/a.jpg",
+            srv_send_msg=False,
+        )
+        api.post_c2c_message.assert_awaited_once_with(
+            openid="user-1",
+            msg_type=7,
+            content="随机图片：",
+            media=media,
+            msg_id="message-1",
+            msg_seq=1,
+        )
+
+    async def test_rejects_empty_image_url(self):
+        api = AsyncMock()
+
+        with self.assertRaisesRegex(ActionExecutionError, "图片 URL"):
+            await execute_actions(
+                api,
+                make_context("group"),
+                [Action.send_image("随机图片：", "")],
+            )
+
     async def test_rejects_empty_send_target(self):
         api = AsyncMock()
 

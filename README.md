@@ -74,6 +74,7 @@ Copy-Item config.example.json config.json
 .st del <序号|card_id|角色名> [更多目标...]
 .st clr
 .add [角色名] <属性> <变动值>
+.pic
 .nn <昵称>
 .admin send group <群OpenID> <消息>
 .admin send private <用户OpenID或昵称> <消息>
@@ -98,6 +99,8 @@ Copy-Item config.example.json config.json
 `.sc [角色名] <成功减值>/<失败减值>` 会对角色卡的 `理智` 属性进行一次 D100 检定。任意成功时使用 `/` 左侧减值，任意失败时使用 `/` 右侧减值，并把角色卡中的理智更新为 `理智-减值`，例如 `.sc 调查员 0/1D6`。省略角色名时沿用 `.rd` 的默认选卡逻辑；该命令会修改角色卡，因此单张检定不能修改不属于自己的角色卡。角色名可写为特殊字段 `@all`，例如 `.sc @all 0/1D6` 会对当前窗口可访问的所有角色卡逐张进行理智检定并写回，缺失 `理智` 的角色卡会单独提示。`/` 只作为成功/失败减值的分隔符，两个减值表达式内部都不能再包含 `/`，也不支持 `#`。回复分别使用 `dice.sanity.success` 和 `dice.sanity.failure` 模板。
 
 `.rc 数值A[表达式] 数值B[表达式] [指示字段]` 会进行对抗骰。A、B 双方各进行一次 1D100 检定，表达式规则与 `.rd` 的属性后缀一致，例如 `.rc 60#1+10 50#-1`。先比较成功等级，等级高的一方获胜；等级相同时，默认点数较低的一方获胜；若点数也相同，按 B 方获胜处理。A 获胜时对抗结果为成功，B 获胜时对抗结果为失败。指示字段可选：`.rc 60 50 闪避` 在同成功等级时判 B 方获胜，`.rc 60 50 反击` 在同成功等级时判 A 方获胜。对抗骰回复分别使用 `dice.opposed.success` 和 `dice.opposed.failure` 模板。
+
+`.pic` 会从 `resources/picture_urls.txt` 中随机抽取一条图片 URL，并通过 QQ 的群聊/单聊文件接口上传后作为图片消息发送。URL 清单一行一个地址，支持空行和以 `#` 开头的注释；重复 URL 会保留为随机权重。随图文字使用 `picture.random` 模板，可在 `reply_templates.json` 中修改，支持 `{name}` 和 `{image_url}` 占位符。
 
 角色卡独立保存在 `data/character_cards.json`，角色名只用于展示，不作为唯一索引，因此允许重名角色卡。`users.json` 与 `groups.json` 只保存角色卡 ID 指针。
 

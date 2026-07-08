@@ -44,6 +44,7 @@ DEFAULT_REPLY_TEMPLATES: dict[str, str] = {
     "attribute.updated": "<{name}>已更新 {count} 项属性：{attributes}",
     "attribute.show": "<{name}>的属性：{attributes}",
     "attribute.changed": "<{name}>的 {attribute}：{old_value} -> {new_value}（变动 {change}）\n{details}",
+    "picture.random": "随机图片：",
 }
 
 

@@ -23,6 +23,7 @@ class Action:
     target_id: str = ""
 
     image_path: str = ""
+    image_url: str = ""
 
     @staticmethod
     def reply_text(content: str) -> "Action":
@@ -39,6 +40,21 @@ class Action:
             target_type=target_type,
             target_id=target_id,
             content=content,
+        )
+
+    @staticmethod
+    def send_image(
+        content: str,
+        image_url: str,
+        target_type: TargetType | Literal[""] = "",
+        target_id: str = "",
+    ) -> "Action":
+        return Action(
+            type="send_image",
+            content=content,
+            target_type=target_type,
+            target_id=target_id,
+            image_url=image_url,
         )
 
     @staticmethod

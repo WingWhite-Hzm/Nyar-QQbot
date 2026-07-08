@@ -110,6 +110,77 @@ async def _send_text(
     raise ActionExecutionError(f"不支持的文字动作目标类型：{target_type}")
 
 
+async def _upload_image_media(
+    api,
+    target_type: TargetType,
+    target_id: str,
+    image_url: str,
+):
+    """先把图片 URL 上传为 QQ 可发送的 media 数据。"""
+    if target_type == "group":
+        return await api.post_group_file(
+            group_openid=target_id,
+            file_type=1,
+            url=image_url,
+            srv_send_msg=False,
+        )
+
+    if target_type == "private":
+        return await api.post_c2c_file(
+            openid=target_id,
+            file_type=1,
+            url=image_url,
+            srv_send_msg=False,
+        )
+
+    raise ActionExecutionError(f"不支持的图片动作目标类型：{target_type}")
+
+
+async def _send_image(
+    api,
+    target_type: TargetType,
+    target_id: str,
+    image_url: str,
+    content: str = "",
+    reply_message_id: str = "",
+    reply_sequence: int = 1,
+) -> None:
+    """根据目标类型发送 URL 图片；QQ 需要先上传 URL，再把 media 放进消息体。"""
+    if not target_id:
+        raise ActionExecutionError("图片动作缺少目标 ID")
+
+    if not image_url:
+        raise ActionExecutionError("图片动作缺少图片 URL")
+
+    media = await _upload_image_media(api, target_type, target_id, image_url)
+    common_arguments = {
+        "msg_type": 7,
+        "content": content,
+        "media": media,
+    }
+
+    # 图片回复同样使用 msg_id/msg_seq 绑定当前消息，避免和主动消息频次混在一起。
+    if reply_message_id:
+        common_arguments["msg_id"] = reply_message_id
+        common_arguments["msg_seq"] = reply_sequence
+
+    if target_type == "group":
+        await api.post_group_message(
+            group_openid=target_id,
+            **common_arguments,
+        )
+        return
+
+    if target_type == "private":
+        await api.post_c2c_message(
+            openid=target_id,
+            **common_arguments,
+        )
+        return
+
+    raise ActionExecutionError(f"不支持的图片动作目标类型：{target_type}")
+
+
 async def execute_actions(
     api,
     context: MessageContext,
@@ -145,6 +216,23 @@ async def execute_actions(
                 target_id=action.target_id,
                 content=action.content,
             )
+            continue
+
+        if action.type == "send_image":
+            is_active_send = bool(action.target_type)
+            target_type = action.target_type or context.chat_type
+            target_id = action.target_id if is_active_send else context.chat_id
+            await _send_image(
+                api=api,
+                target_type=target_type,
+                target_id=target_id,
+                image_url=action.image_url,
+                content=action.content,
+                reply_message_id="" if is_active_send else context.message_id,
+                reply_sequence=reply_sequence,
+            )
+            if not is_active_send:
+                reply_sequence += 1
             continue
 
         raise ActionExecutionError(f"尚未实现的动作类型：{action.type}")
