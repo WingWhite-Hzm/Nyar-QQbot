@@ -45,6 +45,8 @@ DEFAULT_REPLY_TEMPLATES: dict[str, str] = {
     "attribute.show": "<{name}>的属性：{attributes}",
     "attribute.changed": "<{name}>的 {attribute}：{old_value} -> {new_value}（变动 {change}）\n{details}",
     "picture.random": "随机图片：",
+    "jrrp.draw": "<{name}>今日人品：{luck}/100\n{image_status}",
+    "jrrp.repeat": "<{name}>今天已经抽过啦：{luck}/100\n{image_status}",
 }
 
 

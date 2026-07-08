@@ -75,6 +75,7 @@ Copy-Item config.example.json config.json
 .st clr
 .add [角色名] <属性> <变动值>
 .pic
+.jrrp
 .nn <昵称>
 .admin send group <群OpenID> <消息>
 .admin send private <用户OpenID或昵称> <消息>
@@ -101,6 +102,8 @@ Copy-Item config.example.json config.json
 `.rc 数值A[表达式] 数值B[表达式] [指示字段]` 会进行对抗骰。A、B 双方各进行一次 1D100 检定，表达式规则与 `.rd` 的属性后缀一致，例如 `.rc 60#1+10 50#-1`。先比较成功等级，等级高的一方获胜；等级相同时，默认点数较低的一方获胜；若点数也相同，按 B 方获胜处理。A 获胜时对抗结果为成功，B 获胜时对抗结果为失败。指示字段可选：`.rc 60 50 闪避` 在同成功等级时判 B 方获胜，`.rc 60 50 反击` 在同成功等级时判 A 方获胜。对抗骰回复分别使用 `dice.opposed.success` 和 `dice.opposed.failure` 模板。
 
 `.pic` 会从 `resources/picture_urls.txt` 中随机抽取一条图片 URL，并通过 QQ 的群聊/单聊文件接口上传后作为图片消息发送。URL 清单一行一个地址，支持空行和以 `#` 开头的注释；重复 URL 会保留为随机权重。随图文字使用 `picture.random` 模板，可在 `reply_templates.json` 中修改，支持 `{name}` 和 `{image_url}` 占位符。
+
+`.jrrp` 会为当前用户每日抽取一次 1~100 的幸运值，并从 `resources/jrrp_picture_urls.txt` 随机抽取一张抽签图；该图片清单当前可以为空，等待后续上传 URL。今日结果保存在 `data/users.json` 的 `last_sign_date`、`luck` 和 `last_sign_image_url` 字段中，同一天重复使用 `.jrrp` 会返回已保存的幸运值和同一张抽签图；日期变化后才会重新抽取。首次抽取回复使用 `jrrp.draw` 模板，重复抽取回复使用 `jrrp.repeat` 模板，均支持 `{name}`、`{date}`、`{luck}`、`{image_url}` 和 `{image_status}` 占位符。
 
 角色卡独立保存在 `data/character_cards.json`，角色名只用于展示，不作为唯一索引，因此允许重名角色卡。`users.json` 与 `groups.json` 只保存角色卡 ID 指针。
 

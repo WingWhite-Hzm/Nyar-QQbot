@@ -17,6 +17,7 @@ DEFAULT_USER_DATA: dict[str, Any] = {
     "last_reply_count": 0,
     "last_sign_date": "",
     "luck": 0,
+    "last_sign_image_url": "",
     "character_cards": {
         "private": [],
         "groups": {},
@@ -36,6 +37,7 @@ class UserStore:
         "last_reply_count": 0,
         "last_sign_date": "2026-05-17",
         "luck": 100,
+        "last_sign_image_url": "https://example.com/sign.jpg",
         "character_cards": {
           "private": ["card_id_002"],
           "groups": {"group_OPENID_1": ["card_id_001"]}},
@@ -93,11 +95,19 @@ class UserStore:
         users[user_id] = user_data
         self.store.save(users)
 
-    def update_sign(self, user_id: str, sign_date: str, luck: int) -> dict[str, Any]:
+    def update_sign(
+        self,
+        user_id: str,
+        sign_date: str,
+        luck: int,
+        image_url: str = "",
+    ) -> dict[str, Any]:
         user = self.ensure_user(user_id)
 
+        # .jrrp 是当前签到/抽签主入口，日期、幸运值和抽签图一起保存。
         user["last_sign_date"] = sign_date
         user["luck"] = luck
+        user["last_sign_image_url"] = image_url.strip()
 
         self.save_user(user_id, user)
         return user

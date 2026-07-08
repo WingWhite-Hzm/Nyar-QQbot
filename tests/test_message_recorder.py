@@ -128,6 +128,18 @@ class MessageRecorderTest(unittest.TestCase):
         self.group_store.set_member_nickname("group-1", "member-1", "本群调查员")
         self.assertEqual(self.recorder.get_display_name(context), "本群调查员")
 
+    def test_user_sign_result_stores_luck_and_image_url(self):
+        user = self.user_store.update_sign(
+            "user-1",
+            "2026-07-08",
+            66,
+            "https://example.com/sign.jpg",
+        )
+
+        self.assertEqual(user["last_sign_date"], "2026-07-08")
+        self.assertEqual(user["luck"], 66)
+        self.assertEqual(user["last_sign_image_url"], "https://example.com/sign.jpg")
+
 
 if __name__ == "__main__":
     unittest.main()
