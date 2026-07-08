@@ -2,21 +2,26 @@ import random
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from nyar_bot.commands.dice import (
     CheckRequest,
     CheckResult,
     DiceError,
+    calculate_sanity_loss,
     determine_success_level,
     format_check_result,
     format_opposed_result,
+    format_sanity_result,
     handle_dice,
     parse_check_request,
     parse_opposed_request,
+    parse_sanity_request,
     parse_roll_request,
     roll_bonus_penalty,
     roll_d100_check,
     roll_opposed_check,
+    roll_sanity_check,
     roll_expression,
 )
 from nyar_bot.core.context import MessageContext
@@ -121,6 +126,84 @@ class DiceCommandTest(unittest.TestCase):
 
         self.assertIn("调查员", actions[0].content)
         self.assertIn("理智=70", actions[0].content)
+
+    def test_sanity_check_success_reduces_success_loss(self):
+        context = make_context(".sc 调查员 1/1D4")
+        self.recorder.record(context)
+        self.recorder.save_attributes(context, {"理智": 60}, card_name="调查员")
+
+        with patch("nyar_bot.commands.dice.random.Random", return_value=SequenceRng([30])):
+            actions = handle_dice(context, self.services)
+
+        self.assertIn("理智 60 -> 59", actions[0].content)
+        self.assertEqual(self.recorder.get_attributes(context)["理智"], 59)
+
+    def test_sanity_check_failure_reduces_failure_loss(self):
+        context = make_context(".sc 调查员 1/1D4")
+        self.recorder.record(context)
+        self.recorder.save_attributes(context, {"理智": 60}, card_name="调查员")
+
+        with patch("nyar_bot.commands.dice.random.Random", return_value=SequenceRng([80, 3])):
+            actions = handle_dice(context, self.services)
+
+        self.assertIn("理智 60 -> 57", actions[0].content)
+        self.assertIn("减少 3", actions[0].content)
+        self.assertEqual(self.recorder.get_attributes(context)["理智"], 57)
+
+    def test_sanity_check_uses_default_owned_card(self):
+        other_context = make_context(".sc 1/2", "group", user_id="member-2")
+        own_context = make_context(".sc 1/2", "group", user_id="member-1")
+        self.recorder.record(other_context)
+        self.recorder.record(own_context)
+        self.recorder.save_attributes(other_context, {"理智": 20}, card_name="别人的卡")
+        self.recorder.save_attributes(own_context, {"理智": 70}, card_name="自己的卡")
+
+        with patch("nyar_bot.commands.dice.random.Random", return_value=SequenceRng([30])):
+            actions = handle_dice(own_context, self.services)
+
+        self.assertIn("自己的卡", actions[0].content)
+        self.assertIn("理智 70 -> 69", actions[0].content)
+        cards = self.recorder.get_accessible_character_cards(own_context)
+        self.assertEqual(cards[0]["attributes"]["理智"], 20)
+        self.assertEqual(cards[1]["attributes"]["理智"], 69)
+
+    def test_sanity_check_rejects_missing_sanity_and_bad_loss_format(self):
+        context = make_context(".sc 调查员 1/2")
+        self.recorder.record(context)
+        self.recorder.save_attributes(context, {"侦查": 60}, card_name="调查员")
+
+        missing_actions = handle_dice(context, self.services)
+        self.assertIn("未找到理智属性", missing_actions[0].content)
+
+        bad_actions = handle_dice(make_context(".sc 调查员 1/2/3"), self.services)
+        self.assertIn("理智减值格式应为", bad_actions[0].content)
+
+    def test_sanity_loss_rejects_slash_hash_and_negative_loss(self):
+        with self.assertRaisesRegex(DiceError, "不能包含 /"):
+            calculate_sanity_loss("1/2", SequenceRng([]))
+
+        with self.assertRaisesRegex(DiceError, "不支持 #"):
+            calculate_sanity_loss("#1", SequenceRng([]))
+
+        with self.assertRaisesRegex(DiceError, "不能为负数"):
+            calculate_sanity_loss("-1", SequenceRng([]))
+
+    def test_sanity_reply_template_can_be_overridden(self):
+        request = parse_sanity_request(
+            "调查员 1/1D4",
+            [{"name": "调查员", "attributes": {"理智": 60}}],
+        )
+        result = roll_sanity_check(request, SequenceRng([30]))
+        services = CommandServices(
+            self.recorder,
+            reply_templates=ReplyTemplates(
+                overrides={"dice.sanity.success": "SAN:{name}:{old_value}->{new_value}:{loss}"}
+            ),
+        )
+
+        reply = format_sanity_result(result, services)
+
+        self.assertEqual(reply, "SAN:调查员:60->59:1")
 
     def test_opposed_roll_success_by_success_level(self):
         request = parse_opposed_request("60 60")

@@ -30,6 +30,10 @@ OPPOSED_COMMAND_PATTERN = re.compile(
     r"^[./]?rc(?=$|\s)\s*(.*)$",
     re.IGNORECASE,
 )
+SANITY_COMMAND_PATTERN = re.compile(
+    r"^[./]?sc(?=$|\s)\s*(.*)$",
+    re.IGNORECASE,
+)
 DICE_PATTERN = re.compile(
     r"(?<![A-Za-z0-9_])(\d*)d(\d+)(?![A-Za-z0-9_])",
     re.IGNORECASE,
@@ -43,6 +47,10 @@ CHECK_USAGE_TEXT = (
 OPPOSED_USAGE_TEXT = (
     "对抗骰格式：.rc <数值A[+/-修正|#奖惩次数[+/-修正]]> "
     "<数值B[+/-修正|#奖惩次数[+/-修正]]> [闪避|反击]"
+)
+SANITY_USAGE_TEXT = (
+    "理智检定格式：.sc [角色名] <成功减值/失败减值>，"
+    "例如 .sc 调查员 0/1D6 或 .sc 1/1D4"
 )
 SUCCESS_LEVEL_RANK: dict[str, int] = {
     "大成功": 5,
@@ -146,12 +154,42 @@ class OpposedResult:
     compare: str
 
 
+@dataclass(frozen=True, slots=True)
+class SanityLossSpec:
+    success_expression: str
+    failure_expression: str
+
+
+@dataclass(frozen=True, slots=True)
+class SanityRequest:
+    card: dict
+    attribute_name: str
+    sanity_value: int
+    loss_spec: SanityLossSpec
+
+
+@dataclass(frozen=True, slots=True)
+class SanityResult:
+    request: SanityRequest
+    roll: int
+    success_level: str
+    success: bool
+    loss_expression: str
+    loss: int
+    new_sanity_value: int
+    details: str
+
+
 def handle_dice(
     context: MessageContext,
     services: CommandServices,
 ) -> list[Action] | None:
     """处理普通骰点、暗骰和 D100 属性检定，并使用统一回复模板生成动作。"""
     content = context.clean_content.strip()
+    sanity_match = SANITY_COMMAND_PATTERN.match(content)
+    if sanity_match:
+        return _handle_sanity(context, services, sanity_match.group(1))
+
     opposed_match = OPPOSED_COMMAND_PATTERN.match(content)
     if opposed_match:
         return _handle_opposed(services, opposed_match.group(1))
@@ -248,6 +286,50 @@ def _handle_opposed(
         return [Action.reply_text(f"对抗骰格式错误：{error}")]
 
     reply = format_opposed_result(result, services)
+    return [Action.reply_text(reply)]
+
+
+def _handle_sanity(
+    context: MessageContext,
+    services: CommandServices,
+    arguments: str,
+) -> list[Action]:
+    recorder = services.message_recorder
+    if recorder is None:
+        return [Action.reply_text("消息记录器尚未初始化，无法进行理智检定。")]
+
+    cards = recorder.get_accessible_character_cards(context)
+    if not cards:
+        return [Action.reply_text("当前没有可用于理智检定的角色卡。")]
+
+    owned_cards = recorder.get_owned_accessible_character_cards(context)
+    default_card = owned_cards[0] if len(owned_cards) == 1 else None
+
+    try:
+        request = parse_sanity_request(arguments, cards, default_card=default_card)
+    except DiceError as error:
+        return [Action.reply_text(f"理智检定格式错误：{error}")]
+
+    if str(request.card.get("owner_openid", "")).strip() != context.user_id:
+        card_name = _card_display_name(request.card)
+        return [Action.reply_text(f"<{card_name}>不属于你，不能修改理智。")]
+
+    try:
+        result = roll_sanity_check(request)
+    except DiceError as error:
+        return [Action.reply_text(f"理智检定格式错误：{error}")]
+
+    attributes = {
+        str(key): int(value)
+        for key, value in request.card.get("attributes", {}).items()
+    }
+    attributes[request.attribute_name] = result.new_sanity_value
+    recorder.save_character_card_attributes(
+        str(request.card.get("card_id", "")),
+        attributes,
+    )
+
+    reply = format_sanity_result(result, services)
     return [Action.reply_text(reply)]
 
 
@@ -482,6 +564,125 @@ def determine_opposed_winner(
 
     # 对抗骰只输出成功/失败两类结果；完全同点时按 B 方获胜处理。
     return "B", "成功等级同级且点数相同，按 B 方获胜"
+
+
+def parse_sanity_request(
+    arguments: str,
+    cards: list[dict],
+    default_card: dict | None = None,
+) -> SanityRequest:
+    """解析 .sc [角色名] 成功减值/失败减值。"""
+    arguments = arguments.strip()
+    parts = arguments.split()
+    if not parts:
+        raise DiceError(SANITY_USAGE_TEXT)
+
+    loss_spec = parse_sanity_loss_spec(parts[-1])
+    role_name = " ".join(parts[:-1]).strip()
+    card = _select_check_card(cards, role_name, default_card)
+    attributes = card.get("attributes", {})
+    if not isinstance(attributes, dict) or not attributes:
+        raise DiceError(f"{_card_display_name(card)} 没有可用于理智检定的属性")
+
+    found = find_attribute(
+        {str(key): int(value) for key, value in attributes.items()},
+        "理智",
+    )
+    if found is None:
+        raise DiceError(f"{_card_display_name(card)} 未找到理智属性")
+
+    attribute_name, sanity_value = found
+    return SanityRequest(
+        card=card,
+        attribute_name=attribute_name,
+        sanity_value=sanity_value,
+        loss_spec=loss_spec,
+    )
+
+
+def parse_sanity_loss_spec(spec: str) -> SanityLossSpec:
+    """解析理智减值；两侧表达式内都不能再包含 /。"""
+    parts = spec.split("/")
+    if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
+        raise DiceError("理智减值格式应为 <成功减值>/<失败减值>")
+    return SanityLossSpec(
+        success_expression=parts[0].strip(),
+        failure_expression=parts[1].strip(),
+    )
+
+
+def roll_sanity_check(
+    request: SanityRequest,
+    rng: random.Random | None = None,
+) -> SanityResult:
+    rng = rng or random.Random()
+    roll = rng.randint(1, 100)
+    success_level = determine_success_level(roll, request.sanity_value)
+    success = _is_success_level(success_level)
+    loss_expression = (
+        request.loss_spec.success_expression
+        if success
+        else request.loss_spec.failure_expression
+    )
+    loss, loss_detail = calculate_sanity_loss(loss_expression, rng)
+    new_sanity_value = request.sanity_value - loss
+    if abs(new_sanity_value) > MAX_ABS_RESULT:
+        raise DiceError(f"理智值过大，绝对值不能超过 {MAX_ABS_RESULT}")
+
+    details = (
+        f"理智={request.sanity_value}；"
+        f"D100={roll}；"
+        f"成功等级={success_level}；"
+        f"减值={loss_expression}=>{loss}；"
+        f"{loss_detail}"
+    )
+    return SanityResult(
+        request=request,
+        roll=roll,
+        success_level=success_level,
+        success=success,
+        loss_expression=loss_expression,
+        loss=loss,
+        new_sanity_value=new_sanity_value,
+        details=details,
+    )
+
+
+def calculate_sanity_loss(
+    expression: str,
+    rng: random.Random,
+) -> tuple[int, str]:
+    """计算理智减值；减值不支持 / 或 #，且结果不能为负。"""
+    expression = expression.strip()
+    if not expression:
+        raise DiceError("理智减值不能为空")
+    if "/" in expression:
+        raise DiceError("单个理智减值表达式不能包含 /")
+    if "#" in expression:
+        raise DiceError("理智减值不支持 # 奖惩骰或多轮骰点")
+
+    result = calculate_single_formula(expression, rng)
+    loss = int(result.total)
+    if result.total != loss:
+        raise DiceError("理智减值必须计算为整数")
+    if loss < 0:
+        raise DiceError("理智减值不能为负数")
+    if abs(loss) > MAX_ABS_RESULT:
+        raise DiceError(f"理智减值过大，绝对值不能超过 {MAX_ABS_RESULT}")
+
+    detail_parts = []
+    if result.dice_details:
+        detail_parts.append(f"减值骰：{'；'.join(result.dice_details)}")
+    if (
+        result.calculated_expression != str(result.total)
+        or result.resolved_expression != result.calculated_expression
+    ):
+        detail_parts.append(f"计算={result.calculated_expression}")
+    return loss, "；".join(detail_parts) or "直接取值"
+
+
+def _is_success_level(success_level: str) -> bool:
+    return success_level in {"大成功", "极难成功", "困难成功", "成功"}
 
 
 def parse_check_request(
@@ -976,11 +1177,39 @@ def format_opposed_result(
     ).rstrip()
 
 
+def format_sanity_result(
+    result: SanityResult,
+    services: CommandServices,
+) -> str:
+    template_key = (
+        "dice.sanity.success"
+        if result.success
+        else "dice.sanity.failure"
+    )
+    card_name = _card_display_name(result.request.card)
+    return services.reply_templates.render(
+        template_key,
+        name=card_name,
+        attribute=result.request.attribute_name,
+        old_value=result.request.sanity_value,
+        new_value=result.new_sanity_value,
+        loss=result.loss,
+        loss_expression=result.loss_expression,
+        roll=result.roll,
+        success_level=result.success_level,
+        details=result.details,
+    ).rstrip()
+
+
 def _format_opposed_details(result: OpposedResult) -> str:
     return (
         f"A 明细：{result.side_a.details}\n"
         f"B 明细：{result.side_b.details}"
     )
+
+
+def _card_display_name(card: dict) -> str:
+    return str(card.get("name", "")).strip() or "未命名角色"
 
 
 def _select_check_template_key(success_level: str, services: CommandServices) -> str:

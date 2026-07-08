@@ -16,6 +16,14 @@ DEFAULT_DICE_OPPOSED_FAILURE_TEMPLATE = (
     "B：D100={b_roll}/{b_target}，{b_success_level}\n"
     "{compare}\n{details}"
 )
+DEFAULT_DICE_SANITY_SUCCESS_TEMPLATE = (
+    "<{name}>理智检定：D100={roll}/{old_value}，{success_level}\n"
+    "理智 {old_value} -> {new_value}（减少 {loss}）\n{details}"
+)
+DEFAULT_DICE_SANITY_FAILURE_TEMPLATE = (
+    "<{name}>理智检定：D100={roll}/{old_value}，{success_level}\n"
+    "理智 {old_value} -> {new_value}（减少 {loss}）\n{details}"
+)
 
 DEFAULT_REPLY_TEMPLATES: dict[str, str] = {
     "dice.single": "{reason_prefix}<{name}>掷出了 {expression} = {total}\n{details}",
@@ -29,6 +37,8 @@ DEFAULT_REPLY_TEMPLATES: dict[str, str] = {
     "dice.check.fumble": DEFAULT_DICE_CHECK_TEMPLATE,
     "dice.opposed.success": DEFAULT_DICE_OPPOSED_SUCCESS_TEMPLATE,
     "dice.opposed.failure": DEFAULT_DICE_OPPOSED_FAILURE_TEMPLATE,
+    "dice.sanity.success": DEFAULT_DICE_SANITY_SUCCESS_TEMPLATE,
+    "dice.sanity.failure": DEFAULT_DICE_SANITY_FAILURE_TEMPLATE,
     "dice.dark_notice": "<{name}>进行了一次暗骰，结果已私聊发送。",
     "dice.dark_result": "来自群聊暗骰：\n{result}",
     "attribute.updated": "<{name}>已更新 {count} 项属性：{attributes}",

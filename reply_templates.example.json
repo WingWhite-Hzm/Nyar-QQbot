@@ -10,6 +10,8 @@
   "dice.check.fumble": "<{name}>进行 {attribute} 检定：D100={roll}/{target}，{success_level}\n{details}",
   "dice.opposed.success": "对抗检定成功\nA：D100={a_roll}/{a_target}，{a_success_level}\nB：D100={b_roll}/{b_target}，{b_success_level}\n{compare}\n{details}",
   "dice.opposed.failure": "对抗检定失败\nA：D100={a_roll}/{a_target}，{a_success_level}\nB：D100={b_roll}/{b_target}，{b_success_level}\n{compare}\n{details}",
+  "dice.sanity.success": "<{name}>理智检定：D100={roll}/{old_value}，{success_level}\n理智 {old_value} -> {new_value}（减少 {loss}）\n{details}",
+  "dice.sanity.failure": "<{name}>理智检定：D100={roll}/{old_value}，{success_level}\n理智 {old_value} -> {new_value}（减少 {loss}）\n{details}",
   "dice.dark_notice": "<{name}>进行了一次暗骰，结果已私聊发送。",
   "dice.dark_result": "来自群聊暗骰：\n{result}",
   "attribute.updated": "<{name}>已更新 {count} 项属性：{attributes}",
