@@ -77,6 +77,7 @@ Copy-Item config.example.json config.json
 .pic
 .jrrp
 .nn <昵称>
+.help [命令]
 .admin send group <群OpenID> <消息>
 .admin send private <用户OpenID或昵称> <消息>
 .admin broadcast group <消息>
@@ -138,6 +139,16 @@ Copy-Item reply_templates.example.json reply_templates.json
 ```
 
 `reply_templates.json` 已被 Git 忽略。模板中的 `{name}`、`{total}`、`{details}` 等占位符会在回复时替换；建议从示例文件开始修改并保留所需占位符。
+
+## 个性化帮助
+
+`.help` 会列出所有命令的简要说明，`.help r` 会显示指定命令的详细说明。复制示例文件后可修改帮助文案：
+
+```powershell
+Copy-Item help_topics.example.json help_topics.json
+```
+
+`help_topics.json` 已被 Git 忽略。`order` 控制总览顺序，`topics` 中每个命令可配置 `summary`、`detail` 和 `aliases`。
 
 ## 测试
 

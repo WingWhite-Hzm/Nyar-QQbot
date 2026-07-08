@@ -2,184 +2,47 @@ import ast
 import operator
 import random
 import re
-from dataclasses import dataclass
 from typing import Callable
 
 from nyar_bot.core.action import Action
 from nyar_bot.core.attribute_aliases import find_attribute
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.services import CommandServices
-
-
-MAX_FORMULA_LENGTH = 80
-MAX_REPEAT_COUNT = 19
-MAX_DICE_COUNT = 100
-MAX_DICE_FACE = 600
-MAX_BONUS_PENALTY_COUNT = 10
-MAX_ABS_RESULT = 1_000_000
-
-DICE_COMMAND_PATTERN = re.compile(
-    r"^[./]?(rh|roll|r)(?=$|\s)\s*(.*)$",
-    re.IGNORECASE,
+from nyar_bot.dice.constants import (
+    ALLOWED_CHARS_PATTERN,
+    BONUS_PENALTY_PATTERN,
+    CHECK_COMMAND_PATTERN,
+    CHECK_TEMPLATE_KEYS,
+    CHECK_USAGE_TEXT,
+    DICE_COMMAND_PATTERN,
+    DICE_PATTERN,
+    MAX_ABS_RESULT,
+    MAX_BONUS_PENALTY_COUNT,
+    MAX_DICE_COUNT,
+    MAX_DICE_FACE,
+    MAX_FORMULA_LENGTH,
+    MAX_REPEAT_COUNT,
+    OPPOSED_COMMAND_PATTERN,
+    OPPOSED_USAGE_TEXT,
+    SANITY_COMMAND_PATTERN,
+    SANITY_USAGE_TEXT,
+    SUCCESS_LEVEL_RANK,
 )
-CHECK_COMMAND_PATTERN = re.compile(
-    r"^[./]?rd(?=$|\s)\s*(.*)$",
-    re.IGNORECASE,
+from nyar_bot.dice.models import (
+    CheckRequest,
+    CheckResult,
+    DiceError,
+    OpposedRequest,
+    OpposedResult,
+    OpposedSideRequest,
+    OpposedSideResult,
+    RollRequest,
+    RollResult,
+    SanityLossSpec,
+    SanityRequest,
+    SanityResult,
+    SingleRollResult,
 )
-OPPOSED_COMMAND_PATTERN = re.compile(
-    r"^[./]?rc(?=$|\s)\s*(.*)$",
-    re.IGNORECASE,
-)
-SANITY_COMMAND_PATTERN = re.compile(
-    r"^[./]?sc(?=$|\s)\s*(.*)$",
-    re.IGNORECASE,
-)
-DICE_PATTERN = re.compile(
-    r"(?<![A-Za-z0-9_])(\d*)d(\d+)(?![A-Za-z0-9_])",
-    re.IGNORECASE,
-)
-BONUS_PENALTY_PATTERN = re.compile(r"^([bp])(\d*)$", re.IGNORECASE)
-ALLOWED_CHARS_PATTERN = re.compile(r"^[0-9dD+\-*()\s]+$")
-CHECK_USAGE_TEXT = (
-    "检定格式：.rd [角色名] 属性名[+/-修正|#奖惩次数[+/-修正]]，"
-    "例如 .rd 侦查、.rd 调查员 侦查+1d6、"
-    ".rd @all 侦查 或 .rd 侦查#-1+20"
-)
-OPPOSED_USAGE_TEXT = (
-    "对抗骰格式：.rc <数值A[+/-修正|#奖惩次数[+/-修正]]> "
-    "<数值B[+/-修正|#奖惩次数[+/-修正]]> [闪避|反击]"
-)
-SANITY_USAGE_TEXT = (
-    "理智检定格式：.sc [角色名] <成功减值/失败减值>，"
-    "例如 .sc 调查员 0/1D6、.sc @all 0/1D6 "
-    "或 .sc 1/1D4"
-)
-SUCCESS_LEVEL_RANK: dict[str, int] = {
-    "大成功": 5,
-    "极难成功": 4,
-    "困难成功": 3,
-    "成功": 2,
-    "失败": 1,
-    "大失败": 0,
-}
-# .rd 检定按成功等级选择回复模板，默认内容可以相同，后续只改模板即可分别个性化。
-CHECK_TEMPLATE_KEYS: dict[str, str] = {
-    "大成功": "dice.check.critical_success",
-    "极难成功": "dice.check.extreme_success",
-    "困难成功": "dice.check.hard_success",
-    "成功": "dice.check.success",
-    "失败": "dice.check.failure",
-    "大失败": "dice.check.fumble",
-}
-
-
-class DiceError(Exception):
-    pass
-
-
-@dataclass(slots=True)
-class SingleRollResult:
-    total: int | float
-    expression: str
-    resolved_expression: str
-    calculated_expression: str
-    dice_details: list[str]
-    attribute_details: list[str]
-
-
-@dataclass(slots=True)
-class RollResult:
-    original_expression: str
-    repeat_count: int
-    results: list[SingleRollResult]
-
-
-@dataclass(frozen=True, slots=True)
-class RollRequest:
-    expression: str
-    reason: str
-    hidden: bool
-
-
-@dataclass(frozen=True, slots=True)
-class CheckRequest:
-    card_name: str
-    attribute_name: str
-    attribute_value: int
-    modifier: str
-    bonus_penalty_count: int = 0
-
-
-@dataclass(frozen=True, slots=True)
-class CheckResult:
-    request: CheckRequest
-    roll: int
-    success_level: str
-    details: str
-    target_expression: str
-    target_value: int
-
-
-@dataclass(frozen=True, slots=True)
-class OpposedSideRequest:
-    label: str
-    original_spec: str
-    base_value: int
-    modifier: str
-    bonus_penalty_count: int = 0
-
-
-@dataclass(frozen=True, slots=True)
-class OpposedRequest:
-    side_a: OpposedSideRequest
-    side_b: OpposedSideRequest
-    indicator: str = ""
-
-
-@dataclass(frozen=True, slots=True)
-class OpposedSideResult:
-    request: OpposedSideRequest
-    roll: int
-    success_level: str
-    details: str
-    target_expression: str
-    target_value: int
-
-
-@dataclass(frozen=True, slots=True)
-class OpposedResult:
-    request: OpposedRequest
-    side_a: OpposedSideResult
-    side_b: OpposedSideResult
-    winner: str
-    outcome: str
-    compare: str
-
-
-@dataclass(frozen=True, slots=True)
-class SanityLossSpec:
-    success_expression: str
-    failure_expression: str
-
-
-@dataclass(frozen=True, slots=True)
-class SanityRequest:
-    card: dict
-    attribute_name: str
-    sanity_value: int
-    loss_spec: SanityLossSpec
-
-
-@dataclass(frozen=True, slots=True)
-class SanityResult:
-    request: SanityRequest
-    roll: int
-    success_level: str
-    success: bool
-    loss_expression: str
-    loss: int
-    new_sanity_value: int
-    details: str
 
 
 def handle_dice(

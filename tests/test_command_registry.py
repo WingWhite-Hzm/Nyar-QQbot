@@ -24,7 +24,7 @@ class CommandRegistryTest(unittest.TestCase):
     def test_default_command_order_is_explicit(self):
         self.assertEqual(
             DEFAULT_COMMAND_REGISTRY.names,
-            ("admin", "nickname", "attributes", "picture", "jrrp", "dice"),
+            ("help", "admin", "nickname", "attributes", "picture", "jrrp", "dice"),
         )
 
     def test_dispatch_stops_after_first_matching_handler(self):

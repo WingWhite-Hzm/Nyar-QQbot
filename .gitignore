@@ -17,6 +17,7 @@ env/
 account.json
 config.json
 reply_templates.json
+help_topics.json
 .env
 
 # Local data

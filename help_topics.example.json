@@ -1,0 +1,69 @@
+{
+  "order": [
+    "help",
+    "r",
+    "rh",
+    "rd",
+    "rc",
+    "sc",
+    "st",
+    "add",
+    "pic",
+    "jrrp",
+    "nn",
+    "admin"
+  ],
+  "topics": {
+    "help": {
+      "summary": ".help [命令]：查看命令说明。",
+      "detail": ".help [命令]\n不带命令时列出所有命令的简要说明。\n带命令时查看该命令的详细说明，例如：.help r、.help rd。"
+    },
+    "r": {
+      "summary": ".r 表达式 [原因]：普通骰点。",
+      "detail": ".r [表达式] [原因]\n进行普通骰点；省略表达式时默认掷 d100。\n示例：.r 1d100、.r 3#d100、.r 1d20 灵感。\n表达式支持整数、D、+、-、* 和括号，不支持 /。",
+      "aliases": [
+        "roll"
+      ]
+    },
+    "rh": {
+      "summary": ".rh 表达式：暗骰，群内提示并私聊结果。",
+      "detail": ".rh [表达式] [原因]\n在群聊中执行暗骰，群内只显示暗骰提示，结果会私聊发送给掷骰者。\n在单聊中使用时直接返回结果。"
+    },
+    "rd": {
+      "summary": ".rd [角色名] 属性[修正]：D100 属性检定。",
+      "detail": ".rd [角色名] 属性名[+/-修正|#奖惩次数[+/-修正]]\n对角色卡属性进行 D100 检定。\n示例：.rd 侦查、.rd 调查员 侦查+1d6、.rd @all 侦查。"
+    },
+    "rc": {
+      "summary": ".rc A B [闪避|反击]：对抗骰。",
+      "detail": ".rc 数值A[修正] 数值B[修正] [闪避|反击]\nA、B 双方各进行 D100 检定，先比成功等级，同级时按点数或指示字段判定。"
+    },
+    "sc": {
+      "summary": ".sc [角色名] 成功减值/失败减值：理智检定并写回。",
+      "detail": ".sc [角色名] <成功减值/失败减值>\n对角色卡的理智属性进行 D100 检定，并按结果扣除理智。"
+    },
+    "st": {
+      "summary": ".st：角色卡录入、查看和删除。",
+      "detail": ".st 角色名-属性...：新建角色卡。\n.st list：列出当前可访问角色卡。\n.st show <角色名|序号|card_id|@all> [属性]：查看角色卡或指定属性。\n.st del <序号|card_id|角色名>：删除自己的角色卡。\n.st clr：清空当前作用域下自己拥有的角色卡。"
+    },
+    "add": {
+      "summary": ".add [角色名] 属性 变动值：修改角色卡属性。",
+      "detail": ".add [角色名] <属性> <变动值>\n修改已有角色卡的指定属性，变动值可以是整数或普通 D 表达式。\n示例：.add 调查员 侦查 +5、.add 体力 -2D3。"
+    },
+    "pic": {
+      "summary": ".pic：随机发送一张图片。",
+      "detail": ".pic\n从 resources/picture_urls.txt 中随机抽取图片 URL，上传后发送。"
+    },
+    "jrrp": {
+      "summary": ".jrrp：每日人品和抽签图。",
+      "detail": ".jrrp\n每天为当前用户抽取一次 1~100 的幸运值。"
+    },
+    "nn": {
+      "summary": ".nn 昵称：设置昵称。",
+      "detail": ".nn <昵称>\n设置当前用户昵称；单聊设置全局昵称，群聊设置本群昵称。"
+    },
+    "admin": {
+      "summary": ".admin：管理员主动消息和广播。",
+      "detail": ".admin send group <群OpenID> <消息>\n.admin send private <用户OpenID或昵称> <消息>\n.admin broadcast group <消息>\n.admin broadcast private <消息>\n管理员指令仅允许配置管理员在单聊中使用。"
+    }
+  }
+}
