@@ -39,10 +39,11 @@ DICE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 BONUS_PENALTY_PATTERN = re.compile(r"^([bp])(\d*)$", re.IGNORECASE)
-ALLOWED_CHARS_PATTERN = re.compile(r"^[0-9dD+\-*/()\s]+$")
+ALLOWED_CHARS_PATTERN = re.compile(r"^[0-9dD+\-*()\s]+$")
 CHECK_USAGE_TEXT = (
     "检定格式：.rd [角色名] 属性名[+/-修正|#奖惩次数[+/-修正]]，"
-    "例如 .rd 侦查、.rd 调查员 侦查+1d6 或 .rd 侦查#-1+20"
+    "例如 .rd 侦查、.rd 调查员 侦查+1d6、"
+    ".rd @all 侦查 或 .rd 侦查#-1+20"
 )
 OPPOSED_USAGE_TEXT = (
     "对抗骰格式：.rc <数值A[+/-修正|#奖惩次数[+/-修正]]> "
@@ -50,7 +51,8 @@ OPPOSED_USAGE_TEXT = (
 )
 SANITY_USAGE_TEXT = (
     "理智检定格式：.sc [角色名] <成功减值/失败减值>，"
-    "例如 .sc 调查员 0/1D6 或 .sc 1/1D4"
+    "例如 .sc 调查员 0/1D6、.sc @all 0/1D6 "
+    "或 .sc 1/1D4"
 )
 SUCCESS_LEVEL_RANK: dict[str, int] = {
     "大成功": 5,
@@ -266,6 +268,14 @@ def _handle_check(
     default_card = owned_cards[0] if len(owned_cards) == 1 else None
 
     try:
+        role_name, attribute_spec = _split_check_arguments(arguments.strip())
+        if role_name.casefold() == "@all":
+            return [
+                Action.reply_text(
+                    _roll_all_character_checks(cards, attribute_spec),
+                )
+            ]
+
         request = parse_check_request(arguments, cards, default_card=default_card)
         result = roll_d100_check(request)
     except DiceError as error:
@@ -306,6 +316,15 @@ def _handle_sanity(
     default_card = owned_cards[0] if len(owned_cards) == 1 else None
 
     try:
+        role_name, loss_spec_text = _split_sanity_arguments(arguments)
+        if role_name.casefold() == "@all":
+            loss_spec = parse_sanity_loss_spec(loss_spec_text)
+            return [
+                Action.reply_text(
+                    _roll_all_sanity_checks(cards, loss_spec, recorder),
+                )
+            ]
+
         request = parse_sanity_request(arguments, cards, default_card=default_card)
     except DiceError as error:
         return [Action.reply_text(f"理智检定格式错误：{error}")]
@@ -319,15 +338,7 @@ def _handle_sanity(
     except DiceError as error:
         return [Action.reply_text(f"理智检定格式错误：{error}")]
 
-    attributes = {
-        str(key): int(value)
-        for key, value in request.card.get("attributes", {}).items()
-    }
-    attributes[request.attribute_name] = result.new_sanity_value
-    recorder.save_character_card_attributes(
-        str(request.card.get("card_id", "")),
-        attributes,
-    )
+    _save_sanity_result(recorder, result)
 
     reply = format_sanity_result(result, services)
     return [Action.reply_text(reply)]
@@ -572,14 +583,33 @@ def parse_sanity_request(
     default_card: dict | None = None,
 ) -> SanityRequest:
     """解析 .sc [角色名] 成功减值/失败减值。"""
-    arguments = arguments.strip()
-    parts = arguments.split()
+    role_name, loss_spec_text = _split_sanity_arguments(arguments)
+    if role_name.casefold() == "@all":
+        raise DiceError("使用 @all 理智检定时必须通过命令批量处理")
+
+    loss_spec = parse_sanity_loss_spec(loss_spec_text)
+    card = _select_check_card(cards, role_name, default_card)
+    return _build_sanity_request(card, loss_spec)
+
+
+def _split_sanity_arguments(arguments: str) -> tuple[str, str]:
+    parts = arguments.strip().split()
     if not parts:
         raise DiceError(SANITY_USAGE_TEXT)
 
-    loss_spec = parse_sanity_loss_spec(parts[-1])
-    role_name = " ".join(parts[:-1]).strip()
-    card = _select_check_card(cards, role_name, default_card)
+    # @all 是特殊角色名，只能占用角色名字段，后面必须紧跟一段减值规格。
+    if parts[0].casefold() == "@all":
+        if len(parts) != 2:
+            raise DiceError("使用 @all 理智检定时必须指定减值，例如：.sc @all 0/1D6")
+        return "@all", parts[1]
+
+    return " ".join(parts[:-1]).strip(), parts[-1]
+
+
+def _build_sanity_request(
+    card: dict,
+    loss_spec: SanityLossSpec,
+) -> SanityRequest:
     attributes = card.get("attributes", {})
     if not isinstance(attributes, dict) or not attributes:
         raise DiceError(f"{_card_display_name(card)} 没有可用于理智检定的属性")
@@ -597,6 +627,50 @@ def parse_sanity_request(
         attribute_name=attribute_name,
         sanity_value=sanity_value,
         loss_spec=loss_spec,
+    )
+
+
+def _roll_all_sanity_checks(
+    cards: list[dict],
+    loss_spec: SanityLossSpec,
+    recorder,
+) -> str:
+    rng = random.Random()
+    lines = ["批量理智检定："]
+
+    for index, card in enumerate(cards, start=1):
+        card_name = _card_display_name(card)
+        try:
+            request = _build_sanity_request(card, loss_spec)
+            result = roll_sanity_check(request, rng)
+            _save_sanity_result(recorder, result)
+        except DiceError as error:
+            lines.append(
+                f"{index}. <{card_name}>："
+                f"{_format_batch_card_error(card_name, error)}"
+            )
+            continue
+
+        lines.append(
+            f"{index}. <{card_name}>："
+            f"{result.success_level}（D100={result.roll}/{request.sanity_value}），"
+            f"理智 {request.sanity_value} -> {result.new_sanity_value}"
+            f"（减少 {result.loss}）；{result.details}"
+        )
+
+    return "\n".join(lines)
+
+
+def _save_sanity_result(recorder, result: SanityResult) -> None:
+    # 写回理智时保留角色卡上的其它属性，避免一次检定覆盖整张卡。
+    attributes = {
+        str(key): int(value)
+        for key, value in result.request.card.get("attributes", {}).items()
+    }
+    attributes[result.request.attribute_name] = result.new_sanity_value
+    recorder.save_character_card_attributes(
+        str(result.request.card.get("card_id", "")),
+        attributes,
     )
 
 
@@ -697,11 +771,17 @@ def parse_check_request(
 
     role_name, attribute_spec = _split_check_arguments(arguments)
     card = _select_check_card(cards, role_name, default_card)
+    return _build_check_request(card, attribute_spec)
+
+
+def _build_check_request(
+    card: dict,
+    attribute_spec: str,
+) -> CheckRequest:
     attribute_name, attribute_value, modifier, bonus_penalty_count = _parse_attribute_spec(
         card,
         attribute_spec,
     )
-
     return CheckRequest(
         card_name=str(card.get("name", "")).strip() or "未命名角色",
         attribute_name=attribute_name,
@@ -711,10 +791,40 @@ def parse_check_request(
     )
 
 
+def _roll_all_character_checks(cards: list[dict], attribute_spec: str) -> str:
+    rng = random.Random()
+    lines = [f"批量检定：{attribute_spec}"]
+
+    for index, card in enumerate(cards, start=1):
+        card_name = _card_display_name(card)
+        try:
+            request = _build_check_request(card, attribute_spec)
+            result = roll_d100_check(request, rng)
+        except DiceError as error:
+            lines.append(
+                f"{index}. <{card_name}>："
+                f"{_format_batch_card_error(card_name, error)}"
+            )
+            continue
+
+        lines.append(
+            f"{index}. <{card_name}>："
+            f"{result.success_level}（D100={result.roll}/{result.target_value}）；"
+            f"{result.details}"
+        )
+
+    return "\n".join(lines)
+
+
 def _split_check_arguments(arguments: str) -> tuple[str, str]:
     parts = arguments.split()
     if not parts:
         raise DiceError(CHECK_USAGE_TEXT)
+
+    if parts[0].casefold() == "@all" and (
+        len(parts) == 1 or parts[1][0] in "+-#"
+    ):
+        raise DiceError("使用 @all 检定时必须指定属性名，例如：.rd @all 侦查")
 
     # 允许把表达式和属性名分开写，例如“.rd 侦查 #1+10”等价于“.rd 侦查#1+10”。
     if len(parts) >= 2 and parts[-1][0] in "+-#":
@@ -813,8 +923,10 @@ def _calculate_check_target(
     raw_expression = f"{request.attribute_value}{request.modifier}"
     if len(raw_expression) > MAX_FORMULA_LENGTH:
         raise DiceError(f"检定修正表达式过长，最多 {MAX_FORMULA_LENGTH} 个字符")
+    if "/" in raw_expression:
+        raise DiceError("检定修正表达式不支持 / 运算")
     if not ALLOWED_CHARS_PATTERN.fullmatch(raw_expression):
-        raise DiceError("检定修正表达式只能包含整数、D、+、-、*、/ 和括号")
+        raise DiceError("检定修正表达式只能包含整数、D、+、-、* 和括号")
 
     dice_details: list[str] = []
     calculated_expression = replace_dice_terms(raw_expression, dice_details, rng)
@@ -937,6 +1049,8 @@ def normalize_expression(expression: str) -> str:
     expression = expression.strip().replace(" ", "")
     if not expression:
         raise DiceError("表达式不能为空")
+    if "/" in expression:
+        raise DiceError("表达式不支持 / 运算")
     if not ALLOWED_CHARS_PATTERN.fullmatch(expression):
         raise DiceError("表达式包含非法字符")
     return expression
@@ -1062,7 +1176,6 @@ def eval_ast_node(node: ast.AST) -> int | float:
         ast.Add: operator.add,
         ast.Sub: operator.sub,
         ast.Mult: operator.mul,
-        ast.Div: operator.truediv,
     }
     allowed_unary_ops: dict[type, Callable] = {
         ast.UAdd: operator.pos,
@@ -1077,7 +1190,7 @@ def eval_ast_node(node: ast.AST) -> int | float:
     if isinstance(node, ast.BinOp):
         op_type = type(node.op)
         if op_type not in allowed_binary_ops:
-            raise DiceError("只支持 +、-、*、/ 运算")
+            raise DiceError("只支持 +、-、* 运算")
         return allowed_binary_ops[op_type](
             eval_ast_node(node.left),
             eval_ast_node(node.right),
@@ -1210,6 +1323,15 @@ def _format_opposed_details(result: OpposedResult) -> str:
 
 def _card_display_name(card: dict) -> str:
     return str(card.get("name", "")).strip() or "未命名角色"
+
+
+def _format_batch_card_error(card_name: str, error: DiceError) -> str:
+    message = str(error)
+    # 批量输出本身已经带有角色名；若底层错误也带卡名，这里去掉重复前缀。
+    prefix = f"{card_name} "
+    if message.startswith(prefix):
+        return message[len(prefix):]
+    return message
 
 
 def _select_check_template_key(success_level: str, services: CommandServices) -> str:

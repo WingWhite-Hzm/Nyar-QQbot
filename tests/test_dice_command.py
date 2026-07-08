@@ -127,6 +127,28 @@ class DiceCommandTest(unittest.TestCase):
         self.assertIn("调查员", actions[0].content)
         self.assertIn("理智=70", actions[0].content)
 
+    def test_rd_all_checks_every_accessible_card_and_reports_missing_attribute(self):
+        first_context = make_context(".rd @all 侦查", "group", user_id="member-1")
+        second_context = make_context(".rd @all 侦查", "group", user_id="member-2")
+        missing_context = make_context(".rd @all 侦查", "group", user_id="member-3")
+        self.recorder.record(first_context)
+        self.recorder.record(second_context)
+        self.recorder.record(missing_context)
+        self.recorder.save_attributes(first_context, {"侦查": 60}, card_name="第一张")
+        self.recorder.save_attributes(second_context, {"侦查": 70}, card_name="第二张")
+        self.recorder.save_attributes(missing_context, {"力量": 40}, card_name="缺失卡")
+
+        with patch("nyar_bot.commands.dice.random.Random", return_value=SequenceRng([30, 80])):
+            actions = handle_dice(first_context, self.services)
+
+        content = actions[0].content
+        self.assertIn("批量检定：侦查", content)
+        self.assertIn("<第一张>", content)
+        self.assertIn("D100=30/60", content)
+        self.assertIn("<第二张>", content)
+        self.assertIn("D100=80/70", content)
+        self.assertIn("<缺失卡>：未找到属性：侦查", content)
+
     def test_sanity_check_success_reduces_success_loss(self):
         context = make_context(".sc 调查员 1/1D4")
         self.recorder.record(context)
@@ -166,6 +188,42 @@ class DiceCommandTest(unittest.TestCase):
         cards = self.recorder.get_accessible_character_cards(own_context)
         self.assertEqual(cards[0]["attributes"]["理智"], 20)
         self.assertEqual(cards[1]["attributes"]["理智"], 69)
+
+    def test_sanity_check_all_updates_every_accessible_card(self):
+        first_context = make_context(".sc @all 1/2", "group", user_id="member-1")
+        second_context = make_context(".sc @all 1/2", "group", user_id="member-2")
+        self.recorder.record(first_context)
+        self.recorder.record(second_context)
+        self.recorder.save_attributes(first_context, {"理智": 60}, card_name="第一张")
+        self.recorder.save_attributes(second_context, {"理智": 70}, card_name="第二张")
+
+        with patch("nyar_bot.commands.dice.random.Random", return_value=SequenceRng([30, 80])):
+            actions = handle_dice(first_context, self.services)
+
+        content = actions[0].content
+        self.assertIn("批量理智检定", content)
+        self.assertIn("<第一张>", content)
+        self.assertIn("理智 60 -> 59", content)
+        self.assertIn("<第二张>", content)
+        self.assertIn("理智 70 -> 68", content)
+        cards = self.recorder.get_accessible_character_cards(first_context)
+        self.assertEqual(cards[0]["attributes"]["理智"], 59)
+        self.assertEqual(cards[1]["attributes"]["理智"], 68)
+
+    def test_sanity_check_all_reports_missing_sanity_without_stopping(self):
+        first_context = make_context(".sc @all 1/2", "group", user_id="member-1")
+        missing_context = make_context(".sc @all 1/2", "group", user_id="member-2")
+        self.recorder.record(first_context)
+        self.recorder.record(missing_context)
+        self.recorder.save_attributes(first_context, {"理智": 60}, card_name="第一张")
+        self.recorder.save_attributes(missing_context, {"侦查": 50}, card_name="缺失卡")
+
+        with patch("nyar_bot.commands.dice.random.Random", return_value=SequenceRng([30])):
+            actions = handle_dice(first_context, self.services)
+
+        content = actions[0].content
+        self.assertIn("理智 60 -> 59", content)
+        self.assertIn("<缺失卡>：未找到理智属性", content)
 
     def test_sanity_check_rejects_missing_sanity_and_bad_loss_format(self):
         context = make_context(".sc 调查员 1/2")
@@ -351,9 +409,9 @@ class DiceCommandTest(unittest.TestCase):
         self.assertEqual(bonus.total, 90)
         self.assertEqual(penalty.total, 100)
 
-    def test_zero_division_is_reported_as_dice_error(self):
-        with self.assertRaisesRegex(DiceError, "不能除以 0"):
-            parse_roll_request("r", "1/0")
+    def test_division_is_rejected_in_expressions(self):
+        with self.assertRaisesRegex(DiceError, "不支持 / 运算"):
+            parse_roll_request("r", "1/1")
 
     def test_hidden_roll_uses_member_openid_as_private_target(self):
         context = make_context(".rh d1", "group")
