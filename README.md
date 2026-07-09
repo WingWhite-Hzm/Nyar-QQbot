@@ -150,6 +150,16 @@ Copy-Item help_topics.example.json help_topics.json
 
 `help_topics.json` 已被 Git 忽略。`order` 控制总览顺序，`topics` 中每个命令可配置 `summary`、`detail` 和 `aliases`。
 
+## 本地 AI 测试
+
+当前先提供最小测试模块，不接入 QQ 消息流。确认 `llama.cpp/llama-server.exe` 和 GGUF 模型存在后，可临时启动 server 并发送一次测试问题：
+
+```powershell
+python tools\test_llama_chat.py --start-server "用一句中文介绍你自己。"
+```
+
+默认模型路径为 `E:/Model/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf`，默认使用 `-ngl 99`、`-c 4096`、`--reasoning off`。如果已经手动启动了 llama-server，可省略 `--start-server`，脚本会直接请求 `http://127.0.0.1:8080/v1`。
+
 ## 测试
 
 ```powershell

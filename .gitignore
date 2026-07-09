@@ -40,3 +40,5 @@ output_merged/
 asset/
 chat/
 chat_test.py
+llama.cpp/
+models/
