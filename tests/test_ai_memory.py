@@ -5,6 +5,7 @@ from pathlib import Path
 from nyar_bot.ai.memory import (
     SensoryMemoryStore,
     ShortTermMemoryStore,
+    memory_identity_from_context,
     render_memory_records,
 )
 from nyar_bot.core.context import MessageContext
@@ -110,13 +111,38 @@ class AiMemoryTest(unittest.TestCase):
             max_entries=5,
             max_chars=1000,
         )
+        context = make_context(".r 1d1", "m1")
+        identity = memory_identity_from_context(
+            context,
+            display_name="阿尔文",
+            display_name_source="group_nickname",
+        )
 
-        store.append_event(make_context(".r 1d1", "m1"), "用户执行 .r，命令结果：1d1=1")
+        store.append_event(
+            context,
+            "执行 .r，命令结果：1d1=1",
+            identity=identity,
+        )
 
         rendered = store.render_recent(limit=5)
         entries = store.recent()
         self.assertEqual(entries[0]["role"], "event")
-        self.assertIn("事件：用户执行 .r，命令结果：1d1=1", rendered)
+        self.assertIn("事件（阿尔文（内部用户 U-", rendered)
+        self.assertIn("执行 .r，命令结果：1d1=1", rendered)
+        self.assertNotIn("user-1", rendered)
+
+    def test_sensory_memory_renders_fallback_name_without_openid(self):
+        store = SensoryMemoryStore(
+            self.directory / "sensory.json",
+            max_entries=5,
+            max_chars=1000,
+        )
+
+        store.append_context(make_context("普通消息", "m1"))
+
+        rendered = store.render_recent(limit=5)
+        self.assertIn("这位用户（内部用户 U-", rendered)
+        self.assertNotIn("user-1", rendered)
 
 
 if __name__ == "__main__":

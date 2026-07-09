@@ -10,7 +10,12 @@ from nyar_bot.adapters.qq_message import (
     build_group_message_context,
     execute_actions,
 )
-from nyar_bot.ai.memory import SensoryMemoryStore, ShortTermMemoryStore
+from nyar_bot.ai.memory import (
+    MemoryIdentity,
+    SensoryMemoryStore,
+    ShortTermMemoryStore,
+    memory_identity_from_context,
+)
 from nyar_bot.core.action import Action
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.deduplicator import MessageDeduplicator
@@ -103,10 +108,11 @@ class NyarClient(botpy.Client):
             return
 
         self.message_recorder.record(context)
-        self._record_ai_sensory_memory(context)
+        memory_identity = self._memory_identity(context)
+        self._record_ai_sensory_memory(context, memory_identity)
         actions = dispatch_message(context, self.command_services)
         await execute_actions(api, context, actions)
-        self._record_ai_command_event_memory(context, actions)
+        self._record_ai_command_event_memory(context, actions, self._memory_identity(context))
 
     def _build_sensory_memory(self) -> SensoryMemoryStore | None:
         if not self.ai_config.enabled:
@@ -126,12 +132,24 @@ class NyarClient(botpy.Client):
             max_chars=self.ai_config.short_term_memory_max_chars,
         )
 
-    def _record_ai_sensory_memory(self, context: MessageContext) -> None:
+    def _memory_identity(self, context: MessageContext) -> MemoryIdentity:
+        display_info = self.message_recorder.get_display_name_info(context)
+        return memory_identity_from_context(
+            context,
+            display_name=str(display_info.get("display_name", "")),
+            display_name_source=str(display_info.get("display_name_source", "fallback")),
+        )
+
+    def _record_ai_sensory_memory(
+        self,
+        context: MessageContext,
+        identity: MemoryIdentity,
+    ) -> None:
         """AI 启用时记录感觉记忆；写入失败不影响骰娘主流程。"""
         if self.ai_sensory_memory is None:
             return
         try:
-            self.ai_sensory_memory.append_context(context)
+            self.ai_sensory_memory.append_context(context, identity=identity)
         except Exception as error:
             _log.warning("AI 感觉记忆写入失败：%s", error)
 
@@ -139,6 +157,7 @@ class NyarClient(botpy.Client):
         self,
         context: MessageContext,
         actions: list[Action],
+        identity: MemoryIdentity,
     ) -> None:
         """把命令执行结果摘要写入感觉记忆，供后续 AI 理解刚发生的事。"""
         if self.ai_sensory_memory is None:
@@ -149,7 +168,7 @@ class NyarClient(botpy.Client):
             return
 
         try:
-            self.ai_sensory_memory.append_event(context, event_summary)
+            self.ai_sensory_memory.append_event(context, event_summary, identity=identity)
         except Exception as error:
             _log.warning("AI 命令事件记忆写入失败：%s", error)
 
@@ -175,7 +194,7 @@ def build_command_event_summary(
         return ""
 
     result_text = "；".join(result_parts)
-    return _trim_memory_text(f"用户执行 .{command_name}，命令结果：{result_text}")
+    return _trim_memory_text(f"执行 .{command_name}，命令结果：{result_text}")
 
 
 def _command_name(content: str) -> str:

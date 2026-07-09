@@ -3,8 +3,10 @@ from pathlib import Path
 from nyar_bot.ai.llama_cpp_client import ChatMessage
 from nyar_bot.ai.memory import (
     GLOBAL_MEMORY_KEY,
+    MemoryIdentity,
     SensoryMemoryStore,
     ShortTermMemoryStore,
+    format_memory_identity,
 )
 from nyar_bot.config import AiConfig
 from nyar_bot.storage.json_store import JsonStore
@@ -12,6 +14,11 @@ from nyar_bot.storage.json_store import JsonStore
 
 DEFAULT_SYSTEM_PROMPT = (
     "你是 QQ 跑团骰娘的本地 AI 助手。请用简洁中文回答，不要展示思考过程。"
+)
+MEMORY_IDENTITY_RULES = (
+    "上下文中的“内部用户 U-xxxx”和“群聊 G-xxxx”只用于区分说话者和会话域；"
+    "不要在回复中用这些内部编号称呼用户。回复时优先使用用户昵称；"
+    "没有昵称时使用“你”“这位用户”等自然称呼。"
 )
 
 
@@ -110,9 +117,10 @@ class PromptBuilder:
         *,
         dynamic_scope_key: str = "",
         exclude_message_id: str = "",
+        current_identity: MemoryIdentity | None = None,
     ) -> list[ChatMessage]:
         """生成一次聊天请求所需 messages；各层记忆为空时自动跳过。"""
-        sections = [self.static_store.load_system_prompt()]
+        sections = [self.static_store.load_system_prompt(), MEMORY_IDENTITY_RULES]
 
         static_memory = self.static_store.load_static_memory()
         if static_memory:
@@ -141,5 +149,15 @@ class PromptBuilder:
 
         return [
             ChatMessage("system", "\n\n".join(section for section in sections if section)),
-            ChatMessage("user", user_content.strip()),
+            ChatMessage("user", self._format_current_user_message(user_content, current_identity)),
         ]
+
+    @staticmethod
+    def _format_current_user_message(
+        user_content: str,
+        current_identity: MemoryIdentity | None,
+    ) -> str:
+        content = user_content.strip()
+        if current_identity is None:
+            return content
+        return f"当前发言者：{format_memory_identity(current_identity)}\n当前消息：{content}"

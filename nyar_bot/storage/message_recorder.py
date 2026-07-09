@@ -257,9 +257,23 @@ class MessageRecorder:
         return self.get_display_name(context)
 
     def get_display_name(self, context: MessageContext) -> str:
+        info = self.get_display_name_info(context)
+        display_name = str(info.get("display_name", "")).strip()
+        if display_name:
+            return display_name
+        return "用户" if context.is_private_chat() else "调查员"
+
+    def get_display_name_info(self, context: MessageContext) -> dict[str, str]:
+        """返回 AI 记忆可用的显示名和来源，避免把 OpenID 当称呼。"""
         if context.is_private_chat():
             user = self.user_store.get_user(context.user_id) or {}
-            return str(user.get("nickname", "")).strip() or "用户"
+            nickname = str(user.get("nickname", "")).strip()
+            if nickname:
+                return {
+                    "display_name": nickname,
+                    "display_name_source": "global_nickname",
+                }
+            return {"display_name": "", "display_name_source": "fallback"}
 
         member = self.group_store.get_member(
             context.group_id or context.chat_id,
@@ -267,11 +281,20 @@ class MessageRecorder:
         ) or {}
         member_nickname = str(member.get("nickname", "")).strip()
         if member_nickname:
-            return member_nickname
+            return {
+                "display_name": member_nickname,
+                "display_name_source": "group_nickname",
+            }
 
         # 群内没有单独昵称时，退回全局昵称；群昵称仍然拥有最高优先级。
         user = self.user_store.get_user(context.user_id) or {}
-        return str(user.get("nickname", "")).strip() or "调查员"
+        nickname = str(user.get("nickname", "")).strip()
+        if nickname:
+            return {
+                "display_name": nickname,
+                "display_name_source": "global_nickname",
+            }
+        return {"display_name": "", "display_name_source": "fallback"}
 
 
 def _format_card_reference(card: dict) -> str:

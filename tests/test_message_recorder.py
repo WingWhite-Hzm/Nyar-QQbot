@@ -121,12 +121,24 @@ class MessageRecorderTest(unittest.TestCase):
         )
 
         self.assertEqual(self.recorder.get_display_name(context), "调查员")
+        self.assertEqual(
+            self.recorder.get_display_name_info(context),
+            {"display_name": "", "display_name_source": "fallback"},
+        )
 
         self.user_store.set_nickname("member-1", "Alice")
         self.assertEqual(self.recorder.get_display_name(context), "Alice")
+        self.assertEqual(
+            self.recorder.get_display_name_info(context),
+            {"display_name": "Alice", "display_name_source": "global_nickname"},
+        )
 
         self.group_store.set_member_nickname("group-1", "member-1", "本群调查员")
         self.assertEqual(self.recorder.get_display_name(context), "本群调查员")
+        self.assertEqual(
+            self.recorder.get_display_name_info(context),
+            {"display_name": "本群调查员", "display_name_source": "group_nickname"},
+        )
 
     def test_user_sign_result_stores_luck_and_image_url(self):
         user = self.user_store.update_sign(

@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 
 from nyar_bot.bot import NyarClient, build_command_event_summary
 from nyar_bot.core.action import Action
@@ -32,6 +32,10 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
         client = object.__new__(NyarClient)
         client.message_recorder = Mock()
         client.message_recorder.get_character_card_display_name.return_value = "用户"
+        client.message_recorder.get_display_name_info.return_value = {
+            "display_name": "测试昵称",
+            "display_name_source": "group_nickname",
+        }
         client.deduplicator = MessageDeduplicator()
         client.command_services = CommandServices(client.message_recorder)
         client.ai_sensory_memory = None
@@ -67,7 +71,10 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
 
         await client._handle_message(api, context)
 
-        client.ai_sensory_memory.append_context.assert_called_once_with(context)
+        client.ai_sensory_memory.append_context.assert_called_once_with(
+            context,
+            identity=ANY,
+        )
 
     async def test_command_result_is_recorded_as_ai_sensory_event(self):
         client = self.make_client()
@@ -77,10 +84,13 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
 
         await client._handle_message(api, context)
 
-        client.ai_sensory_memory.append_context.assert_called_once_with(context)
+        client.ai_sensory_memory.append_context.assert_called_once_with(
+            context,
+            identity=ANY,
+        )
         event_context, event_content = client.ai_sensory_memory.append_event.call_args.args
         self.assertIs(event_context, context)
-        self.assertIn("用户执行 .r", event_content)
+        self.assertIn("执行 .r", event_content)
         self.assertIn("命令结果", event_content)
         self.assertIn("1d1", event_content)
 
@@ -92,7 +102,10 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
 
         await client._handle_message(api, context)
 
-        client.ai_sensory_memory.append_context.assert_called_once_with(context)
+        client.ai_sensory_memory.append_context.assert_called_once_with(
+            context,
+            identity=ANY,
+        )
         client.ai_sensory_memory.append_event.assert_not_called()
 
     def test_command_event_summary_ignores_active_send_text(self):

@@ -209,6 +209,8 @@ AI 提示内容分为四层：
 - 短时记忆：默认保存在 `data/ai_memory/short_term_memory.json`，每次 AI 成功回复后记录本轮用户提示词和 AI 回复；当前先做滚动保留，后续再加入压缩。
 - 长时记忆：默认保存在 `data/ai_memory/long_term_memory.json`，当前先作为预留读取层；后续会从短时记忆中提取重要内容并压缩合并。
 
+AI 记忆会用 `U-xxxx`、`G-xxxx` 这类内部短标识区分用户和群聊域，不会在 prompt 中直接暴露 OpenID。回复时应优先使用用户昵称；没有昵称时使用“你”“这位用户”等自然称呼，不使用内部标识称呼用户。
+
 旧配置中的 `dynamic_memory_path` 会兼容映射为长时记忆路径。
 
 ## 测试

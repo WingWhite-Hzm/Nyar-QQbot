@@ -6,7 +6,11 @@ from nyar_bot.ai.llama_cpp_client import (
     LlamaCppClient,
     LlamaCppError,
 )
-from nyar_bot.ai.memory import MemoryStoreError, ShortTermMemoryStore
+from nyar_bot.ai.memory import (
+    MemoryStoreError,
+    ShortTermMemoryStore,
+    memory_identity_from_context,
+)
 from nyar_bot.ai.prompt_builder import PromptBuildError, PromptBuilder
 from nyar_bot.core.action import Action
 from nyar_bot.core.context import MessageContext
@@ -62,6 +66,7 @@ def handle_ai_command(
         ]
 
     try:
+        memory_identity = _memory_identity_from_services(context, services)
         prompt_builder = PromptBuilder(
             config,
             sensory_store=services.ai_sensory_memory,
@@ -71,6 +76,7 @@ def handle_ai_command(
             prompt,
             dynamic_scope_key=context.user_key(),
             exclude_message_id=context.message_id,
+            current_identity=memory_identity,
         )
     except (OSError, MemoryStoreError, PromptBuildError, StorageError, ValueError) as error:
         return [Action.reply_text(f"AI 提示词构建失败：{error}")]
@@ -91,7 +97,7 @@ def handle_ai_command(
     if not reply:
         return [Action.reply_text("AI 没有返回可发送内容，请稍后重试。")]
 
-    _record_short_term_memory(context, services, prompt, reply)
+    _record_short_term_memory(context, services, prompt, reply, memory_identity)
     return [Action.reply_text(reply)]
 
 
@@ -100,6 +106,7 @@ def _record_short_term_memory(
     services: CommandServices,
     prompt: str,
     reply: str,
+    memory_identity,
 ) -> None:
     """记录 AI 参与过的问答；失败时只写日志，不影响本次回复。"""
     short_term_store = services.ai_short_term_memory or ShortTermMemoryStore(
@@ -108,6 +115,25 @@ def _record_short_term_memory(
         max_chars=services.ai_config.short_term_memory_max_chars,
     )
     try:
-        short_term_store.append_exchange(context, prompt=prompt, reply=reply)
+        short_term_store.append_exchange(
+            context,
+            prompt=prompt,
+            reply=reply,
+            identity=memory_identity,
+        )
     except Exception as error:
         _log.warning("AI 短时记忆写入失败：%s", error)
+
+
+def _memory_identity_from_services(
+    context: MessageContext,
+    services: CommandServices,
+):
+    display_info = {}
+    if services.message_recorder is not None:
+        display_info = services.message_recorder.get_display_name_info(context)
+    return memory_identity_from_context(
+        context,
+        display_name=str(display_info.get("display_name", "")),
+        display_name_source=str(display_info.get("display_name_source", "fallback")),
+    )
