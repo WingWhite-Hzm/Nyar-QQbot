@@ -1,7 +1,5 @@
 import argparse
-import subprocess
 import sys
-import time
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -13,6 +11,7 @@ from nyar_bot.ai.llama_cpp_client import (
     LlamaCppClient,
     LlamaCppError,
 )
+from nyar_bot.ai.llama_server import LlamaServerError, LlamaServerManager
 from nyar_bot.ai.prompt_builder import PromptBuilder
 from nyar_bot.config import AiConfig
 
@@ -23,36 +22,24 @@ DEFAULT_SERVER_PATH = Path("llama.cpp/llama-server.exe")
 
 def main() -> int:
     args = parse_args()
-    server_process: subprocess.Popen | None = None
+    config = build_ai_config(args)
 
     try:
-        if args.start_server:
-            server_process = start_llama_server(args)
-            wait_until_ready(args.base_url, args.timeout)
-
-        client = LlamaCppClient(
-            LlamaCppChatConfig(
-                base_url=args.base_url,
-                model=args.model,
-                timeout_seconds=args.timeout,
-                temperature=args.temperature,
-                max_tokens=args.max_tokens,
+        with LlamaServerManager(config):
+            client = LlamaCppClient(
+                LlamaCppChatConfig.from_ai_config(config)
             )
-        )
-        models = client.list_models()
-        if models:
-            print("server models:", ", ".join(models))
+            models = client.list_models()
+            if models:
+                print("server models:", ", ".join(models))
 
-        messages = PromptBuilder(AiConfig()).build_messages(args.prompt)
-        reply = client.chat(messages)
-        print("\nassistant:\n" + reply)
+            messages = PromptBuilder(config).build_messages(args.prompt)
+            reply = client.chat(messages)
+            print("\nassistant:\n" + reply)
         return 0
-    except (LlamaCppError, RuntimeError) as error:
+    except (LlamaCppError, LlamaServerError) as error:
         print(f"测试失败：{error}", file=sys.stderr)
         return 1
-    finally:
-        if server_process is not None:
-            stop_process(server_process)
 
 
 def parse_args() -> argparse.Namespace:
@@ -88,60 +75,23 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def start_llama_server(args: argparse.Namespace) -> subprocess.Popen:
-    server_path = args.server_path
-    model_path = args.model_path
-    if not server_path.exists():
-        raise RuntimeError(f"未找到 llama-server：{server_path}")
-    if not model_path.exists():
-        raise RuntimeError(f"未找到 GGUF 模型：{model_path}")
-
-    command = [
-        str(server_path),
-        "-m",
-        str(model_path),
-        "-ngl",
-        str(args.gpu_layers),
-        "-c",
-        str(args.ctx_size),
-        "--host",
-        "127.0.0.1",
-        "--port",
-        "8080",
-        "--reasoning",
-        args.reasoning,
-        "--reasoning-format",
-        args.reasoning_format,
-    ]
-    print("starting:", " ".join(command))
-    return subprocess.Popen(
-        command,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.STDOUT,
+def build_ai_config(args: argparse.Namespace) -> AiConfig:
+    return AiConfig(
+        enabled=True,
+        base_url=args.base_url,
+        model=args.model,
+        timeout_seconds=args.timeout,
+        temperature=args.temperature,
+        max_tokens=args.max_tokens,
+        auto_start_server=args.start_server,
+        server_path=str(args.server_path),
+        model_path=str(args.model_path),
+        ctx_size=args.ctx_size,
+        gpu_layers=args.gpu_layers,
+        reasoning=args.reasoning,
+        reasoning_format=args.reasoning_format,
+        server_startup_timeout_seconds=args.timeout,
     )
-
-
-def wait_until_ready(base_url: str, timeout_seconds: float) -> None:
-    deadline = time.monotonic() + timeout_seconds
-    client = LlamaCppClient(
-        LlamaCppChatConfig(base_url=base_url, timeout_seconds=5)
-    )
-    while time.monotonic() < deadline:
-        try:
-            client.list_models()
-            return
-        except LlamaCppError:
-            time.sleep(1)
-    raise RuntimeError("llama-server 启动超时")
-
-
-def stop_process(process: subprocess.Popen) -> None:
-    process.terminate()
-    try:
-        process.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait(timeout=10)
 
 
 if __name__ == "__main__":

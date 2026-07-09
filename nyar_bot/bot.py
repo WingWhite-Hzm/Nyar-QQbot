@@ -12,6 +12,7 @@ from nyar_bot.core.context import MessageContext
 from nyar_bot.core.deduplicator import MessageDeduplicator
 from nyar_bot.core.dispatcher import dispatch_message
 from nyar_bot.core.services import CommandServices
+from nyar_bot.config import AiConfig
 from nyar_bot.storage.message_recorder import MessageRecorder
 
 
@@ -25,6 +26,7 @@ class NyarClient(botpy.Client):
         self,
         intents: botpy.Intents,
         admin_openid: str,
+        ai_config: AiConfig | None = None,
         message_recorder: MessageRecorder | None = None,
         deduplicator: MessageDeduplicator | None = None,
         **kwargs,
@@ -33,7 +35,10 @@ class NyarClient(botpy.Client):
         self.admin_openid = admin_openid
         self.message_recorder = message_recorder or MessageRecorder()
         self.deduplicator = deduplicator or MessageDeduplicator()
-        self.command_services = CommandServices(self.message_recorder)
+        self.command_services = CommandServices(
+            message_recorder=self.message_recorder,
+            ai_config=ai_config or AiConfig(),
+        )
 
     async def _bot_login(self, token):
         """登录后为旧版 SDK 安装官方新增的群全量消息解析器。"""

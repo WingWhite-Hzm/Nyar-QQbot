@@ -1,4 +1,6 @@
 import json
+import socket
+import urllib.error
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -9,6 +11,7 @@ from nyar_bot.ai.llama_cpp_client import (
     LlamaCppError,
     strip_thinking_blocks,
 )
+from nyar_bot.config import AiConfig
 
 
 class LlamaCppClientTest(unittest.TestCase):
@@ -62,6 +65,16 @@ class LlamaCppClientTest(unittest.TestCase):
             with self.assertRaisesRegex(LlamaCppError, "返回格式不符合预期"):
                 client.chat([ChatMessage("user", "你好")])
 
+    def test_chat_treats_wrapped_socket_timeout_as_timeout(self):
+        with patch(
+            "urllib.request.urlopen",
+            side_effect=urllib.error.URLError(socket.timeout("timed out")),
+        ):
+            client = LlamaCppClient()
+
+            with self.assertRaisesRegex(LlamaCppError, "请求超时"):
+                client.chat([ChatMessage("user", "你好")])
+
     def test_chat_strips_thinking_tags_by_default(self):
         response = make_response(
             {
@@ -80,6 +93,25 @@ class LlamaCppClientTest(unittest.TestCase):
             strip_thinking_blocks("<think>\n\n</think>\n\n我已准备好。"),
             "我已准备好。",
         )
+
+    def test_chat_config_can_be_created_from_ai_config(self):
+        config = LlamaCppChatConfig.from_ai_config(
+            AiConfig(
+                base_url="http://localhost:8081/v1",
+                model="custom-model",
+                timeout_seconds=300,
+                temperature=0.1,
+                max_tokens=128,
+                strip_reasoning=False,
+            )
+        )
+
+        self.assertEqual(config.base_url, "http://localhost:8081/v1")
+        self.assertEqual(config.model, "custom-model")
+        self.assertEqual(config.timeout_seconds, 300)
+        self.assertEqual(config.temperature, 0.1)
+        self.assertEqual(config.max_tokens, 128)
+        self.assertFalse(config.strip_reasoning)
 
 
 def make_response(data: dict) -> MagicMock:

@@ -25,6 +25,7 @@ data/**
 !data/.gitkeep
 logs/
 botpy.log
+botpy.log.*
 
 # Test / cache
 .pytest_cache/

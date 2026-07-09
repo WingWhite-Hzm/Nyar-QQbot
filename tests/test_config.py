@@ -40,6 +40,20 @@ class ConfigTest(unittest.TestCase):
         self.assertFalse(config.ai.enabled)
         self.assertEqual(config.ai.base_url, "http://127.0.0.1:8080/v1")
         self.assertEqual(config.ai.model, "qwen3-8b-q4_k_m")
+        self.assertEqual(config.ai.timeout_seconds, 300.0)
+        self.assertTrue(config.ai.auto_start_server)
+        self.assertEqual(config.ai.server_path, "llama.cpp/llama-server.exe")
+        self.assertEqual(
+            config.ai.model_path,
+            "E:/Model/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf",
+        )
+        self.assertEqual(config.ai.ctx_size, 4096)
+        self.assertEqual(config.ai.gpu_layers, 99)
+        self.assertEqual(config.ai.reasoning, "off")
+        self.assertEqual(config.ai.reasoning_format, "none")
+        self.assertEqual(config.ai.server_startup_timeout_seconds, 180.0)
+        self.assertEqual(config.ai.server_probe_timeout_seconds, 2.0)
+        self.assertEqual(config.ai.server_log_path, "data/logs/llama-server.log")
         self.assertEqual(config.ai.system_prompt_path, "resources/prompts/default_system.md")
         self.assertEqual(config.ai.static_memory_path, "resources/prompts/static_memory.md")
         self.assertEqual(
@@ -63,6 +77,16 @@ class ConfigTest(unittest.TestCase):
                     "timeout_seconds": 60,
                     "temperature": 0.2,
                     "max_tokens": 256,
+                    "auto_start_server": False,
+                    "server_path": "custom/llama-server.exe",
+                    "model_path": "models/custom.gguf",
+                    "ctx_size": 8192,
+                    "gpu_layers": 35,
+                    "reasoning": "auto",
+                    "reasoning_format": "deepseek",
+                    "server_startup_timeout_seconds": 90,
+                    "server_probe_timeout_seconds": 1,
+                    "server_log_path": "logs/llama.log",
                     "system_prompt_path": "resources/prompts/custom_system.md",
                     "system_prompt": "测试提示词",
                     "static_memory_path": "resources/prompts/custom_static.md",
@@ -80,6 +104,16 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.ai.timeout_seconds, 60.0)
         self.assertEqual(config.ai.temperature, 0.2)
         self.assertEqual(config.ai.max_tokens, 256)
+        self.assertFalse(config.ai.auto_start_server)
+        self.assertEqual(config.ai.server_path, "custom/llama-server.exe")
+        self.assertEqual(config.ai.model_path, "models/custom.gguf")
+        self.assertEqual(config.ai.ctx_size, 8192)
+        self.assertEqual(config.ai.gpu_layers, 35)
+        self.assertEqual(config.ai.reasoning, "auto")
+        self.assertEqual(config.ai.reasoning_format, "deepseek")
+        self.assertEqual(config.ai.server_startup_timeout_seconds, 90.0)
+        self.assertEqual(config.ai.server_probe_timeout_seconds, 1.0)
+        self.assertEqual(config.ai.server_log_path, "logs/llama.log")
         self.assertEqual(config.ai.system_prompt_path, "resources/prompts/custom_system.md")
         self.assertEqual(config.ai.system_prompt, "测试提示词")
         self.assertEqual(config.ai.static_memory_path, "resources/prompts/custom_static.md")
@@ -127,6 +161,19 @@ class ConfigTest(unittest.TestCase):
         )
 
         with self.assertRaisesRegex(ConfigError, "temperature"):
+            load_config(self.account_path, self.settings_path)
+
+    def test_rejects_invalid_ai_reasoning(self):
+        self.write_json(
+            self.account_path,
+            {"appid": "app-1", "secret": "secret-1"},
+        )
+        self.write_json(
+            self.settings_path,
+            {"admin_openid": "admin-1", "ai": {"reasoning": "maybe"}},
+        )
+
+        with self.assertRaisesRegex(ConfigError, "reasoning"):
             load_config(self.account_path, self.settings_path)
 
 

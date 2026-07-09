@@ -152,7 +152,9 @@ Copy-Item help_topics.example.json help_topics.json
 
 ## 本地 AI 测试
 
-当前先提供最小测试模块，不接入 QQ 消息流。确认 `llama.cpp/llama-server.exe` 和 GGUF 模型存在后，可临时启动 server 并发送一次测试问题：
+当前提供临时 `.ai <提示词>` 测试命令。启用 AI 后，主程序会按配置自动启动 `llama-server`；如果启动前已经检测到 `base_url` 上有可用服务，则只复用现有服务，不会在退出时关闭它。由主程序自动启动的 `llama-server` 会在 bot 进程退出时自动关闭。
+
+也可以使用测试脚本单独验证本地模型：
 
 ```powershell
 python tools\test_llama_chat.py --start-server "用一句中文介绍你自己。"
@@ -160,7 +162,7 @@ python tools\test_llama_chat.py --start-server "用一句中文介绍你自己�
 
 默认模型路径为 `E:/Model/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf`，默认使用 `-ngl 99`、`-c 4096`、`--reasoning off`。如果已经手动启动了 llama-server，可省略 `--start-server`，脚本会直接请求 `http://127.0.0.1:8080/v1`。
 
-`config.json` 中的 `ai` 配置块用于后续 QQ 指令接入：
+`config.json` 中的 `ai` 配置块控制 QQ 指令接入和 server 自动启动：
 
 ```json
 {
@@ -168,9 +170,19 @@ python tools\test_llama_chat.py --start-server "用一句中文介绍你自己�
     "enabled": false,
     "base_url": "http://127.0.0.1:8080/v1",
     "model": "qwen3-8b-q4_k_m",
-    "timeout_seconds": 120,
+    "timeout_seconds": 300,
     "temperature": 0.7,
     "max_tokens": 512,
+    "auto_start_server": true,
+    "server_path": "llama.cpp/llama-server.exe",
+    "model_path": "E:/Model/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf",
+    "ctx_size": 4096,
+    "gpu_layers": 99,
+    "reasoning": "off",
+    "reasoning_format": "none",
+    "server_startup_timeout_seconds": 180,
+    "server_probe_timeout_seconds": 2,
+    "server_log_path": "data/logs/llama-server.log",
     "system_prompt_path": "resources/prompts/default_system.md",
     "system_prompt": "你是 QQ 跑团骰娘的本地 AI 助手。请用简洁中文回答，不要展示思考过程。",
     "static_memory_path": "resources/prompts/static_memory.md",

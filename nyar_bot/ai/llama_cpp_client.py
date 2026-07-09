@@ -1,9 +1,12 @@
 import json
 import re
+import socket
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from typing import Any
+
+from nyar_bot.config import AiConfig
 
 
 class LlamaCppError(Exception):
@@ -27,13 +30,24 @@ class LlamaCppChatConfig:
 
     base_url: str = "http://127.0.0.1:8080/v1"
     model: str = "qwen3-8b-q4_k_m"
-    timeout_seconds: float = 120.0
+    timeout_seconds: float = 300.0
     temperature: float = 0.7
     max_tokens: int = 512
     strip_reasoning: bool = True
 
     def endpoint(self, path: str) -> str:
         return f"{self.base_url.rstrip('/')}/{path.lstrip('/')}"
+
+    @classmethod
+    def from_ai_config(cls, config: AiConfig) -> "LlamaCppChatConfig":
+        return cls(
+            base_url=config.base_url,
+            model=config.model,
+            timeout_seconds=config.timeout_seconds,
+            temperature=config.temperature,
+            max_tokens=config.max_tokens,
+            strip_reasoning=config.strip_reasoning,
+        )
 
 
 class LlamaCppClient:
@@ -115,8 +129,10 @@ class LlamaCppClient:
                 f"llama.cpp HTTP {error.code}：{body}"
             ) from error
         except urllib.error.URLError as error:
+            if isinstance(error.reason, (TimeoutError, socket.timeout)):
+                raise LlamaCppError("llama.cpp 请求超时") from error
             raise LlamaCppError(f"无法连接 llama.cpp：{error.reason}") from error
-        except TimeoutError as error:
+        except (TimeoutError, socket.timeout) as error:
             raise LlamaCppError("llama.cpp 请求超时") from error
 
         try:

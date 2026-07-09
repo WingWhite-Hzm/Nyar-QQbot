@@ -15,9 +15,19 @@ class AiConfig:
     enabled: bool = False
     base_url: str = "http://127.0.0.1:8080/v1"
     model: str = "qwen3-8b-q4_k_m"
-    timeout_seconds: float = 120.0
+    timeout_seconds: float = 300.0
     temperature: float = 0.7
     max_tokens: int = 512
+    auto_start_server: bool = True
+    server_path: str = "llama.cpp/llama-server.exe"
+    model_path: str = "E:/Model/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf"
+    ctx_size: int = 4096
+    gpu_layers: int = 99
+    reasoning: str = "off"
+    reasoning_format: str = "none"
+    server_startup_timeout_seconds: float = 180.0
+    server_probe_timeout_seconds: float = 2.0
+    server_log_path: str = "data/logs/llama-server.log"
     system_prompt_path: str = "resources/prompts/default_system.md"
     system_prompt: str = (
         "你是 QQ 跑团骰娘的本地 AI 助手。请用简洁中文回答，"
@@ -111,6 +121,18 @@ def _optional_positive_int(
     return value
 
 
+def _optional_non_negative_int(
+    data: dict[str, Any],
+    field_name: str,
+    default: int,
+    source: str | Path,
+) -> int:
+    value = data.get(field_name, default)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ConfigError(f"配置字段必须是非负整数：{source} -> {field_name}")
+    return value
+
+
 def _optional_positive_number(
     data: dict[str, Any],
     field_name: str,
@@ -137,6 +159,20 @@ def _optional_temperature(
     if temperature < 0 or temperature > 2:
         raise ConfigError(f"AI temperature 建议在 0 到 2 之间：{source} -> {field_name}")
     return temperature
+
+
+def _optional_choice(
+    data: dict[str, Any],
+    field_name: str,
+    default: str,
+    choices: set[str],
+    source: str | Path,
+) -> str:
+    value = _optional_string(data, field_name, default, source)
+    if value not in choices:
+        options = "、".join(sorted(choices))
+        raise ConfigError(f"配置字段必须是以下值之一：{source} -> {field_name}：{options}")
+    return value
 
 
 def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
@@ -168,6 +204,68 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
             raw_ai_config,
             "max_tokens",
             defaults.max_tokens,
+            source,
+        ),
+        auto_start_server=_optional_bool(
+            raw_ai_config,
+            "auto_start_server",
+            defaults.auto_start_server,
+            source,
+        ),
+        server_path=_optional_string(
+            raw_ai_config,
+            "server_path",
+            defaults.server_path,
+            source,
+        ),
+        model_path=_optional_string(
+            raw_ai_config,
+            "model_path",
+            defaults.model_path,
+            source,
+        ),
+        ctx_size=_optional_positive_int(
+            raw_ai_config,
+            "ctx_size",
+            defaults.ctx_size,
+            source,
+        ),
+        gpu_layers=_optional_non_negative_int(
+            raw_ai_config,
+            "gpu_layers",
+            defaults.gpu_layers,
+            source,
+        ),
+        reasoning=_optional_choice(
+            raw_ai_config,
+            "reasoning",
+            defaults.reasoning,
+            {"on", "off", "auto"},
+            source,
+        ),
+        reasoning_format=_optional_choice(
+            raw_ai_config,
+            "reasoning_format",
+            defaults.reasoning_format,
+            {"none", "deepseek", "deepseek-legacy"},
+            source,
+        ),
+        server_startup_timeout_seconds=_optional_positive_number(
+            raw_ai_config,
+            "server_startup_timeout_seconds",
+            defaults.server_startup_timeout_seconds,
+            source,
+        ),
+        server_probe_timeout_seconds=_optional_positive_number(
+            raw_ai_config,
+            "server_probe_timeout_seconds",
+            defaults.server_probe_timeout_seconds,
+            source,
+        ),
+        server_log_path=_optional_string(
+            raw_ai_config,
+            "server_log_path",
+            defaults.server_log_path,
             source,
         ),
         system_prompt_path=_optional_string(
