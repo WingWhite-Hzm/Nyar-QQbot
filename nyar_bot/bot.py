@@ -1,3 +1,5 @@
+import re
+
 import botpy
 from botpy import logging
 from botpy.message import C2CMessage, GroupMessage
@@ -8,6 +10,8 @@ from nyar_bot.adapters.qq_message import (
     build_group_message_context,
     execute_actions,
 )
+from nyar_bot.ai.memory import SensoryMemoryStore, ShortTermMemoryStore
+from nyar_bot.core.action import Action
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.deduplicator import MessageDeduplicator
 from nyar_bot.core.dispatcher import dispatch_message
@@ -17,6 +21,21 @@ from nyar_bot.storage.message_recorder import MessageRecorder
 
 
 _log = logging.get_logger()
+COMMAND_EVENT_MEMORY_COMMANDS = {
+    "r",
+    "rh",
+    "rd",
+    "rc",
+    "sc",
+    "st",
+    "add",
+    "jrrp",
+    "pic",
+    "nn",
+}
+COMMAND_EVENT_MEMORY_MAX_PARTS = 3
+COMMAND_EVENT_MEMORY_MAX_CHARS = 500
+COMMAND_NAME_PATTERN = re.compile(r"^[./]([a-zA-Z]+)")
 
 
 class NyarClient(botpy.Client):
@@ -33,11 +52,16 @@ class NyarClient(botpy.Client):
     ):
         super().__init__(intents=intents, **kwargs)
         self.admin_openid = admin_openid
+        self.ai_config = ai_config or AiConfig()
         self.message_recorder = message_recorder or MessageRecorder()
         self.deduplicator = deduplicator or MessageDeduplicator()
+        self.ai_sensory_memory = self._build_sensory_memory()
+        self.ai_short_term_memory = self._build_short_term_memory()
         self.command_services = CommandServices(
             message_recorder=self.message_recorder,
-            ai_config=ai_config or AiConfig(),
+            ai_config=self.ai_config,
+            ai_sensory_memory=self.ai_sensory_memory,
+            ai_short_term_memory=self.ai_short_term_memory,
         )
 
     async def _bot_login(self, token):
@@ -79,5 +103,102 @@ class NyarClient(botpy.Client):
             return
 
         self.message_recorder.record(context)
+        self._record_ai_sensory_memory(context)
         actions = dispatch_message(context, self.command_services)
         await execute_actions(api, context, actions)
+        self._record_ai_command_event_memory(context, actions)
+
+    def _build_sensory_memory(self) -> SensoryMemoryStore | None:
+        if not self.ai_config.enabled:
+            return None
+        return SensoryMemoryStore(
+            self.ai_config.sensory_memory_path,
+            max_entries=self.ai_config.sensory_memory_max_entries,
+            max_chars=self.ai_config.sensory_memory_max_chars,
+        )
+
+    def _build_short_term_memory(self) -> ShortTermMemoryStore | None:
+        if not self.ai_config.enabled:
+            return None
+        return ShortTermMemoryStore(
+            self.ai_config.short_term_memory_path,
+            max_entries=self.ai_config.short_term_memory_max_entries,
+            max_chars=self.ai_config.short_term_memory_max_chars,
+        )
+
+    def _record_ai_sensory_memory(self, context: MessageContext) -> None:
+        """AI 启用时记录感觉记忆；写入失败不影响骰娘主流程。"""
+        if self.ai_sensory_memory is None:
+            return
+        try:
+            self.ai_sensory_memory.append_context(context)
+        except Exception as error:
+            _log.warning("AI 感觉记忆写入失败：%s", error)
+
+    def _record_ai_command_event_memory(
+        self,
+        context: MessageContext,
+        actions: list[Action],
+    ) -> None:
+        """把命令执行结果摘要写入感觉记忆，供后续 AI 理解刚发生的事。"""
+        if self.ai_sensory_memory is None:
+            return
+
+        event_summary = build_command_event_summary(context, actions)
+        if not event_summary:
+            return
+
+        try:
+            self.ai_sensory_memory.append_event(context, event_summary)
+        except Exception as error:
+            _log.warning("AI 命令事件记忆写入失败：%s", error)
+
+
+def build_command_event_summary(
+    context: MessageContext,
+    actions: list[Action],
+) -> str:
+    """从命令回复动作中抽取短摘要；普通消息、help、AI、admin 不写入。"""
+    command_name = _command_name(context.clean_content)
+    if command_name not in COMMAND_EVENT_MEMORY_COMMANDS:
+        return ""
+
+    result_parts = []
+    for action in actions:
+        summary = _summarize_action_for_memory(action)
+        if summary:
+            result_parts.append(summary)
+        if len(result_parts) >= COMMAND_EVENT_MEMORY_MAX_PARTS:
+            break
+
+    if not result_parts:
+        return ""
+
+    result_text = "；".join(result_parts)
+    return _trim_memory_text(f"用户执行 .{command_name}，命令结果：{result_text}")
+
+
+def _command_name(content: str) -> str:
+    match = COMMAND_NAME_PATTERN.match(content.strip())
+    if not match:
+        return ""
+    return match.group(1).lower()
+
+
+def _summarize_action_for_memory(action: Action) -> str:
+    if action.type == "reply_text":
+        return _trim_memory_text(action.content)
+
+    if action.type == "send_image":
+        content = _trim_memory_text(action.content)
+        return content or "发送了一张图片"
+
+    # 主动私聊或广播内容可能跨聊天窗口，不放入全局感觉记忆。
+    return ""
+
+
+def _trim_memory_text(content: str) -> str:
+    normalized_content = " ".join(str(content).split())
+    if len(normalized_content) <= COMMAND_EVENT_MEMORY_MAX_CHARS:
+        return normalized_content
+    return normalized_content[:COMMAND_EVENT_MEMORY_MAX_CHARS].rstrip() + "..."

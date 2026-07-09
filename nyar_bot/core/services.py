@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from typing import Any
 
+from nyar_bot.ai.memory import SensoryMemoryStore, ShortTermMemoryStore
 from nyar_bot.config import AiConfig
 from nyar_bot.core.help_catalog import HelpCatalog
 from nyar_bot.core.reply_templates import ReplyTemplates
@@ -17,3 +18,5 @@ class CommandServices:
     ai_config: AiConfig = field(default_factory=AiConfig)
     # 测试命令允许注入假客户端，避免单元测试依赖真实 llama.cpp 服务。
     ai_client: Any = None
+    ai_sensory_memory: SensoryMemoryStore | None = None
+    ai_short_term_memory: ShortTermMemoryStore | None = None

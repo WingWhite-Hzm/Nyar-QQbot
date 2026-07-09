@@ -34,7 +34,16 @@ class AiConfig:
         "不要展示思考过程。"
     )
     static_memory_path: str = "resources/prompts/static_memory.md"
-    dynamic_memory_path: str = "data/ai_memory/dynamic_memory.json"
+    sensory_memory_path: str = "data/ai_memory/sensory_memory.json"
+    sensory_memory_max_entries: int = 120
+    sensory_memory_max_chars: int = 20000
+    sensory_memory_prompt_entries: int = 30
+    short_term_memory_path: str = "data/ai_memory/short_term_memory.json"
+    short_term_memory_max_entries: int = 80
+    short_term_memory_max_chars: int = 16000
+    short_term_memory_prompt_entries: int = 24
+    long_term_memory_path: str = "data/ai_memory/long_term_memory.json"
+    long_term_memory_prompt_chars: int = 6000
     strip_reasoning: bool = True
 
 
@@ -184,6 +193,15 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
         raise ConfigError(f"配置字段必须是字典：{source} -> ai")
 
     defaults = AiConfig()
+    long_term_memory_path_default = defaults.long_term_memory_path
+    if "long_term_memory_path" not in raw_ai_config and "dynamic_memory_path" in raw_ai_config:
+        long_term_memory_path_default = _optional_string(
+            raw_ai_config,
+            "dynamic_memory_path",
+            defaults.long_term_memory_path,
+            source,
+        )
+
     return AiConfig(
         enabled=_optional_bool(raw_ai_config, "enabled", defaults.enabled, source),
         base_url=_optional_string(raw_ai_config, "base_url", defaults.base_url, source),
@@ -289,10 +307,64 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
             source,
             allow_empty=True,
         ),
-        dynamic_memory_path=_optional_string(
+        sensory_memory_path=_optional_string(
             raw_ai_config,
-            "dynamic_memory_path",
-            defaults.dynamic_memory_path,
+            "sensory_memory_path",
+            defaults.sensory_memory_path,
+            source,
+        ),
+        sensory_memory_max_entries=_optional_positive_int(
+            raw_ai_config,
+            "sensory_memory_max_entries",
+            defaults.sensory_memory_max_entries,
+            source,
+        ),
+        sensory_memory_max_chars=_optional_positive_int(
+            raw_ai_config,
+            "sensory_memory_max_chars",
+            defaults.sensory_memory_max_chars,
+            source,
+        ),
+        sensory_memory_prompt_entries=_optional_positive_int(
+            raw_ai_config,
+            "sensory_memory_prompt_entries",
+            defaults.sensory_memory_prompt_entries,
+            source,
+        ),
+        short_term_memory_path=_optional_string(
+            raw_ai_config,
+            "short_term_memory_path",
+            defaults.short_term_memory_path,
+            source,
+        ),
+        short_term_memory_max_entries=_optional_positive_int(
+            raw_ai_config,
+            "short_term_memory_max_entries",
+            defaults.short_term_memory_max_entries,
+            source,
+        ),
+        short_term_memory_max_chars=_optional_positive_int(
+            raw_ai_config,
+            "short_term_memory_max_chars",
+            defaults.short_term_memory_max_chars,
+            source,
+        ),
+        short_term_memory_prompt_entries=_optional_positive_int(
+            raw_ai_config,
+            "short_term_memory_prompt_entries",
+            defaults.short_term_memory_prompt_entries,
+            source,
+        ),
+        long_term_memory_path=_optional_string(
+            raw_ai_config,
+            "long_term_memory_path",
+            long_term_memory_path_default,
+            source,
+        ),
+        long_term_memory_prompt_chars=_optional_positive_int(
+            raw_ai_config,
+            "long_term_memory_prompt_chars",
+            defaults.long_term_memory_prompt_chars,
             source,
         ),
         strip_reasoning=_optional_bool(

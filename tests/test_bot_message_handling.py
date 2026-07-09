@@ -1,21 +1,26 @@
 import unittest
 from unittest.mock import AsyncMock, Mock
 
-from nyar_bot.bot import NyarClient
+from nyar_bot.bot import NyarClient, build_command_event_summary
+from nyar_bot.core.action import Action
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.deduplicator import MessageDeduplicator
 from nyar_bot.core.services import CommandServices
 
 
-def make_group_context(message_id: str, is_from_bot: bool = False) -> MessageContext:
+def make_group_context(
+    message_id: str,
+    is_from_bot: bool = False,
+    content: str = "普通消息",
+) -> MessageContext:
     return MessageContext(
         chat_type="group",
         event_type="group_message_create",
         chat_id="group-1",
         group_id="group-1",
         user_id="member-1",
-        content="普通消息",
-        clean_content="普通消息",
+        content=content,
+        clean_content=content,
         message_id=message_id,
         is_from_bot=is_from_bot,
     )
@@ -26,8 +31,10 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
         # 绕过 SDK 网络初始化，只测试项目自己的消息过滤链路。
         client = object.__new__(NyarClient)
         client.message_recorder = Mock()
+        client.message_recorder.get_character_card_display_name.return_value = "用户"
         client.deduplicator = MessageDeduplicator()
         client.command_services = CommandServices(client.message_recorder)
+        client.ai_sensory_memory = None
         return client
 
     async def test_bot_message_is_ignored(self):
@@ -51,6 +58,56 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
         await client._handle_message(api, context)
 
         client.message_recorder.record.assert_called_once_with(context)
+
+    async def test_message_is_recorded_to_ai_sensory_memory(self):
+        client = self.make_client()
+        client.ai_sensory_memory = Mock()
+        api = AsyncMock()
+        context = make_group_context("message-1")
+
+        await client._handle_message(api, context)
+
+        client.ai_sensory_memory.append_context.assert_called_once_with(context)
+
+    async def test_command_result_is_recorded_as_ai_sensory_event(self):
+        client = self.make_client()
+        client.ai_sensory_memory = Mock()
+        api = AsyncMock()
+        context = make_group_context("message-1", content=".r 1d1")
+
+        await client._handle_message(api, context)
+
+        client.ai_sensory_memory.append_context.assert_called_once_with(context)
+        event_context, event_content = client.ai_sensory_memory.append_event.call_args.args
+        self.assertIs(event_context, context)
+        self.assertIn("用户执行 .r", event_content)
+        self.assertIn("命令结果", event_content)
+        self.assertIn("1d1", event_content)
+
+    async def test_help_result_is_not_recorded_as_ai_sensory_event(self):
+        client = self.make_client()
+        client.ai_sensory_memory = Mock()
+        api = AsyncMock()
+        context = make_group_context("message-1", content=".help")
+
+        await client._handle_message(api, context)
+
+        client.ai_sensory_memory.append_context.assert_called_once_with(context)
+        client.ai_sensory_memory.append_event.assert_not_called()
+
+    def test_command_event_summary_ignores_active_send_text(self):
+        context = make_group_context("message-1", content=".rh 1d1")
+
+        summary = build_command_event_summary(
+            context,
+            [
+                Action.send_text("private", "member-1", "私密暗骰结果：1"),
+                Action.reply_text("暗骰已私聊发送"),
+            ],
+        )
+
+        self.assertIn("暗骰已私聊发送", summary)
+        self.assertNotIn("私密暗骰结果", summary)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,8 @@
+import tempfile
 import unittest
+from pathlib import Path
 
+from nyar_bot.ai.memory import SensoryMemoryStore, ShortTermMemoryStore
 from nyar_bot.ai.llama_cpp_client import ChatMessage, LlamaCppError
 from nyar_bot.commands.ai import handle_ai_command
 from nyar_bot.config import AiConfig
@@ -50,6 +53,46 @@ class FakeAiClient:
 
 
 class AiCommandTest(unittest.TestCase):
+    def setUp(self):
+        self.temp_directory = tempfile.TemporaryDirectory()
+        self.directory = Path(self.temp_directory.name)
+
+    def tearDown(self):
+        self.temp_directory.cleanup()
+
+    def make_memory_services(
+        self,
+        *,
+        ai_client: FakeAiClient,
+        ai_config: AiConfig | None = None,
+    ) -> tuple[CommandServices, SensoryMemoryStore, ShortTermMemoryStore]:
+        config = ai_config or AiConfig(
+            enabled=True,
+            sensory_memory_path=str(self.directory / "sensory.json"),
+            short_term_memory_path=str(self.directory / "short.json"),
+            long_term_memory_path=str(self.directory / "long.json"),
+        )
+        sensory_store = SensoryMemoryStore(
+            config.sensory_memory_path,
+            max_entries=config.sensory_memory_max_entries,
+            max_chars=config.sensory_memory_max_chars,
+        )
+        short_term_store = ShortTermMemoryStore(
+            config.short_term_memory_path,
+            max_entries=config.short_term_memory_max_entries,
+            max_chars=config.short_term_memory_max_chars,
+        )
+        return (
+            CommandServices(
+                ai_config=config,
+                ai_client=ai_client,
+                ai_sensory_memory=sensory_store,
+                ai_short_term_memory=short_term_store,
+            ),
+            sensory_store,
+            short_term_store,
+        )
+
     def test_ai_command_requires_enabled_config(self):
         actions = handle_ai_command(make_context(), CommandServices())
 
@@ -86,25 +129,58 @@ class AiCommandTest(unittest.TestCase):
 
     def test_ai_command_returns_chat_reply(self):
         client = FakeAiClient(reply="你好，我是本地 AI。")
+        services, sensory_store, short_term_store = self.make_memory_services(
+            ai_client=client,
+        )
+        sensory_store.append(
+            {
+                "role": "user",
+                "content": "上一条普通消息",
+                "chat_type": "private",
+                "user_id": "user-1",
+                "message_id": "old-message",
+            }
+        )
+        sensory_store.append(
+            {
+                "role": "user",
+                "content": ".ai 介绍一下你自己",
+                "chat_type": "private",
+                "user_id": "user-1",
+                "message_id": "message-1",
+            }
+        )
 
         actions = handle_ai_command(
             make_context(".ai 介绍一下你自己"),
-            CommandServices(ai_config=AiConfig(enabled=True), ai_client=client),
+            services,
         )
 
         self.assertEqual(actions[0].content, "你好，我是本地 AI。")
         self.assertEqual(client.messages[0].role, "system")
+        self.assertIn("上一条普通消息", client.messages[0].content)
+        self.assertNotIn(".ai 介绍一下你自己", client.messages[0].content)
         self.assertEqual(client.messages[-1].content, "介绍一下你自己")
+        short_entries = short_term_store.recent()
+        self.assertEqual(short_entries[-2]["content"], "介绍一下你自己")
+        self.assertEqual(short_entries[-1]["content"], "你好，我是本地 AI。")
 
     def test_ai_command_reports_timeout(self):
         client = FakeAiClient(chat_error=LlamaCppError("llama.cpp 请求超时"))
+        services, _, _ = self.make_memory_services(
+            ai_client=client,
+            ai_config=AiConfig(
+                enabled=True,
+                timeout_seconds=300,
+                sensory_memory_path=str(self.directory / "sensory.json"),
+                short_term_memory_path=str(self.directory / "short.json"),
+                long_term_memory_path=str(self.directory / "long.json"),
+            ),
+        )
 
         actions = handle_ai_command(
             make_context(),
-            CommandServices(
-                ai_config=AiConfig(enabled=True, timeout_seconds=300),
-                ai_client=client,
-            ),
+            services,
         )
 
         self.assertIn("AI 回复超时", actions[0].content)
@@ -112,10 +188,11 @@ class AiCommandTest(unittest.TestCase):
 
     def test_ai_command_reports_empty_reply(self):
         client = FakeAiClient(reply="")
+        services, _, _ = self.make_memory_services(ai_client=client)
 
         actions = handle_ai_command(
             make_context(),
-            CommandServices(ai_config=AiConfig(enabled=True), ai_client=client),
+            services,
         )
 
         self.assertIn("没有返回", actions[0].content)

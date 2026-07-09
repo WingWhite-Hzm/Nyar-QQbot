@@ -1,6 +1,11 @@
 from pathlib import Path
 
 from nyar_bot.ai.llama_cpp_client import ChatMessage
+from nyar_bot.ai.memory import (
+    GLOBAL_MEMORY_KEY,
+    SensoryMemoryStore,
+    ShortTermMemoryStore,
+)
 from nyar_bot.config import AiConfig
 from nyar_bot.storage.json_store import JsonStore
 
@@ -48,9 +53,9 @@ class StaticPromptStore:
 
 
 class DynamicMemoryStore:
-    """保存运行时动态记忆；数据放在 data 下，不提交到仓库。"""
+    """保存长时记忆摘要；现阶段只读取人工或后续流程写入的全局内容。"""
 
-    def __init__(self, file_path: str | Path = "data/ai_memory/dynamic_memory.json"):
+    def __init__(self, file_path: str | Path = "data/ai_memory/long_term_memory.json"):
         self.store = JsonStore(file_path)
 
     def get_memory(self, scope_key: str) -> str:
@@ -82,28 +87,57 @@ class PromptBuilder:
         config: AiConfig,
         static_store: StaticPromptStore | None = None,
         dynamic_store: DynamicMemoryStore | None = None,
+        sensory_store: SensoryMemoryStore | None = None,
+        short_term_store: ShortTermMemoryStore | None = None,
     ):
         self.config = config
         self.static_store = static_store or StaticPromptStore(config)
-        self.dynamic_store = dynamic_store or DynamicMemoryStore(config.dynamic_memory_path)
+        self.dynamic_store = dynamic_store or DynamicMemoryStore(config.long_term_memory_path)
+        self.sensory_store = sensory_store or SensoryMemoryStore(
+            config.sensory_memory_path,
+            max_entries=config.sensory_memory_max_entries,
+            max_chars=config.sensory_memory_max_chars,
+        )
+        self.short_term_store = short_term_store or ShortTermMemoryStore(
+            config.short_term_memory_path,
+            max_entries=config.short_term_memory_max_entries,
+            max_chars=config.short_term_memory_max_chars,
+        )
 
     def build_messages(
         self,
         user_content: str,
         *,
         dynamic_scope_key: str = "",
+        exclude_message_id: str = "",
     ) -> list[ChatMessage]:
-        """生成一次聊天请求所需 messages；动态记忆为空时自动跳过。"""
+        """生成一次聊天请求所需 messages；各层记忆为空时自动跳过。"""
         sections = [self.static_store.load_system_prompt()]
 
         static_memory = self.static_store.load_static_memory()
         if static_memory:
             sections.append(f"静态记忆：\n{static_memory}")
 
-        if dynamic_scope_key:
-            dynamic_memory = self.dynamic_store.get_memory(dynamic_scope_key)
-            if dynamic_memory:
-                sections.append(f"动态记忆：\n{dynamic_memory}")
+        # 当前不按聊天域拆分长时记忆；dynamic_scope_key 只保留为兼容旧调用。
+        long_term_memory = self.dynamic_store.get_memory(GLOBAL_MEMORY_KEY)
+        if long_term_memory:
+            sections.append(
+                "长时记忆：\n"
+                f"{long_term_memory[: self.config.long_term_memory_prompt_chars]}"
+            )
+
+        short_term_memory = self.short_term_store.render_recent(
+            limit=self.config.short_term_memory_prompt_entries,
+        )
+        if short_term_memory:
+            sections.append(f"短时记忆：\n{short_term_memory}")
+
+        sensory_memory = self.sensory_store.render_recent(
+            limit=self.config.sensory_memory_prompt_entries,
+            exclude_message_id=exclude_message_id,
+        )
+        if sensory_memory:
+            sections.append(f"感觉记忆（最近消息）：\n{sensory_memory}")
 
         return [
             ChatMessage("system", "\n\n".join(section for section in sections if section)),

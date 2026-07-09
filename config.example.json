@@ -20,7 +20,16 @@
     "system_prompt_path": "resources/prompts/default_system.md",
     "system_prompt": "你是 QQ 跑团骰娘的本地 AI 助手。请用简洁中文回答，不要展示思考过程。",
     "static_memory_path": "resources/prompts/static_memory.md",
-    "dynamic_memory_path": "data/ai_memory/dynamic_memory.json",
+    "sensory_memory_path": "data/ai_memory/sensory_memory.json",
+    "sensory_memory_max_entries": 120,
+    "sensory_memory_max_chars": 20000,
+    "sensory_memory_prompt_entries": 30,
+    "short_term_memory_path": "data/ai_memory/short_term_memory.json",
+    "short_term_memory_max_entries": 80,
+    "short_term_memory_max_chars": 16000,
+    "short_term_memory_prompt_entries": 24,
+    "long_term_memory_path": "data/ai_memory/long_term_memory.json",
+    "long_term_memory_prompt_chars": 6000,
     "strip_reasoning": true
   }
 }

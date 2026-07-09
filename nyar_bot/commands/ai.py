@@ -1,3 +1,4 @@
+import logging
 import re
 
 from nyar_bot.ai.llama_cpp_client import (
@@ -5,14 +6,17 @@ from nyar_bot.ai.llama_cpp_client import (
     LlamaCppClient,
     LlamaCppError,
 )
+from nyar_bot.ai.memory import MemoryStoreError, ShortTermMemoryStore
 from nyar_bot.ai.prompt_builder import PromptBuildError, PromptBuilder
 from nyar_bot.core.action import Action
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.services import CommandServices
+from nyar_bot.storage.json_store import StorageError
 
 
 AI_COMMAND_PATTERN = re.compile(r"^[./]ai(?:\s+|$)", re.IGNORECASE)
 AI_USAGE_TEXT = "AI 测试命令格式：.ai <提示词>"
+_log = logging.getLogger(__name__)
 
 
 def handle_ai_command(
@@ -58,11 +62,17 @@ def handle_ai_command(
         ]
 
     try:
-        messages = PromptBuilder(config).build_messages(
+        prompt_builder = PromptBuilder(
+            config,
+            sensory_store=services.ai_sensory_memory,
+            short_term_store=services.ai_short_term_memory,
+        )
+        messages = prompt_builder.build_messages(
             prompt,
             dynamic_scope_key=context.user_key(),
+            exclude_message_id=context.message_id,
         )
-    except (OSError, PromptBuildError, ValueError) as error:
+    except (OSError, MemoryStoreError, PromptBuildError, StorageError, ValueError) as error:
         return [Action.reply_text(f"AI 提示词构建失败：{error}")]
 
     try:
@@ -81,4 +91,23 @@ def handle_ai_command(
     if not reply:
         return [Action.reply_text("AI 没有返回可发送内容，请稍后重试。")]
 
+    _record_short_term_memory(context, services, prompt, reply)
     return [Action.reply_text(reply)]
+
+
+def _record_short_term_memory(
+    context: MessageContext,
+    services: CommandServices,
+    prompt: str,
+    reply: str,
+) -> None:
+    """记录 AI 参与过的问答；失败时只写日志，不影响本次回复。"""
+    short_term_store = services.ai_short_term_memory or ShortTermMemoryStore(
+        services.ai_config.short_term_memory_path,
+        max_entries=services.ai_config.short_term_memory_max_entries,
+        max_chars=services.ai_config.short_term_memory_max_chars,
+    )
+    try:
+        short_term_store.append_exchange(context, prompt=prompt, reply=reply)
+    except Exception as error:
+        _log.warning("AI 短时记忆写入失败：%s", error)

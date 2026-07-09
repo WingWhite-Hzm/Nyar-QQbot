@@ -186,17 +186,30 @@ python tools\test_llama_chat.py --start-server "用一句中文介绍你自己�
     "system_prompt_path": "resources/prompts/default_system.md",
     "system_prompt": "你是 QQ 跑团骰娘的本地 AI 助手。请用简洁中文回答，不要展示思考过程。",
     "static_memory_path": "resources/prompts/static_memory.md",
-    "dynamic_memory_path": "data/ai_memory/dynamic_memory.json",
+    "sensory_memory_path": "data/ai_memory/sensory_memory.json",
+    "sensory_memory_max_entries": 120,
+    "sensory_memory_max_chars": 20000,
+    "sensory_memory_prompt_entries": 30,
+    "short_term_memory_path": "data/ai_memory/short_term_memory.json",
+    "short_term_memory_max_entries": 80,
+    "short_term_memory_max_chars": 16000,
+    "short_term_memory_prompt_entries": 24,
+    "long_term_memory_path": "data/ai_memory/long_term_memory.json",
+    "long_term_memory_prompt_chars": 6000,
     "strip_reasoning": true
   }
 }
 ```
 
-AI 提示内容分为三层：
+AI 提示内容分为四层：
 
 - 系统提示词：默认读取 `resources/prompts/default_system.md`，适合放机器人身份、回复风格和硬性规则。
 - 静态记忆：默认读取 `resources/prompts/static_memory.md`，适合放长期稳定、由维护者手动编辑的设定。
-- 动态记忆：默认保存在 `data/ai_memory/dynamic_memory.json`，用于后续运行时摘要、用户记忆或群记忆；该目录位于 `data/` 下，不提交到仓库。
+- 感觉记忆：默认保存在 `data/ai_memory/sensory_memory.json`，AI 启用时每次收到非重复消息都会滚动写入；命令成功执行后也会写入一条事件摘要，例如骰点、检定、角色卡变更等结果。触发 `.ai` 回复时只读取最近若干条，且会排除当前 `.ai` 消息本身。
+- 短时记忆：默认保存在 `data/ai_memory/short_term_memory.json`，每次 AI 成功回复后记录本轮用户提示词和 AI 回复；当前先做滚动保留，后续再加入压缩。
+- 长时记忆：默认保存在 `data/ai_memory/long_term_memory.json`，当前先作为预留读取层；后续会从短时记忆中提取重要内容并压缩合并。
+
+旧配置中的 `dynamic_memory_path` 会兼容映射为长时记忆路径。
 
 ## 测试
 

@@ -56,10 +56,19 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.ai.server_log_path, "data/logs/llama-server.log")
         self.assertEqual(config.ai.system_prompt_path, "resources/prompts/default_system.md")
         self.assertEqual(config.ai.static_memory_path, "resources/prompts/static_memory.md")
+        self.assertEqual(config.ai.sensory_memory_path, "data/ai_memory/sensory_memory.json")
+        self.assertEqual(config.ai.sensory_memory_max_entries, 120)
+        self.assertEqual(config.ai.sensory_memory_max_chars, 20000)
+        self.assertEqual(config.ai.sensory_memory_prompt_entries, 30)
+        self.assertEqual(config.ai.short_term_memory_path, "data/ai_memory/short_term_memory.json")
+        self.assertEqual(config.ai.short_term_memory_max_entries, 80)
+        self.assertEqual(config.ai.short_term_memory_max_chars, 16000)
+        self.assertEqual(config.ai.short_term_memory_prompt_entries, 24)
         self.assertEqual(
-            config.ai.dynamic_memory_path,
-            "data/ai_memory/dynamic_memory.json",
+            config.ai.long_term_memory_path,
+            "data/ai_memory/long_term_memory.json",
         )
+        self.assertEqual(config.ai.long_term_memory_prompt_chars, 6000)
 
     def test_loads_ai_runtime_settings(self):
         self.write_json(
@@ -90,7 +99,16 @@ class ConfigTest(unittest.TestCase):
                     "system_prompt_path": "resources/prompts/custom_system.md",
                     "system_prompt": "测试提示词",
                     "static_memory_path": "resources/prompts/custom_static.md",
-                    "dynamic_memory_path": "data/ai_memory/custom.json",
+                    "sensory_memory_path": "data/ai_memory/custom_sensory.json",
+                    "sensory_memory_max_entries": 20,
+                    "sensory_memory_max_chars": 2000,
+                    "sensory_memory_prompt_entries": 8,
+                    "short_term_memory_path": "data/ai_memory/custom_short.json",
+                    "short_term_memory_max_entries": 12,
+                    "short_term_memory_max_chars": 3000,
+                    "short_term_memory_prompt_entries": 6,
+                    "long_term_memory_path": "data/ai_memory/custom_long.json",
+                    "long_term_memory_prompt_chars": 1500,
                     "strip_reasoning": False,
                 },
             },
@@ -117,8 +135,54 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.ai.system_prompt_path, "resources/prompts/custom_system.md")
         self.assertEqual(config.ai.system_prompt, "测试提示词")
         self.assertEqual(config.ai.static_memory_path, "resources/prompts/custom_static.md")
-        self.assertEqual(config.ai.dynamic_memory_path, "data/ai_memory/custom.json")
+        self.assertEqual(config.ai.sensory_memory_path, "data/ai_memory/custom_sensory.json")
+        self.assertEqual(config.ai.sensory_memory_max_entries, 20)
+        self.assertEqual(config.ai.sensory_memory_max_chars, 2000)
+        self.assertEqual(config.ai.sensory_memory_prompt_entries, 8)
+        self.assertEqual(config.ai.short_term_memory_path, "data/ai_memory/custom_short.json")
+        self.assertEqual(config.ai.short_term_memory_max_entries, 12)
+        self.assertEqual(config.ai.short_term_memory_max_chars, 3000)
+        self.assertEqual(config.ai.short_term_memory_prompt_entries, 6)
+        self.assertEqual(config.ai.long_term_memory_path, "data/ai_memory/custom_long.json")
+        self.assertEqual(config.ai.long_term_memory_prompt_chars, 1500)
         self.assertFalse(config.ai.strip_reasoning)
+
+    def test_legacy_dynamic_memory_path_maps_to_long_term_memory(self):
+        self.write_json(
+            self.account_path,
+            {"appid": "app-1", "secret": "secret-1"},
+        )
+        self.write_json(
+            self.settings_path,
+            {
+                "admin_openid": "admin-1",
+                "ai": {"dynamic_memory_path": "data/ai_memory/legacy.json"},
+            },
+        )
+
+        config = load_config(self.account_path, self.settings_path)
+
+        self.assertEqual(config.ai.long_term_memory_path, "data/ai_memory/legacy.json")
+
+    def test_long_term_memory_path_overrides_legacy_dynamic_memory_path(self):
+        self.write_json(
+            self.account_path,
+            {"appid": "app-1", "secret": "secret-1"},
+        )
+        self.write_json(
+            self.settings_path,
+            {
+                "admin_openid": "admin-1",
+                "ai": {
+                    "dynamic_memory_path": "data/ai_memory/legacy.json",
+                    "long_term_memory_path": "data/ai_memory/current.json",
+                },
+            },
+        )
+
+        config = load_config(self.account_path, self.settings_path)
+
+        self.assertEqual(config.ai.long_term_memory_path, "data/ai_memory/current.json")
 
     def test_rejects_missing_admin_openid(self):
         self.write_json(
