@@ -20,7 +20,7 @@ Copy-Item config.example.json config.json
 ```
 
 - `account.json`：填写 QQ 机器人 `appid` 和 `secret`。
-- `config.json`：填写管理员的 `admin_openid`。
+- `config.json`：填写管理员的 `admin_openid`；如需启用本地 AI，可修改其中的 `ai` 配置块。
 - 两个文件均已被 Git 忽略，不应提交到仓库。
 
 ## 启动
@@ -159,6 +159,32 @@ python tools\test_llama_chat.py --start-server "用一句中文介绍你自己�
 ```
 
 默认模型路径为 `E:/Model/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf`，默认使用 `-ngl 99`、`-c 4096`、`--reasoning off`。如果已经手动启动了 llama-server，可省略 `--start-server`，脚本会直接请求 `http://127.0.0.1:8080/v1`。
+
+`config.json` 中的 `ai` 配置块用于后续 QQ 指令接入：
+
+```json
+{
+  "ai": {
+    "enabled": false,
+    "base_url": "http://127.0.0.1:8080/v1",
+    "model": "qwen3-8b-q4_k_m",
+    "timeout_seconds": 120,
+    "temperature": 0.7,
+    "max_tokens": 512,
+    "system_prompt_path": "resources/prompts/default_system.md",
+    "system_prompt": "你是 QQ 跑团骰娘的本地 AI 助手。请用简洁中文回答，不要展示思考过程。",
+    "static_memory_path": "resources/prompts/static_memory.md",
+    "dynamic_memory_path": "data/ai_memory/dynamic_memory.json",
+    "strip_reasoning": true
+  }
+}
+```
+
+AI 提示内容分为三层：
+
+- 系统提示词：默认读取 `resources/prompts/default_system.md`，适合放机器人身份、回复风格和硬性规则。
+- 静态记忆：默认读取 `resources/prompts/static_memory.md`，适合放长期稳定、由维护者手动编辑的设定。
+- 动态记忆：默认保存在 `data/ai_memory/dynamic_memory.json`，用于后续运行时摘要、用户记忆或群记忆；该目录位于 `data/` 下，不提交到仓库。
 
 ## 测试
 

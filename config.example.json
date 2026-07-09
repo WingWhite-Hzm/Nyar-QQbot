@@ -1,3 +1,16 @@
 {
-  "admin_openid": "your_admin_openid_here"
+  "admin_openid": "your_admin_openid_here",
+  "ai": {
+    "enabled": false,
+    "base_url": "http://127.0.0.1:8080/v1",
+    "model": "qwen3-8b-q4_k_m",
+    "timeout_seconds": 120,
+    "temperature": 0.7,
+    "max_tokens": 512,
+    "system_prompt_path": "resources/prompts/default_system.md",
+    "system_prompt": "你是 QQ 跑团骰娘的本地 AI 助手。请用简洁中文回答，不要展示思考过程。",
+    "static_memory_path": "resources/prompts/static_memory.md",
+    "dynamic_memory_path": "data/ai_memory/dynamic_memory.json",
+    "strip_reasoning": true
+  }
 }

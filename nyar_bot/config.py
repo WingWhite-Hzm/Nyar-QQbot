@@ -9,12 +9,33 @@ class ConfigError(Exception):
 
 
 @dataclass(frozen=True, slots=True)
+class AiConfig:
+    """本地 AI 调用配置；默认关闭，避免未启动 llama.cpp 时影响骰娘主功能。"""
+
+    enabled: bool = False
+    base_url: str = "http://127.0.0.1:8080/v1"
+    model: str = "qwen3-8b-q4_k_m"
+    timeout_seconds: float = 120.0
+    temperature: float = 0.7
+    max_tokens: int = 512
+    system_prompt_path: str = "resources/prompts/default_system.md"
+    system_prompt: str = (
+        "你是 QQ 跑团骰娘的本地 AI 助手。请用简洁中文回答，"
+        "不要展示思考过程。"
+    )
+    static_memory_path: str = "resources/prompts/static_memory.md"
+    dynamic_memory_path: str = "data/ai_memory/dynamic_memory.json"
+    strip_reasoning: bool = True
+
+
+@dataclass(frozen=True, slots=True)
 class AppConfig:
     """机器人启动所需的配置。"""
 
     appid: str
     secret: str
     admin_openid: str
+    ai: AiConfig
 
 
 def _load_json_object(file_path: str | Path) -> dict[str, Any]:
@@ -48,6 +69,143 @@ def _required_string(data: dict[str, Any], field_name: str, source: str | Path) 
     return value.strip()
 
 
+def _optional_bool(
+    data: dict[str, Any],
+    field_name: str,
+    default: bool,
+    source: str | Path,
+) -> bool:
+    value = data.get(field_name, default)
+    if not isinstance(value, bool):
+        raise ConfigError(f"配置字段必须是布尔值：{source} -> {field_name}")
+    return value
+
+
+def _optional_string(
+    data: dict[str, Any],
+    field_name: str,
+    default: str,
+    source: str | Path,
+    *,
+    allow_empty: bool = False,
+) -> str:
+    value = data.get(field_name, default)
+    if not isinstance(value, str):
+        raise ConfigError(f"配置字段必须是字符串：{source} -> {field_name}")
+
+    normalized_value = value.strip()
+    if not normalized_value and not allow_empty:
+        raise ConfigError(f"配置字段不能为空：{source} -> {field_name}")
+    return normalized_value
+
+
+def _optional_positive_int(
+    data: dict[str, Any],
+    field_name: str,
+    default: int,
+    source: str | Path,
+) -> int:
+    value = data.get(field_name, default)
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise ConfigError(f"配置字段必须是正整数：{source} -> {field_name}")
+    return value
+
+
+def _optional_positive_number(
+    data: dict[str, Any],
+    field_name: str,
+    default: float,
+    source: str | Path,
+) -> float:
+    value = data.get(field_name, default)
+    if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
+        raise ConfigError(f"配置字段必须是正数：{source} -> {field_name}")
+    return float(value)
+
+
+def _optional_temperature(
+    data: dict[str, Any],
+    field_name: str,
+    default: float,
+    source: str | Path,
+) -> float:
+    value = data.get(field_name, default)
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ConfigError(f"配置字段必须是数字：{source} -> {field_name}")
+
+    temperature = float(value)
+    if temperature < 0 or temperature > 2:
+        raise ConfigError(f"AI temperature 建议在 0 到 2 之间：{source} -> {field_name}")
+    return temperature
+
+
+def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
+    """读取可选 AI 配置；未配置时使用安全默认值。"""
+    raw_ai_config = settings.get("ai", {})
+    if raw_ai_config is None:
+        raw_ai_config = {}
+    if not isinstance(raw_ai_config, dict):
+        raise ConfigError(f"配置字段必须是字典：{source} -> ai")
+
+    defaults = AiConfig()
+    return AiConfig(
+        enabled=_optional_bool(raw_ai_config, "enabled", defaults.enabled, source),
+        base_url=_optional_string(raw_ai_config, "base_url", defaults.base_url, source),
+        model=_optional_string(raw_ai_config, "model", defaults.model, source),
+        timeout_seconds=_optional_positive_number(
+            raw_ai_config,
+            "timeout_seconds",
+            defaults.timeout_seconds,
+            source,
+        ),
+        temperature=_optional_temperature(
+            raw_ai_config,
+            "temperature",
+            defaults.temperature,
+            source,
+        ),
+        max_tokens=_optional_positive_int(
+            raw_ai_config,
+            "max_tokens",
+            defaults.max_tokens,
+            source,
+        ),
+        system_prompt_path=_optional_string(
+            raw_ai_config,
+            "system_prompt_path",
+            defaults.system_prompt_path,
+            source,
+            allow_empty=True,
+        ),
+        system_prompt=_optional_string(
+            raw_ai_config,
+            "system_prompt",
+            defaults.system_prompt,
+            source,
+            allow_empty=True,
+        ),
+        static_memory_path=_optional_string(
+            raw_ai_config,
+            "static_memory_path",
+            defaults.static_memory_path,
+            source,
+            allow_empty=True,
+        ),
+        dynamic_memory_path=_optional_string(
+            raw_ai_config,
+            "dynamic_memory_path",
+            defaults.dynamic_memory_path,
+            source,
+        ),
+        strip_reasoning=_optional_bool(
+            raw_ai_config,
+            "strip_reasoning",
+            defaults.strip_reasoning,
+            source,
+        ),
+    )
+
+
 def load_config(
     account_path: str | Path = "account.json",
     settings_path: str | Path = "config.json",
@@ -65,4 +223,5 @@ def load_config(
         appid=_required_string(account, "appid", account_path),
         secret=_required_string(account, "secret", account_path),
         admin_openid=_required_string(settings, "admin_openid", settings_path),
+        ai=_load_ai_config(settings, settings_path),
     )

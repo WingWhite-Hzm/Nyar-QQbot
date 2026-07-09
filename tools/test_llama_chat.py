@@ -9,11 +9,12 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from nyar_bot.ai.llama_cpp_client import (
-    ChatMessage,
     LlamaCppChatConfig,
     LlamaCppClient,
     LlamaCppError,
 )
+from nyar_bot.ai.prompt_builder import PromptBuilder
+from nyar_bot.config import AiConfig
 
 
 DEFAULT_MODEL_PATH = Path("E:/Model/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf")
@@ -42,13 +43,7 @@ def main() -> int:
         if models:
             print("server models:", ", ".join(models))
 
-        messages = [
-            ChatMessage(
-                "system",
-                "你是 QQ 跑团骰娘的本地 AI 测试助手。请直接、简短地回答，不要展示思考过程。",
-            ),
-            ChatMessage("user", args.prompt),
-        ]
+        messages = PromptBuilder(AiConfig()).build_messages(args.prompt)
         reply = client.chat(messages)
         print("\nassistant:\n" + reply)
         return 0
