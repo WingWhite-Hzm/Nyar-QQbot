@@ -19,10 +19,12 @@ from nyar_bot.ai.memory import (
     memory_identity_from_context,
 )
 from nyar_bot.ai.maintenance import MemoryMaintenanceService, MemoryMaintenanceStateStore
+from nyar_bot.ai.runtime import AiRuntime
+from nyar_bot.ai.task_state import AiTaskManager
 from nyar_bot.core.action import Action
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.deduplicator import MessageDeduplicator
-from nyar_bot.core.dispatcher import dispatch_message
+from nyar_bot.core.dispatcher import dispatch_message_async
 from nyar_bot.core.services import CommandServices
 from nyar_bot.config import AiConfig
 from nyar_bot.storage.message_recorder import MessageRecorder
@@ -63,17 +65,21 @@ class NyarClient(botpy.Client):
         self.ai_config = ai_config or AiConfig()
         self.message_recorder = message_recorder or MessageRecorder()
         self.deduplicator = deduplicator or MessageDeduplicator()
+        self.ai_task_lock = RLock()
         self.ai_sensory_memory = self._build_sensory_memory()
         self.ai_short_term_memory = self._build_short_term_memory()
+        self.ai_runtime = self._build_ai_runtime()
+        self.ai_task_manager = self._build_ai_task_manager()
         self.ai_memory_maintenance = self._build_memory_maintenance()
         self.ai_memory_maintenance_task: asyncio.Task | None = None
-        self.ai_task_lock = RLock()
         self.command_services = CommandServices(
             message_recorder=self.message_recorder,
             ai_config=self.ai_config,
             ai_sensory_memory=self.ai_sensory_memory,
             ai_short_term_memory=self.ai_short_term_memory,
             ai_task_lock=self.ai_task_lock,
+            ai_runtime=self.ai_runtime,
+            ai_task_manager=self.ai_task_manager,
         )
 
     async def _bot_login(self, token):
@@ -119,7 +125,7 @@ class NyarClient(botpy.Client):
         self.message_recorder.record(context)
         memory_identity = self._memory_identity(context)
         self._record_ai_sensory_memory(context, memory_identity)
-        actions = dispatch_message(context, self.command_services)
+        actions = await dispatch_message_async(context, self.command_services)
         await execute_actions(api, context, actions)
         self._record_ai_command_event_memory(context, actions, self._memory_identity(context))
 
@@ -142,6 +148,22 @@ class NyarClient(botpy.Client):
             compact_recent_entries=self.ai_config.short_term_memory_compact_recent_entries,
             summary_max_chars=self.ai_config.short_term_memory_summary_max_chars,
         )
+
+    def _build_ai_runtime(self) -> AiRuntime | None:
+        if not self.ai_config.enabled:
+            return None
+        return AiRuntime(
+            config=self.ai_config,
+            sensory_store=self.ai_sensory_memory,
+            short_term_store=self.ai_short_term_memory,
+            message_recorder=self.message_recorder,
+            task_lock=self.ai_task_lock,
+        )
+
+    def _build_ai_task_manager(self) -> AiTaskManager | None:
+        if not self.ai_config.enabled:
+            return None
+        return AiTaskManager()
 
     def _build_memory_maintenance(self) -> MemoryMaintenanceService | None:
         if not self.ai_config.enabled or not self.ai_config.memory_maintenance_enabled:

@@ -1,8 +1,10 @@
 import asyncio
 import unittest
+from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock
 
 from nyar_bot.bot import NyarClient, build_command_event_summary
+from nyar_bot.config import AiConfig
 from nyar_bot.core.action import Action
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.deduplicator import MessageDeduplicator
@@ -110,6 +112,37 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
 
         await client._handle_message(api, context)
 
+        client.ai_sensory_memory.append_context.assert_not_called()
+        client.ai_sensory_memory.append_event.assert_not_called()
+
+    async def test_ai_command_uses_async_runtime(self):
+        class FakeRuntime:
+            def __init__(self):
+                self.prompt = ""
+
+            async def chat_async(self, context, prompt):
+                self.prompt = prompt
+                return SimpleNamespace(reply="异步 AI 回复")
+
+        client = self.make_client()
+        runtime = FakeRuntime()
+        client.command_services = CommandServices(
+            message_recorder=client.message_recorder,
+            ai_config=AiConfig(enabled=True),
+            ai_runtime=runtime,
+        )
+        client.ai_sensory_memory = Mock()
+        api = AsyncMock()
+        context = make_group_context("message-1", content=".ai hello")
+
+        await client._handle_message(api, context)
+
+        self.assertEqual(runtime.prompt, "hello")
+        api.post_group_message.assert_awaited_once()
+        self.assertEqual(
+            api.post_group_message.await_args.kwargs["content"],
+            "异步 AI 回复",
+        )
         client.ai_sensory_memory.append_context.assert_not_called()
         client.ai_sensory_memory.append_event.assert_not_called()
 
