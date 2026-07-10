@@ -10,7 +10,6 @@ from nyar_bot.core.services import CommandServices
 
 PICTURE_COMMAND_PATTERN = re.compile(r"^[./]?pic(?=$|\s)\s*(.*)$", re.IGNORECASE)
 DEFAULT_PICTURE_URLS_PATH = Path("resources/picture_urls.txt")
-PICTURE_USAGE_TEXT = "图片命令格式：.pic"
 
 
 class PictureError(Exception):
@@ -27,14 +26,18 @@ def handle_picture_command(
         return None
 
     if match.group(1).strip():
-        return [Action.reply_text(PICTURE_USAGE_TEXT)]
+        return [Action.reply_text(services.reply_templates.render("picture.usage"))]
 
     try:
         image_url = random.choice(load_picture_urls())
     except PictureError as error:
-        return [Action.reply_text(f"图片发送失败：{error}")]
+        return [
+            Action.reply_text(
+                services.reply_templates.render("picture.failed", error=error)
+            )
+        ]
 
-    name = "用户"
+    name = services.reply_templates.render("common.user_name")
     if services.message_recorder is not None:
         name = services.message_recorder.get_display_name(context)
 

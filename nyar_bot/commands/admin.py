@@ -15,15 +15,6 @@ TARGET_TYPE_ALIASES: dict[str, TargetType] = {
     "单聊": "private",
 }
 
-USAGE_TEXT = (
-    "管理员指令格式：\n"
-    ".admin send group <群OpenID> <消息>\n"
-    ".admin send private <用户OpenID> <消息>\n"
-    ".admin broadcast group <消息>\n"
-    ".admin broadcast private <消息>"
-)
-
-
 def _parse_target_type(value: str) -> TargetType | None:
     return TARGET_TYPE_ALIASES.get(value.lower())
 
@@ -50,7 +41,7 @@ def handle_admin_command(
 
     command_parts = content.split(maxsplit=2)
     if len(command_parts) < 2:
-        return [Action.reply_text(USAGE_TEXT)]
+        return [Action.reply_text(services.reply_templates.render("admin.usage"))]
 
     operation = command_parts[1].lower()
 
@@ -58,6 +49,7 @@ def handle_admin_command(
         return _handle_send(
             content.split(maxsplit=4),
             message_recorder,
+            services,
         )
 
     if operation in {"broadcast", "广播"}:
@@ -65,29 +57,35 @@ def handle_admin_command(
             content.split(maxsplit=3),
             context,
             message_recorder,
+            services,
         )
 
-    return [Action.reply_text(USAGE_TEXT)]
+    return [Action.reply_text(services.reply_templates.render("admin.usage"))]
 
 
 def _handle_send(
     parts: list[str],
     message_recorder: MessageRecorder | None,
+    services: CommandServices,
 ) -> list[Action]:
     if len(parts) != 5:
-        return [Action.reply_text(USAGE_TEXT)]
+        return [Action.reply_text(services.reply_templates.render("admin.usage"))]
 
     target_type = _parse_target_type(parts[2])
     target_id = parts[3].strip()
     message = parts[4].strip()
 
     if target_type is None or not target_id or not message:
-        return [Action.reply_text(USAGE_TEXT)]
+        return [Action.reply_text(services.reply_templates.render("admin.usage"))]
 
     if target_type == "private" and message_recorder is not None:
         nickname_matches = message_recorder.find_private_targets_by_nickname(target_id)
         if len(nickname_matches) > 1:
-            return [Action.reply_text("该昵称对应多个用户，暂时无法确定发送目标。")]
+            return [
+                Action.reply_text(
+                    services.reply_templates.render("admin.nickname_ambiguous")
+                )
+            ]
         if nickname_matches:
             # 昵称解析优先于把输入内容直接视为 OpenID。
             target_id = nickname_matches[0]
@@ -95,7 +93,13 @@ def _handle_send(
     target_name = "群聊" if target_type == "group" else "单聊"
     return [
         Action.send_text(target_type, target_id, message),
-        Action.reply_text(f"已提交{target_name}主动消息：{target_id}"),
+        Action.reply_text(
+            services.reply_templates.render(
+                "admin.send_submitted",
+                target_name=target_name,
+                target_id=target_id,
+            )
+        ),
     ]
 
 
@@ -103,19 +107,24 @@ def _handle_broadcast(
     parts: list[str],
     context: MessageContext,
     message_recorder: MessageRecorder | None,
+    services: CommandServices,
 ) -> list[Action]:
     # broadcast 只需要四段，消息正文中的空格会保留在最后一段。
     if len(parts) != 4:
-        return [Action.reply_text(USAGE_TEXT)]
+        return [Action.reply_text(services.reply_templates.render("admin.usage"))]
 
     target_type = _parse_target_type(parts[2])
     message = parts[3].strip()
 
     if target_type is None or not message:
-        return [Action.reply_text(USAGE_TEXT)]
+        return [Action.reply_text(services.reply_templates.render("admin.usage"))]
 
     if message_recorder is None:
-        return [Action.reply_text("消息记录器尚未初始化，无法执行广播。")]
+        return [
+            Action.reply_text(
+                services.reply_templates.render("admin.recorder_unavailable")
+            )
+        ]
 
     target_ids = message_recorder.list_targets(target_type)
 
@@ -125,7 +134,14 @@ def _handle_broadcast(
 
     if not target_ids:
         target_name = "群聊" if target_type == "group" else "单聊"
-        return [Action.reply_text(f"没有可用的{target_name}广播目标。")]
+        return [
+            Action.reply_text(
+                services.reply_templates.render(
+                    "admin.broadcast_no_targets",
+                    target_name=target_name,
+                )
+            )
+        ]
 
     actions = [
         Action.send_text(target_type, target_id, message)
@@ -133,6 +149,12 @@ def _handle_broadcast(
     ]
     target_name = "群聊" if target_type == "group" else "单聊"
     actions.append(
-        Action.reply_text(f"已提交{target_name}广播，共 {len(target_ids)} 个目标。")
+        Action.reply_text(
+            services.reply_templates.render(
+                "admin.broadcast_submitted",
+                target_name=target_name,
+                count=len(target_ids),
+            )
+        )
     )
     return actions

@@ -6,9 +6,6 @@ from nyar_bot.core.services import CommandServices
 
 
 HELP_COMMAND_PATTERN = re.compile(r"^[./]help(?:\s+|$)", re.IGNORECASE)
-HELP_USAGE_TEXT = "帮助命令格式：.help [命令]，例如 .help r"
-
-
 def handle_help_command(
     context: MessageContext,
     services: CommandServices,
@@ -20,9 +17,17 @@ def handle_help_command(
 
     arguments = HELP_COMMAND_PATTERN.sub("", content, count=1).strip()
     if not arguments:
-        return [Action.reply_text(services.help_catalog.render_summary())]
+        return [
+            Action.reply_text(
+                services.help_catalog.render_summary(services.reply_templates)
+            )
+        ]
 
     if len(arguments.split()) != 1:
-        return [Action.reply_text(HELP_USAGE_TEXT)]
+        return [Action.reply_text(services.reply_templates.render("help.usage"))]
 
-    return [Action.reply_text(services.help_catalog.render_detail(arguments))]
+    return [
+        Action.reply_text(
+            services.help_catalog.render_detail(arguments, services.reply_templates)
+        )
+    ]

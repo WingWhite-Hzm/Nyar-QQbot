@@ -140,6 +140,10 @@ Copy-Item reply_templates.example.json reply_templates.json
 
 `reply_templates.json` 已被 Git 忽略。模板中的 `{name}`、`{total}`、`{details}` 等占位符会在回复时替换；建议从示例文件开始修改并保留所需占位符。
 
+模板覆盖正常结果、命令用法、状态提示、校验失败、运行异常以及批量结果的标题和条目格式。键名按功能分组，例如 `system.*`、`admin.*`、`ai.*`、`attribute.*`、`dice.*`、`nickname.*`、`picture.*` 和 `jrrp.*`。异常模板可以使用 `{error}` 和 `{error_type}` 获取底层失败原因；如不希望向聊天窗口展示技术细节，可以省略这些占位符。`system.prepare_failed`、`system.dispatch_failed`、`system.action_failed` 和 `system.image_failed` 分别控制记录失败、命令处理失败、回复发送失败和图片发送失败时的兜底文字。
+
+`.help` 各命令的正文仍由 `help_topics.json` 管理；帮助总览标题、尾注、参数错误和“未找到命令”等外围回复由 `reply_templates.json` 中的 `help.*` 模板管理。
+
 ## 个性化帮助
 
 `.help` 会列出所有命令的简要说明，`.help r` 会显示指定命令的详细说明。复制示例文件后可修改帮助文案：

@@ -7,6 +7,7 @@ from typing import Callable
 from nyar_bot.core.action import Action
 from nyar_bot.core.attribute_aliases import find_attribute
 from nyar_bot.core.context import MessageContext
+from nyar_bot.core.reply_templates import ReplyTemplates
 from nyar_bot.core.services import CommandServices
 from nyar_bot.dice.constants import (
     ALLOWED_CHARS_PATTERN,
@@ -68,7 +69,11 @@ def handle_dice(
         return None
 
     recorder = services.message_recorder
-    name = recorder.get_character_card_display_name(context) if recorder else "用户"
+    name = (
+        recorder.get_character_card_display_name(context)
+        if recorder
+        else services.reply_templates.render("common.user_name")
+    )
 
     try:
         request = parse_roll_request(
@@ -78,13 +83,21 @@ def handle_dice(
         result = roll_expression(request.expression)
         reply = format_roll_result(result, request.reason, name, services)
     except DiceError as error:
-        return [Action.reply_text(f"骰子表达式错误：{error}")]
+        return [
+            Action.reply_text(
+                services.reply_templates.render("dice.roll_error", error=error)
+            )
+        ]
 
     if not request.hidden or context.is_private_chat():
         return [Action.reply_text(reply)]
 
     if recorder is None:
-        return [Action.reply_text("消息记录器尚未初始化，无法发送暗骰结果。")]
+        return [
+            Action.reply_text(
+                services.reply_templates.render("dice.dark_recorder_unavailable")
+            )
+        ]
 
     notice = services.reply_templates.render("dice.dark_notice", name=name)
     private_result = services.reply_templates.render(
@@ -99,18 +112,22 @@ def handle_dice(
     ]
 
 
-def handle_dice_command(message: str) -> str:
+def handle_dice_command(
+    message: str,
+    reply_templates: ReplyTemplates | None = None,
+) -> str:
     """保留一个不依赖上下文的基础骰点入口，便于独立调用。"""
     match = DICE_COMMAND_PATTERN.match(message.strip())
     if not match:
         return ""
 
+    templates = reply_templates or ReplyTemplates()
     try:
         request = parse_roll_request(match.group(1), match.group(2))
         result = roll_expression(request.expression)
-        return _format_plain_result(result)
+        return _format_plain_result(result, templates)
     except DiceError as error:
-        return f"骰子表达式错误：{error}"
+        return templates.render("dice.roll_error", error=error)
 
 
 def _handle_check(
@@ -120,11 +137,19 @@ def _handle_check(
 ) -> list[Action]:
     recorder = services.message_recorder
     if recorder is None:
-        return [Action.reply_text("消息记录器尚未初始化，无法进行检定。")]
+        return [
+            Action.reply_text(
+                services.reply_templates.render("dice.check_recorder_unavailable")
+            )
+        ]
 
     cards = recorder.get_accessible_character_cards(context)
     if not cards:
-        return [Action.reply_text("当前没有可用于检定的角色卡。")]
+        return [
+            Action.reply_text(
+                services.reply_templates.render("dice.check_no_cards")
+            )
+        ]
 
     owned_cards = recorder.get_owned_accessible_character_cards(context)
     # 省略角色名时，如果当前发言者在本窗口只有一张自己的卡，就优先使用它。
@@ -135,14 +160,18 @@ def _handle_check(
         if role_name.casefold() == "@all":
             return [
                 Action.reply_text(
-                    _roll_all_character_checks(cards, attribute_spec),
+                    _roll_all_character_checks(cards, attribute_spec, services),
                 )
             ]
 
         request = parse_check_request(arguments, cards, default_card=default_card)
         result = roll_d100_check(request)
     except DiceError as error:
-        return [Action.reply_text(f"检定格式错误：{error}")]
+        return [
+            Action.reply_text(
+                services.reply_templates.render("dice.check_error", error=error)
+            )
+        ]
 
     reply = format_check_result(result, services)
     return [Action.reply_text(reply)]
@@ -156,7 +185,11 @@ def _handle_opposed(
         request = parse_opposed_request(arguments)
         result = roll_opposed_check(request)
     except DiceError as error:
-        return [Action.reply_text(f"对抗骰格式错误：{error}")]
+        return [
+            Action.reply_text(
+                services.reply_templates.render("dice.opposed_error", error=error)
+            )
+        ]
 
     reply = format_opposed_result(result, services)
     return [Action.reply_text(reply)]
@@ -169,11 +202,19 @@ def _handle_sanity(
 ) -> list[Action]:
     recorder = services.message_recorder
     if recorder is None:
-        return [Action.reply_text("消息记录器尚未初始化，无法进行理智检定。")]
+        return [
+            Action.reply_text(
+                services.reply_templates.render("dice.sanity_recorder_unavailable")
+            )
+        ]
 
     cards = recorder.get_accessible_character_cards(context)
     if not cards:
-        return [Action.reply_text("当前没有可用于理智检定的角色卡。")]
+        return [
+            Action.reply_text(
+                services.reply_templates.render("dice.sanity_no_cards")
+            )
+        ]
 
     owned_cards = recorder.get_owned_accessible_character_cards(context)
     default_card = owned_cards[0] if len(owned_cards) == 1 else None
@@ -184,22 +225,37 @@ def _handle_sanity(
             loss_spec = parse_sanity_loss_spec(loss_spec_text)
             return [
                 Action.reply_text(
-                    _roll_all_sanity_checks(cards, loss_spec, recorder),
+                    _roll_all_sanity_checks(cards, loss_spec, recorder, services),
                 )
             ]
 
         request = parse_sanity_request(arguments, cards, default_card=default_card)
     except DiceError as error:
-        return [Action.reply_text(f"理智检定格式错误：{error}")]
+        return [
+            Action.reply_text(
+                services.reply_templates.render("dice.sanity_error", error=error)
+            )
+        ]
 
     if str(request.card.get("owner_openid", "")).strip() != context.user_id:
-        card_name = _card_display_name(request.card)
-        return [Action.reply_text(f"<{card_name}>不属于你，不能修改理智。")]
+        card_name = _card_display_name(request.card, services)
+        return [
+            Action.reply_text(
+                services.reply_templates.render(
+                    "dice.sanity_forbidden",
+                    card_name=card_name,
+                )
+            )
+        ]
 
     try:
         result = roll_sanity_check(request)
     except DiceError as error:
-        return [Action.reply_text(f"理智检定格式错误：{error}")]
+        return [
+            Action.reply_text(
+                services.reply_templates.render("dice.sanity_error", error=error)
+            )
+        ]
 
     _save_sanity_result(recorder, result)
 
@@ -497,28 +553,40 @@ def _roll_all_sanity_checks(
     cards: list[dict],
     loss_spec: SanityLossSpec,
     recorder,
+    services: CommandServices,
 ) -> str:
     rng = random.Random()
-    lines = ["批量理智检定："]
+    lines = [services.reply_templates.render("dice.batch_sanity_header")]
 
     for index, card in enumerate(cards, start=1):
-        card_name = _card_display_name(card)
+        card_name = _card_display_name(card, services)
         try:
             request = _build_sanity_request(card, loss_spec)
             result = roll_sanity_check(request, rng)
             _save_sanity_result(recorder, result)
         except DiceError as error:
             lines.append(
-                f"{index}. <{card_name}>："
-                f"{_format_batch_card_error(card_name, error)}"
+                services.reply_templates.render(
+                    "dice.batch_sanity_error",
+                    index=index,
+                    card_name=card_name,
+                    error=_format_batch_card_error(card_name, error),
+                )
             )
             continue
 
         lines.append(
-            f"{index}. <{card_name}>："
-            f"{result.success_level}（D100={result.roll}/{request.sanity_value}），"
-            f"理智 {request.sanity_value} -> {result.new_sanity_value}"
-            f"（减少 {result.loss}）；{result.details}"
+            services.reply_templates.render(
+                "dice.batch_sanity_item",
+                index=index,
+                card_name=card_name,
+                success_level=result.success_level,
+                roll=result.roll,
+                old_value=request.sanity_value,
+                new_value=result.new_sanity_value,
+                loss=result.loss,
+                details=result.details,
+            )
         )
 
     return "\n".join(lines)
@@ -654,26 +722,45 @@ def _build_check_request(
     )
 
 
-def _roll_all_character_checks(cards: list[dict], attribute_spec: str) -> str:
+def _roll_all_character_checks(
+    cards: list[dict],
+    attribute_spec: str,
+    services: CommandServices,
+) -> str:
     rng = random.Random()
-    lines = [f"批量检定：{attribute_spec}"]
+    lines = [
+        services.reply_templates.render(
+            "dice.batch_check_header",
+            attribute_spec=attribute_spec,
+        )
+    ]
 
     for index, card in enumerate(cards, start=1):
-        card_name = _card_display_name(card)
+        card_name = _card_display_name(card, services)
         try:
             request = _build_check_request(card, attribute_spec)
             result = roll_d100_check(request, rng)
         except DiceError as error:
             lines.append(
-                f"{index}. <{card_name}>："
-                f"{_format_batch_card_error(card_name, error)}"
+                services.reply_templates.render(
+                    "dice.batch_check_error",
+                    index=index,
+                    card_name=card_name,
+                    error=_format_batch_card_error(card_name, error),
+                )
             )
             continue
 
         lines.append(
-            f"{index}. <{card_name}>："
-            f"{result.success_level}（D100={result.roll}/{result.target_value}）；"
-            f"{result.details}"
+            services.reply_templates.render(
+                "dice.batch_check_item",
+                index=index,
+                card_name=card_name,
+                success_level=result.success_level,
+                roll=result.roll,
+                target=result.target_value,
+                details=result.details,
+            )
         )
 
     return "\n".join(lines)
@@ -1074,7 +1161,11 @@ def format_roll_result(
     name: str,
     services: CommandServices,
 ) -> str:
-    reason_prefix = f"由于{reason}，" if reason else ""
+    reason_prefix = (
+        services.reply_templates.render("dice.reason_prefix", reason=reason)
+        if reason
+        else ""
+    )
     if result.repeat_count == 1:
         single = result.results[0]
         return services.reply_templates.render(
@@ -1083,11 +1174,11 @@ def format_roll_result(
             name=name,
             expression=result.original_expression,
             total=single.total,
-            details=_format_single_details(single),
+            details=_format_single_details(single, services.reply_templates),
         ).rstrip()
 
     result_lines = [
-        f"{_format_single_details(single)}"
+        _format_single_details(single, services.reply_templates)
         for index, single in enumerate(result.results, start=1)
     ]
     return services.reply_templates.render(
@@ -1149,7 +1240,7 @@ def format_opposed_result(
         b_roll=side_b.roll,
         b_success_level=side_b.success_level,
         b_details=side_b.details,
-        details=_format_opposed_details(result),
+        details=_format_opposed_details(result, services.reply_templates),
     ).rstrip()
 
 
@@ -1162,7 +1253,7 @@ def format_sanity_result(
         if result.success
         else "dice.sanity.failure"
     )
-    card_name = _card_display_name(result.request.card)
+    card_name = _card_display_name(result.request.card, services)
     return services.reply_templates.render(
         template_key,
         name=card_name,
@@ -1177,15 +1268,23 @@ def format_sanity_result(
     ).rstrip()
 
 
-def _format_opposed_details(result: OpposedResult) -> str:
-    return (
-        f"A 明细：{result.side_a.details}\n"
-        f"B 明细：{result.side_b.details}"
+def _format_opposed_details(result: OpposedResult, reply_templates: ReplyTemplates) -> str:
+    return reply_templates.render(
+        "dice.opposed_details",
+        a_details=result.side_a.details,
+        b_details=result.side_b.details,
     )
 
 
-def _card_display_name(card: dict) -> str:
-    return str(card.get("name", "")).strip() or "未命名角色"
+def _card_display_name(
+    card: dict,
+    services: CommandServices | None = None,
+) -> str:
+    if str(card.get("name", "")).strip():
+        return str(card.get("name", "")).strip()
+    if services is not None:
+        return services.reply_templates.render("common.unnamed_character")
+    return "未命名角色"
 
 
 def _format_batch_card_error(card_name: str, error: DiceError) -> str:
@@ -1210,25 +1309,44 @@ def _select_check_template_key(success_level: str, services: CommandServices) ->
     return level_template_key
 
 
-def _format_single_details(single: SingleRollResult) -> str:
+def _format_single_details(
+    single: SingleRollResult,
+    reply_templates: ReplyTemplates,
+) -> str:
     details = single.attribute_details + single.dice_details
     if single.calculated_expression != str(single.total):
-        details.append(f"计算={single.calculated_expression}")
-    return "；".join(details) or "直接取值"
+        details.append(
+            reply_templates.render(
+                "dice.single_calculation_detail",
+                expression=single.calculated_expression,
+            )
+        )
+    return "；".join(details) or reply_templates.render("dice.single_direct_detail")
 
 
-def _format_plain_result(result: RollResult) -> str:
+def _format_plain_result(result: RollResult, reply_templates: ReplyTemplates) -> str:
     if result.repeat_count == 1:
         single = result.results[0]
-        return (
-            f"骰点：{result.original_expression}\n"
-            f"结果：{single.total}\n"
-            f"明细：{_format_single_details(single)}"
+        return reply_templates.render(
+            "dice.plain_single",
+            expression=result.original_expression,
+            total=single.total,
+            details=_format_single_details(single, reply_templates),
         )
 
-    lines = [f"重复投掷：{result.original_expression}"]
+    lines = [
+        reply_templates.render(
+            "dice.plain_repeat_header",
+            expression=result.original_expression,
+        )
+    ]
     lines.extend(
-        f"{index}. {single.total}（{_format_single_details(single)}）"
+        reply_templates.render(
+            "dice.plain_repeat_item",
+            index=index,
+            total=single.total,
+            details=_format_single_details(single, reply_templates),
+        )
         for index, single in enumerate(result.results, start=1)
     )
     return "\n".join(lines)

@@ -3,9 +3,12 @@ import json
 from pathlib import Path
 from typing import Any
 
+from nyar_bot.core.reply_templates import ReplyTemplates
+
 
 DEFAULT_HELP_ORDER = [
     "help",
+    "ai",
     "r",
     "rh",
     "rd",
@@ -27,6 +30,17 @@ DEFAULT_HELP_TOPICS: dict[str, dict[str, Any]] = {
             "不带命令时列出所有命令的简要说明。\n"
             "带命令时查看该命令的详细说明，例如：.help r、.help rd。\n"
             "帮助内容可复制 help_topics.example.json 为 help_topics.json 后自行修改。"
+        ),
+    },
+    "ai": {
+        "summary": ".ai [on|off]：查看或切换当前聊天的 AI 聊天。",
+        "detail": (
+            ".ai / .ai status：查看当前聊天的 AI 状态。\n"
+            ".ai on：开启当前单聊或群聊的 AI 聊天。\n"
+            ".ai off：关闭当前聊天的 AI 聊天。\n"
+            "使用前需要在 config.json 中设置 ai.enabled=true。\n"
+            "单聊开启后会回复所有非命令消息；群聊开启后会在 @ 机器人或消息包含触发词时回复，"
+            "并可按配置主动参与群聊。"
         ),
     },
     "r": {
@@ -157,30 +171,36 @@ class HelpCatalog:
         if overrides:
             self._apply_data(overrides, "overrides")
 
-    def render_summary(self) -> str:
-        lines = ["可用命令："]
+    def render_summary(self, reply_templates: ReplyTemplates | None = None) -> str:
+        templates = reply_templates or ReplyTemplates()
+        lines = [templates.render("help.summary_header")]
         listed_names: set[str] = set()
 
         for name in self.order:
             topic = self.topics.get(name)
             if topic is None:
                 continue
-            lines.append(self._format_summary_line(name, topic))
+            lines.append(self._format_summary_line(name, topic, templates))
             listed_names.add(name)
 
         for name in sorted(name for name in self.topics if name not in listed_names):
-            lines.append(self._format_summary_line(name, self.topics[name]))
+            lines.append(self._format_summary_line(name, self.topics[name], templates))
 
-        lines.append("使用 .help <命令> 查看详细说明，例如：.help r")
+        lines.append(templates.render("help.summary_footer"))
         return "\n".join(lines)
 
-    def render_detail(self, command_name: str) -> str:
+    def render_detail(
+        self,
+        command_name: str,
+        reply_templates: ReplyTemplates | None = None,
+    ) -> str:
+        templates = reply_templates or ReplyTemplates()
         normalized_name = self.normalize_command_name(command_name)
         topic_name = self._resolve_topic_name(normalized_name)
         if topic_name is None:
-            return (
-                f"未找到命令说明：{command_name.strip()}\n"
-                "使用 .help 查看可用命令。"
+            return templates.render(
+                "help.not_found",
+                command=command_name.strip(),
             )
 
         topic = self.topics[topic_name]
@@ -212,11 +232,22 @@ class HelpCatalog:
                 return name
         return None
 
-    def _format_summary_line(self, name: str, topic: dict[str, Any]) -> str:
+    def _format_summary_line(
+        self,
+        name: str,
+        topic: dict[str, Any],
+        reply_templates: ReplyTemplates,
+    ) -> str:
         summary = str(topic.get("summary", "")).strip()
         if summary.startswith((".", "/")):
             return summary
-        return f".{name} - {summary}" if summary else f".{name}"
+        if summary:
+            return reply_templates.render(
+                "help.summary_line",
+                name=name,
+                summary=summary,
+            )
+        return reply_templates.render("help.summary_name_only", name=name)
 
     def _apply_data(self, data: Any, source: str) -> None:
         if not isinstance(data, dict):

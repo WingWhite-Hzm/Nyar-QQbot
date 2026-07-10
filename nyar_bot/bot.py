@@ -8,6 +8,7 @@ from botpy.message import C2CMessage, GroupMessage
 
 from nyar_bot.adapters.botpy_compat import install_group_message_parsers
 from nyar_bot.adapters.qq_message import (
+    ImageActionError,
     build_c2c_message_context,
     build_group_message_context,
     execute_actions,
@@ -28,6 +29,7 @@ from nyar_bot.core.action import Action
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.deduplicator import MessageDeduplicator
 from nyar_bot.core.dispatcher import dispatch_message_async
+from nyar_bot.core.reply_templates import DEFAULT_REPLY_TEMPLATES
 from nyar_bot.core.services import CommandServices
 from nyar_bot.config import AiConfig
 from nyar_bot.storage.message_recorder import MessageRecorder
@@ -132,17 +134,92 @@ class NyarClient(botpy.Client):
             _log.debug("忽略重复消息：%s", context.message_id)
             return
 
-        self._mark_memory_activity()
-        self._remember_group_api(api, context)
-        self._mark_ai_proactive_group_activity(context)
-        self.message_recorder.record(context)
-        memory_identity = self._memory_identity(context)
-        self._record_ai_sensory_memory(context, memory_identity)
-        actions = await dispatch_message_async(context, self.command_services)
-        if not actions:
-            actions = await self._build_ai_chat_actions(context)
-        await execute_actions(api, context, actions)
+        try:
+            self._mark_memory_activity()
+            self._remember_group_api(api, context)
+            self._mark_ai_proactive_group_activity(context)
+            self.message_recorder.record(context)
+            memory_identity = self._memory_identity(context)
+            self._record_ai_sensory_memory(context, memory_identity)
+        except Exception as error:
+            _log.exception("消息准备阶段失败")
+            await self._send_failure_reply(
+                api,
+                context,
+                "system.prepare_failed",
+                error,
+            )
+            return
+
+        try:
+            actions = await dispatch_message_async(context, self.command_services)
+            if not actions:
+                actions = await self._build_ai_chat_actions(context)
+        except Exception as error:
+            _log.exception("消息分发阶段失败")
+            await self._send_failure_reply(
+                api,
+                context,
+                "system.dispatch_failed",
+                error,
+            )
+            return
+
+        try:
+            await execute_actions(api, context, actions)
+        except ImageActionError as error:
+            _log.exception("图片动作执行失败")
+            await self._send_failure_reply(
+                api,
+                context,
+                "system.image_failed",
+                error,
+            )
+            return
+        except Exception as error:
+            _log.exception("消息动作执行失败")
+            await self._send_failure_reply(
+                api,
+                context,
+                "system.action_failed",
+                error,
+            )
+            return
+
         self._record_ai_command_event_memory(context, actions, self._memory_identity(context))
+
+    async def _send_failure_reply(
+        self,
+        api,
+        context: MessageContext,
+        template_key: str,
+        error: Exception,
+    ) -> None:
+        """尽力回复错误提示；若 QQ 文字接口也失败，只记录日志并结束。"""
+        template_values = {
+            "error": str(error),
+            "error_type": type(error).__name__,
+            "message_id": context.message_id,
+            "chat_type": context.chat_type,
+            "chat_id": context.chat_id,
+        }
+        try:
+            content = self.command_services.reply_templates.render(
+                template_key,
+                **template_values,
+            )
+        except Exception:
+            _log.exception("错误回复模板渲染失败，改用内置默认模板：%s", template_key)
+            content = DEFAULT_REPLY_TEMPLATES[template_key].format_map(template_values)
+
+        try:
+            await execute_actions(
+                api,
+                context,
+                [Action.reply_text(content)],
+            )
+        except Exception:
+            _log.exception("错误提示发送失败，无法继续向当前会话回复")
 
     def _build_sensory_memory(self) -> SensoryMemoryStore | None:
         if not self.ai_config.enabled:

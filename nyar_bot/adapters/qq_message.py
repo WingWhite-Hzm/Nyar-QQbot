@@ -8,6 +8,22 @@ class ActionExecutionError(Exception):
     """动作内容无法由 QQ 适配层执行。"""
 
 
+class TextSendError(ActionExecutionError):
+    """QQ 文字消息接口异常或未返回可确认的结果。"""
+
+
+class ImageActionError(ActionExecutionError):
+    """图片上传或图片消息发送失败。"""
+
+
+class ImageUploadError(ImageActionError):
+    """QQ 图片上传接口未返回可用于发送的媒体数据。"""
+
+
+class ImageSendError(ImageActionError):
+    """图片已上传，但 QQ 图片消息发送失败。"""
+
+
 def _to_string(value) -> str:
     """将 SDK 中可能为空的字段统一转换为字符串。"""
     return "" if value is None else str(value)
@@ -94,17 +110,21 @@ async def _send_text(
         common_arguments["msg_seq"] = reply_sequence
 
     if target_type == "group":
-        await api.post_group_message(
+        response = await api.post_group_message(
             group_openid=target_id,
             **common_arguments,
         )
+        if response is None:
+            raise TextSendError("群聊文字消息接口未返回响应")
         return
 
     if target_type == "private":
-        await api.post_c2c_message(
+        response = await api.post_c2c_message(
             openid=target_id,
             **common_arguments,
         )
+        if response is None:
+            raise TextSendError("单聊文字消息接口未返回响应")
         return
 
     raise ActionExecutionError(f"不支持的文字动作目标类型：{target_type}")
@@ -152,7 +172,21 @@ async def _send_image(
     if not image_url:
         raise ActionExecutionError("图片动作缺少图片 URL")
 
-    media = await _upload_image_media(api, target_type, target_id, image_url)
+    try:
+        media = await _upload_image_media(api, target_type, target_id, image_url)
+    except Exception as error:
+        raise ImageUploadError(
+            f"图片上传接口调用失败：{error or type(error).__name__}"
+        ) from error
+
+    file_info = (
+        media.get("file_info")
+        if isinstance(media, dict)
+        else getattr(media, "file_info", None)
+    )
+    if not str(file_info or "").strip():
+        raise ImageUploadError("图片上传接口未返回有效 file_info")
+
     common_arguments = {
         "msg_type": 7,
         "content": content,
@@ -165,17 +199,31 @@ async def _send_image(
         common_arguments["msg_seq"] = reply_sequence
 
     if target_type == "group":
-        await api.post_group_message(
-            group_openid=target_id,
-            **common_arguments,
-        )
+        try:
+            response = await api.post_group_message(
+                group_openid=target_id,
+                **common_arguments,
+            )
+        except Exception as error:
+            raise ImageSendError(
+                f"群聊图片消息发送失败：{error or type(error).__name__}"
+            ) from error
+        if response is None:
+            raise ImageSendError("群聊图片消息接口未返回响应")
         return
 
     if target_type == "private":
-        await api.post_c2c_message(
-            openid=target_id,
-            **common_arguments,
-        )
+        try:
+            response = await api.post_c2c_message(
+                openid=target_id,
+                **common_arguments,
+            )
+        except Exception as error:
+            raise ImageSendError(
+                f"单聊图片消息发送失败：{error or type(error).__name__}"
+            ) from error
+        if response is None:
+            raise ImageSendError("单聊图片消息接口未返回响应")
         return
 
     raise ActionExecutionError(f"不支持的图片动作目标类型：{target_type}")

@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock, patch
 
 from nyar_bot.ai.chat_state import AiChatStateStore, AiChatTrigger
 from nyar_bot.ai.proactive import AiProactiveGroupTracker
@@ -304,6 +304,93 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
             identity=ANY,
         )
         client.ai_sensory_memory.append_event.assert_not_called()
+
+    async def test_image_upload_failure_replies_with_template(self):
+        client = self.make_client()
+        client.command_services.reply_templates.templates["system.image_failed"] = (
+            "IMAGE FAILED: {error_type}"
+        )
+        api = AsyncMock()
+        api.post_group_file.return_value = None
+        context = make_group_context("message-1", content=".pic")
+
+        with patch(
+            "nyar_bot.bot.dispatch_message_async",
+            new=AsyncMock(
+                return_value=[
+                    Action.send_image("随机图片：", "https://example.com/a.jpg")
+                ]
+            ),
+        ):
+            await client._handle_message(api, context)
+
+        api.post_group_message.assert_awaited_once_with(
+            group_openid="group-1",
+            msg_type=0,
+            content="IMAGE FAILED: ImageUploadError",
+            msg_id="message-1",
+            msg_seq=1,
+        )
+
+    async def test_record_failure_replies_instead_of_escaping(self):
+        client = self.make_client()
+        client.message_recorder.record.side_effect = RuntimeError("storage failed")
+        api = AsyncMock()
+
+        await client._handle_message(api, make_group_context("message-1"))
+
+        self.assertEqual(
+            api.post_group_message.await_args.kwargs["content"],
+            "消息记录失败，请稍后重试。",
+        )
+
+    async def test_dispatch_failure_replies_instead_of_escaping(self):
+        client = self.make_client()
+        api = AsyncMock()
+
+        with patch(
+            "nyar_bot.bot.dispatch_message_async",
+            new=AsyncMock(side_effect=RuntimeError("dispatch failed")),
+        ):
+            await client._handle_message(api, make_group_context("message-1"))
+
+        self.assertEqual(
+            api.post_group_message.await_args.kwargs["content"],
+            "消息处理失败，请稍后重试。",
+        )
+
+    async def test_action_failure_attempts_a_fallback_reply(self):
+        client = self.make_client()
+        api = AsyncMock()
+        api.post_group_message.side_effect = [
+            None,
+            {"id": "fallback-message"},
+        ]
+
+        with patch(
+            "nyar_bot.bot.dispatch_message_async",
+            new=AsyncMock(return_value=[Action.reply_text("正常回复")]),
+        ):
+            await client._handle_message(api, make_group_context("message-1"))
+
+        self.assertEqual(api.post_group_message.await_count, 2)
+        self.assertEqual(
+            api.post_group_message.await_args_list[1].kwargs["content"],
+            "回复发送失败，请稍后重试。",
+        )
+
+    async def test_fallback_send_failure_is_swallowed_after_logging(self):
+        client = self.make_client()
+        api = AsyncMock()
+        api.post_group_message.side_effect = RuntimeError("network unavailable")
+
+        with patch(
+            "nyar_bot.bot.dispatch_message_async",
+            new=AsyncMock(return_value=[Action.reply_text("正常回复")]),
+        ):
+            await client._handle_message(api, make_group_context("message-1"))
+
+        self.assertEqual(api.post_group_message.await_count, 2)
 
     def test_command_event_summary_ignores_active_send_text(self):
         context = make_group_context("message-1", content=".rh 1d1")

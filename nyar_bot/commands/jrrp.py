@@ -11,7 +11,6 @@ from nyar_bot.core.services import CommandServices
 
 JRRP_COMMAND_PATTERN = re.compile(r"^[./]?jrrp(?=$|\s)\s*(.*)$", re.IGNORECASE)
 DEFAULT_JRRP_IMAGE_URLS_PATH = Path("resources/jrrp_picture_urls.txt")
-JRRP_USAGE_TEXT = "今日人品格式：.jrrp"
 
 
 class JrrpError(Exception):
@@ -28,12 +27,16 @@ def handle_jrrp_command(
         return None
 
     if match.group(1).strip():
-        return [Action.reply_text(JRRP_USAGE_TEXT)]
+        return [Action.reply_text(services.reply_templates.render("jrrp.usage"))]
 
     try:
         result, is_repeat = _get_or_draw_today_result(context, services)
     except (JrrpError, ValueError) as error:
-        return [Action.reply_text(f"今日人品失败：{error}")]
+        return [
+            Action.reply_text(
+                services.reply_templates.render("jrrp.failed", error=error)
+            )
+        ]
 
     name = _display_name(context, services)
     text = _format_jrrp_reply(result, is_repeat, name, services)
@@ -106,7 +109,9 @@ def _format_jrrp_reply(
     services: CommandServices,
 ) -> str:
     image_url = str(result.get("image_url", "")).strip()
-    image_status = "已附上今日抽签图" if image_url else "抽签图片暂未配置"
+    image_status = services.reply_templates.render(
+        "jrrp.image_attached" if image_url else "jrrp.image_unavailable"
+    )
     template_key = "jrrp.repeat" if is_repeat else "jrrp.draw"
     text = services.reply_templates.render(
         template_key,
@@ -118,12 +123,19 @@ def _format_jrrp_reply(
     ).rstrip()
     if text:
         return text
-    return f"<{name}>今日人品：{int(result.get('luck', 0))}/100"
+    return services.reply_templates.render(
+        "jrrp.fallback",
+        name=name,
+        luck=int(result.get("luck", 0)),
+        date=str(result.get("date", "")),
+        image_url=image_url,
+        image_status=image_status,
+    )
 
 
 def _display_name(context: MessageContext, services: CommandServices) -> str:
     if services.message_recorder is None:
-        return "用户"
+        return services.reply_templates.render("common.user_name")
     return services.message_recorder.get_display_name(context)
 
 

@@ -1,6 +1,7 @@
 {
   "order": [
     "help",
+    "ai",
     "r",
     "rh",
     "rd",
@@ -17,6 +18,10 @@
     "help": {
       "summary": ".help [命令]：查看命令说明。",
       "detail": ".help [命令]\n不带命令时列出所有命令的简要说明。\n带命令时查看该命令的详细说明，例如：.help r、.help rd。"
+    },
+    "ai": {
+      "summary": ".ai [on|off]：查看或切换当前聊天的 AI 聊天。",
+      "detail": ".ai / .ai status：查看当前聊天的 AI 状态。\n.ai on：开启当前单聊或群聊的 AI 聊天。\n.ai off：关闭当前聊天的 AI 聊天。\n使用前需要在 config.json 中设置 ai.enabled=true。\n单聊开启后会回复所有非命令消息；群聊开启后会在 @ 机器人或消息包含触发词时回复，并可按配置主动参与群聊。"
     },
     "r": {
       "summary": ".r 表达式 [原因]：普通骰点。",

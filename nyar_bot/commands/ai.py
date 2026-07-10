@@ -8,9 +8,6 @@ from nyar_bot.storage.json_store import StorageError
 
 
 AI_COMMAND_PATTERN = re.compile(r"^[./]ai(?:\s+|$)", re.IGNORECASE)
-AI_USAGE_TEXT = "AI 聊天开关用法：.ai / .ai on / .ai off"
-
-
 def handle_ai_command(
     context: MessageContext,
     services: CommandServices,
@@ -38,7 +35,7 @@ def _handle_ai_switch(
     if not services.ai_config.enabled:
         return [
             Action.reply_text(
-                "AI 功能尚未启用，请先在本地 config.json 中设置 ai.enabled=true。"
+                services.reply_templates.render("ai.disabled")
             )
         ]
 
@@ -46,19 +43,43 @@ def _handle_ai_switch(
         state_store = _state_store_from_services(services)
         if argument in {"", "status"}:
             enabled = state_store.is_enabled(context)
-            return [Action.reply_text(_status_text(enabled))]
+            status = "开启" if enabled else "关闭"
+            return [
+                Action.reply_text(
+                    services.reply_templates.render(
+                        "ai.switch.status",
+                        status=status,
+                        enabled=enabled,
+                    )
+                )
+            ]
 
         if argument == "on":
             state_store.set_enabled(context, True)
-            return [Action.reply_text("已开启当前聊天的 AI 聊天。")]
+            return [
+                Action.reply_text(
+                    services.reply_templates.render("ai.switch.enabled")
+                )
+            ]
 
         if argument == "off":
             state_store.set_enabled(context, False)
-            return [Action.reply_text("已关闭当前聊天的 AI 聊天。")]
+            return [
+                Action.reply_text(
+                    services.reply_templates.render("ai.switch.disabled")
+                )
+            ]
     except (OSError, StorageError, ValueError) as error:
-        return [Action.reply_text(f"AI 聊天状态读写失败：{error}")]
+        return [
+            Action.reply_text(
+                services.reply_templates.render(
+                    "ai.switch.state_error",
+                    error=error,
+                )
+            )
+        ]
 
-    return [Action.reply_text(AI_USAGE_TEXT)]
+    return [Action.reply_text(services.reply_templates.render("ai.switch.usage"))]
 
 
 def _extract_ai_argument(context: MessageContext) -> str | None:
@@ -78,8 +99,3 @@ def _state_store_from_services(services: CommandServices) -> AiChatStateStore:
     if services.ai_chat_state_store is not None:
         return services.ai_chat_state_store
     return AiChatStateStore(services.ai_config.chat_state_path)
-
-
-def _status_text(enabled: bool) -> str:
-    status = "开启" if enabled else "关闭"
-    return f"当前聊天的 AI 聊天：{status}。使用 .ai on / .ai off 切换。"

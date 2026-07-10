@@ -29,7 +29,7 @@ async def build_ai_reply_action(
     """为被动触发的聊天消息生成 AI 回复动作。"""
     if not services.ai_config.enabled:
         return Action.reply_text(
-            "AI 功能尚未启用，请先在本地 config.json 中设置 ai.enabled=true。"
+            services.reply_templates.render("ai.disabled")
         )
 
     prompt = context.clean_content.strip()
@@ -42,7 +42,7 @@ async def build_ai_reply_action(
     except AiTaskBusyError as error:
         if suppress_busy:
             return Action.none()
-        return _task_busy_action(error)
+        return _task_busy_action(error, services)
     except AiRuntimeError as error:
         if suppress_errors:
             _log.warning("AI 回复被静默跳过：%s", error)
@@ -85,37 +85,57 @@ async def _chat_with_task_status_async(
         task_manager.finish(ticket)
 
 
-def _task_busy_action(error: AiTaskBusyError) -> Action:
+def _task_busy_action(error: AiTaskBusyError, services: CommandServices) -> Action:
     status = error.status
     if status.is_timeout_reached():
         return Action.reply_text(
-            f"AI 正在处理上一条请求，已运行 {status.elapsed_seconds()} 秒，"
-            "已经超过当前超时设置；请稍后再试，或检查 llama-server 是否卡住。"
+            services.reply_templates.render(
+                "ai.busy.timeout",
+                elapsed_seconds=status.elapsed_seconds(),
+                timeout_seconds=status.timeout_seconds,
+            )
         )
-    return Action.reply_text(status.busy_reply())
+    return Action.reply_text(
+        services.reply_templates.render(
+            "ai.busy",
+            elapsed_seconds=status.elapsed_seconds(),
+            timeout_seconds=status.timeout_seconds,
+        )
+    )
 
 
 def _runtime_error_action(error: AiRuntimeError, services: CommandServices) -> Action:
     if isinstance(error, AiServerUnavailableError):
         return Action.reply_text(
-            "本地 AI 服务暂时不可用，请确认 llama-server 已启动。\n"
-            f"错误：{error}"
+            services.reply_templates.render(
+                "ai.server_unavailable",
+                error=error,
+            )
         )
     if isinstance(error, AiNoModelsError):
         return Action.reply_text(
-            "本地 AI 服务已连接，但没有返回可用模型，请检查 llama-server 的模型加载状态。"
+            services.reply_templates.render("ai.no_models")
         )
     if isinstance(error, AiPromptBuildRuntimeError):
-        return Action.reply_text(f"AI 提示词构建失败：{error}")
+        return Action.reply_text(
+            services.reply_templates.render("ai.prompt_error", error=error)
+        )
     if isinstance(error, AiChatTimeoutError):
         return Action.reply_text(
-            f"AI 回复超时（当前超时 {int(services.ai_config.timeout_seconds)} 秒），"
-            "请稍后重试或降低 max_tokens。"
+            services.reply_templates.render(
+                "ai.timeout",
+                timeout_seconds=int(services.ai_config.timeout_seconds),
+                error=error,
+            )
         )
     if isinstance(error, AiChatFailedError):
-        return Action.reply_text(f"AI 回复失败：{error}")
+        return Action.reply_text(
+            services.reply_templates.render("ai.failed", error=error)
+        )
     if isinstance(error, AiEmptyReplyError):
-        return Action.reply_text("AI 没有返回可发送内容，请稍后重试。")
+        return Action.reply_text(services.reply_templates.render("ai.empty_reply"))
 
     _log.warning("未知 AI 运行时错误：%s", error)
-    return Action.reply_text(f"AI 回复失败：{error}")
+    return Action.reply_text(
+        services.reply_templates.render("ai.failed", error=error)
+    )

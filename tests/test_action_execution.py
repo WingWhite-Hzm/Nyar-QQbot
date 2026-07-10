@@ -1,7 +1,13 @@
 import unittest
 from unittest.mock import AsyncMock
 
-from nyar_bot.adapters.qq_message import ActionExecutionError, execute_actions
+from nyar_bot.adapters.qq_message import (
+    ActionExecutionError,
+    ImageSendError,
+    ImageUploadError,
+    TextSendError,
+    execute_actions,
+)
 from nyar_bot.core.action import Action
 from nyar_bot.core.context import MessageContext
 
@@ -72,6 +78,17 @@ class ActionExecutionTest(unittest.IsolatedAsyncioTestCase):
             content="主动消息",
         )
 
+    async def test_text_send_without_response_is_reported(self):
+        api = AsyncMock()
+        api.post_group_message.return_value = None
+
+        with self.assertRaisesRegex(TextSendError, "未返回响应"):
+            await execute_actions(
+                api,
+                make_context("group"),
+                [Action.reply_text("回复内容")],
+            )
+
     async def test_reply_image_uploads_group_url_then_sends_media(self):
         api = AsyncMock()
         media = {"file_uuid": "file-1", "file_info": "info", "ttl": 3600}
@@ -123,6 +140,48 @@ class ActionExecutionTest(unittest.IsolatedAsyncioTestCase):
             msg_id="message-1",
             msg_seq=1,
         )
+
+    async def test_image_upload_without_file_info_stops_before_message_send(self):
+        api = AsyncMock()
+        api.post_group_file.return_value = None
+
+        with self.assertRaisesRegex(ImageUploadError, "file_info"):
+            await execute_actions(
+                api,
+                make_context("group"),
+                [Action.send_image("随机图片：", "https://example.com/a.jpg")],
+            )
+
+        api.post_group_message.assert_not_awaited()
+
+    async def test_image_upload_exception_is_wrapped(self):
+        api = AsyncMock()
+        api.post_group_file.side_effect = TimeoutError("upload timeout")
+
+        with self.assertRaisesRegex(ImageUploadError, "upload timeout"):
+            await execute_actions(
+                api,
+                make_context("group"),
+                [Action.send_image("随机图片：", "https://example.com/a.jpg")],
+            )
+
+        api.post_group_message.assert_not_awaited()
+
+    async def test_image_message_failure_is_wrapped(self):
+        api = AsyncMock()
+        api.post_group_file.return_value = {
+            "file_uuid": "file-1",
+            "file_info": "info",
+            "ttl": 3600,
+        }
+        api.post_group_message.side_effect = RuntimeError("message failed")
+
+        with self.assertRaisesRegex(ImageSendError, "message failed"):
+            await execute_actions(
+                api,
+                make_context("group"),
+                [Action.send_image("随机图片：", "https://example.com/a.jpg")],
+            )
 
     async def test_rejects_empty_image_url(self):
         api = AsyncMock()

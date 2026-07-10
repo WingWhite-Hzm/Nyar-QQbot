@@ -4,12 +4,7 @@ from dataclasses import dataclass
 from threading import RLock
 
 from nyar_bot.core.context import MessageContext
-
-
-BUSY_REPLY_TEXT = (
-    "AI 正在处理上一条请求，已运行 {elapsed_seconds} 秒。"
-    "请稍后再试。"
-)
+from nyar_bot.core.reply_templates import ReplyTemplates
 
 
 class AiTaskBusyError(Exception):
@@ -42,9 +37,16 @@ class AiTaskStatus:
     def is_timeout_reached(self, now: float | None = None) -> bool:
         return self.elapsed_seconds(now) >= self.timeout_seconds
 
-    def busy_reply(self, now: float | None = None) -> str:
-        return BUSY_REPLY_TEXT.format(
+    def busy_reply(
+        self,
+        now: float | None = None,
+        reply_templates: ReplyTemplates | None = None,
+    ) -> str:
+        templates = reply_templates or ReplyTemplates()
+        return templates.render(
+            "ai.busy",
             elapsed_seconds=self.elapsed_seconds(now),
+            timeout_seconds=self.timeout_seconds,
         )
 
 

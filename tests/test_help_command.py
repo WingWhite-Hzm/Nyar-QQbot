@@ -30,6 +30,7 @@ class HelpCommandTest(unittest.TestCase):
         self.assertIn("可用命令", actions[0].content)
         self.assertIn(".r 表达式", actions[0].content)
         self.assertIn(".jrrp", actions[0].content)
+        self.assertIn(".ai", actions[0].content)
         self.assertIn(".help <命令>", actions[0].content)
 
     def test_help_with_command_returns_detail(self):
@@ -38,6 +39,17 @@ class HelpCommandTest(unittest.TestCase):
         self.assertEqual(actions[0].type, "reply_text")
         self.assertIn(".r [表达式]", actions[0].content)
         self.assertIn("示例：.r 1d100", actions[0].content)
+
+    def test_ai_help_describes_status_switches_and_prerequisite(self):
+        actions = handle_help_command(make_context(".help ai"), CommandServices())
+
+        self.assertEqual(actions[0].type, "reply_text")
+        self.assertIn(".ai / .ai status", actions[0].content)
+        self.assertIn(".ai on", actions[0].content)
+        self.assertIn(".ai off", actions[0].content)
+        self.assertIn("ai.enabled=true", actions[0].content)
+        self.assertIn("单聊", actions[0].content)
+        self.assertIn("群聊", actions[0].content)
 
     def test_help_normalizes_dot_and_alias(self):
         dot_actions = handle_help_command(make_context(".help .rd"), CommandServices())
