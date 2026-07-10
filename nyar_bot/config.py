@@ -47,6 +47,12 @@ class AiConfig:
     short_term_memory_summary_max_chars: int = 1200
     long_term_memory_path: str = "data/ai_memory/long_term_memory.json"
     long_term_memory_prompt_chars: int = 6000
+    memory_maintenance_enabled: bool = True
+    memory_maintenance_state_path: str = "data/ai_memory/maintenance_state.json"
+    memory_maintenance_interval_seconds: float = 120.0
+    memory_maintenance_idle_seconds: float = 60.0
+    memory_maintenance_batch_entries: int = 30
+    memory_maintenance_min_entries: int = 3
     strip_reasoning: bool = True
 
 
@@ -386,6 +392,42 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
             raw_ai_config,
             "long_term_memory_prompt_chars",
             defaults.long_term_memory_prompt_chars,
+            source,
+        ),
+        memory_maintenance_enabled=_optional_bool(
+            raw_ai_config,
+            "memory_maintenance_enabled",
+            defaults.memory_maintenance_enabled,
+            source,
+        ),
+        memory_maintenance_state_path=_optional_string(
+            raw_ai_config,
+            "memory_maintenance_state_path",
+            defaults.memory_maintenance_state_path,
+            source,
+        ),
+        memory_maintenance_interval_seconds=_optional_positive_number(
+            raw_ai_config,
+            "memory_maintenance_interval_seconds",
+            defaults.memory_maintenance_interval_seconds,
+            source,
+        ),
+        memory_maintenance_idle_seconds=_optional_positive_number(
+            raw_ai_config,
+            "memory_maintenance_idle_seconds",
+            defaults.memory_maintenance_idle_seconds,
+            source,
+        ),
+        memory_maintenance_batch_entries=_optional_positive_int(
+            raw_ai_config,
+            "memory_maintenance_batch_entries",
+            defaults.memory_maintenance_batch_entries,
+            source,
+        ),
+        memory_maintenance_min_entries=_optional_positive_int(
+            raw_ai_config,
+            "memory_maintenance_min_entries",
+            defaults.memory_maintenance_min_entries,
             source,
         ),
         strip_reasoning=_optional_bool(

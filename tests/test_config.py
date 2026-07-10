@@ -72,6 +72,15 @@ class ConfigTest(unittest.TestCase):
             "data/ai_memory/long_term_memory.json",
         )
         self.assertEqual(config.ai.long_term_memory_prompt_chars, 6000)
+        self.assertTrue(config.ai.memory_maintenance_enabled)
+        self.assertEqual(
+            config.ai.memory_maintenance_state_path,
+            "data/ai_memory/maintenance_state.json",
+        )
+        self.assertEqual(config.ai.memory_maintenance_interval_seconds, 120.0)
+        self.assertEqual(config.ai.memory_maintenance_idle_seconds, 60.0)
+        self.assertEqual(config.ai.memory_maintenance_batch_entries, 30)
+        self.assertEqual(config.ai.memory_maintenance_min_entries, 3)
 
     def test_loads_ai_runtime_settings(self):
         self.write_json(
@@ -115,6 +124,12 @@ class ConfigTest(unittest.TestCase):
                     "short_term_memory_summary_max_chars": 500,
                     "long_term_memory_path": "data/ai_memory/custom_long.json",
                     "long_term_memory_prompt_chars": 1500,
+                    "memory_maintenance_enabled": False,
+                    "memory_maintenance_state_path": "data/ai_memory/custom_state.json",
+                    "memory_maintenance_interval_seconds": 30,
+                    "memory_maintenance_idle_seconds": 10,
+                    "memory_maintenance_batch_entries": 5,
+                    "memory_maintenance_min_entries": 2,
                     "strip_reasoning": False,
                 },
             },
@@ -154,6 +169,15 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.ai.short_term_memory_summary_max_chars, 500)
         self.assertEqual(config.ai.long_term_memory_path, "data/ai_memory/custom_long.json")
         self.assertEqual(config.ai.long_term_memory_prompt_chars, 1500)
+        self.assertFalse(config.ai.memory_maintenance_enabled)
+        self.assertEqual(
+            config.ai.memory_maintenance_state_path,
+            "data/ai_memory/custom_state.json",
+        )
+        self.assertEqual(config.ai.memory_maintenance_interval_seconds, 30.0)
+        self.assertEqual(config.ai.memory_maintenance_idle_seconds, 10.0)
+        self.assertEqual(config.ai.memory_maintenance_batch_entries, 5)
+        self.assertEqual(config.ai.memory_maintenance_min_entries, 2)
         self.assertFalse(config.ai.strip_reasoning)
 
     def test_legacy_dynamic_memory_path_maps_to_long_term_memory(self):

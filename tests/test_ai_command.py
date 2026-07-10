@@ -52,6 +52,20 @@ class FakeAiClient:
         return self.reply
 
 
+class FakeLock:
+    def __init__(self):
+        self.entered = False
+        self.exited = False
+
+    def __enter__(self):
+        self.entered = True
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        self.exited = True
+        return False
+
+
 class AiCommandTest(unittest.TestCase):
     def setUp(self):
         self.temp_directory = tempfile.TemporaryDirectory()
@@ -167,6 +181,18 @@ class AiCommandTest(unittest.TestCase):
         short_entries = short_term_store.recent()
         self.assertEqual(short_entries[-2]["content"], "介绍一下你自己")
         self.assertEqual(short_entries[-1]["content"], "你好，我是本地 AI。")
+
+    def test_ai_command_uses_task_lock_when_available(self):
+        client = FakeAiClient(reply="locked reply")
+        services, _, _ = self.make_memory_services(ai_client=client)
+        lock = FakeLock()
+        services.ai_task_lock = lock
+
+        actions = handle_ai_command(make_context(".ai hello"), services)
+
+        self.assertEqual(actions[0].content, "locked reply")
+        self.assertTrue(lock.entered)
+        self.assertTrue(lock.exited)
 
     def test_ai_command_reports_timeout(self):
         client = FakeAiClient(chat_error=LlamaCppError("llama.cpp 请求超时"))

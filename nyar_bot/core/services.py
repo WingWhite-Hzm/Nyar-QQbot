@@ -20,3 +20,4 @@ class CommandServices:
     ai_client: Any = None
     ai_sensory_memory: SensoryMemoryStore | None = None
     ai_short_term_memory: ShortTermMemoryStore | None = None
+    ai_task_lock: Any = None

@@ -1,5 +1,6 @@
 import logging
 import re
+from contextlib import nullcontext
 
 from nyar_bot.ai.llama_cpp_client import (
     LlamaCppChatConfig,
@@ -48,51 +49,52 @@ def handle_ai_command(
         LlamaCppChatConfig.from_ai_config(config)
     )
 
-    # 先请求 /v1/models，尽早发现 server 未启动、端口错误或服务卡死。
     try:
-        models = client.list_models()
-    except LlamaCppError as error:
-        return [
-            Action.reply_text(
-                "本地 AI 服务暂时不可用，请确认 llama-server 已启动。\n"
-                f"错误：{error}"
-            )
-        ]
-    if not models:
-        return [
-            Action.reply_text(
-                "本地 AI 服务已连接，但没有返回可用模型，请检查 llama-server 的模型加载状态。"
-            )
-        ]
+        with _ai_task_guard(services):
+            # 先请求 /v1/models，尽早发现 server 未启动、端口错误或服务卡死。
+            try:
+                models = client.list_models()
+            except LlamaCppError as error:
+                return [
+                    Action.reply_text(
+                        "本地 AI 服务暂时不可用，请确认 llama-server 已启动。\n"
+                        f"错误：{error}"
+                    )
+                ]
+            if not models:
+                return [
+                    Action.reply_text(
+                        "本地 AI 服务已连接，但没有返回可用模型，请检查 llama-server 的模型加载状态。"
+                    )
+                ]
 
-    try:
-        memory_identity = _memory_identity_from_services(context, services)
-        prompt_builder = PromptBuilder(
-            config,
-            sensory_store=services.ai_sensory_memory,
-            short_term_store=services.ai_short_term_memory,
-        )
-        messages = prompt_builder.build_messages(
-            prompt,
-            dynamic_scope_key=context.user_key(),
-            exclude_message_id=context.message_id,
-            current_identity=memory_identity,
-        )
+            memory_identity = _memory_identity_from_services(context, services)
+            prompt_builder = PromptBuilder(
+                config,
+                sensory_store=services.ai_sensory_memory,
+                short_term_store=services.ai_short_term_memory,
+            )
+            messages = prompt_builder.build_messages(
+                prompt,
+                dynamic_scope_key=context.user_key(),
+                exclude_message_id=context.message_id,
+                current_identity=memory_identity,
+            )
+
+            try:
+                reply = client.chat(messages).strip()
+            except LlamaCppError as error:
+                message = str(error)
+                if "超时" in message:
+                    return [
+                        Action.reply_text(
+                            f"AI 回复超时（当前超时 {int(config.timeout_seconds)} 秒），"
+                            "请稍后重试或降低 max_tokens。"
+                        )
+                    ]
+                return [Action.reply_text(f"AI 回复失败：{error}")]
     except (OSError, MemoryStoreError, PromptBuildError, StorageError, ValueError) as error:
         return [Action.reply_text(f"AI 提示词构建失败：{error}")]
-
-    try:
-        reply = client.chat(messages).strip()
-    except LlamaCppError as error:
-        message = str(error)
-        if "超时" in message:
-            return [
-                Action.reply_text(
-                    f"AI 回复超时（当前超时 {int(config.timeout_seconds)} 秒），"
-                    "请稍后重试或降低 max_tokens。"
-                )
-            ]
-        return [Action.reply_text(f"AI 回复失败：{error}")]
 
     if not reply:
         return [Action.reply_text("AI 没有返回可发送内容，请稍后重试。")]
@@ -139,3 +141,10 @@ def _memory_identity_from_services(
         display_name=str(display_info.get("display_name", "")),
         display_name_source=str(display_info.get("display_name_source", "fallback")),
     )
+
+
+def _ai_task_guard(services: CommandServices):
+    lock = services.ai_task_lock
+    if lock is None:
+        return nullcontext()
+    return lock

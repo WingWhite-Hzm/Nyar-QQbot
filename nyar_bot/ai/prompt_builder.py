@@ -78,9 +78,10 @@ class DynamicMemoryStore:
 
     def set_memory(self, scope_key: str, content: str) -> None:
         normalized_key = self._normalize_scope_key(scope_key)
-        data = self.store.load()
-        data[normalized_key] = {"content": content.strip()}
-        self.store.save(data)
+        with self.store.locked():
+            data = self.store.load()
+            data[normalized_key] = {"content": content.strip()}
+            self.store.save(data)
 
     @staticmethod
     def _normalize_scope_key(scope_key: str) -> str:

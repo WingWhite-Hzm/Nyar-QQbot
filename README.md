@@ -199,6 +199,12 @@ python tools\test_llama_chat.py --start-server "用一句中文介绍你自己�
     "short_term_memory_summary_max_chars": 1200,
     "long_term_memory_path": "data/ai_memory/long_term_memory.json",
     "long_term_memory_prompt_chars": 6000,
+    "memory_maintenance_enabled": true,
+    "memory_maintenance_state_path": "data/ai_memory/maintenance_state.json",
+    "memory_maintenance_interval_seconds": 120,
+    "memory_maintenance_idle_seconds": 60,
+    "memory_maintenance_batch_entries": 30,
+    "memory_maintenance_min_entries": 3,
     "strip_reasoning": true
   }
 }
@@ -215,6 +221,8 @@ AI 提示内容分为四层：
 AI 记忆会用 `U-xxxx`、`G-xxxx` 这类内部短标识区分用户和群聊域，不会在 prompt 中直接暴露 OpenID。回复时应优先使用用户昵称；没有昵称时使用“你”“这位用户”等自然称呼，不使用内部标识称呼用户。
 
 为了降低多轮对话后的重复和上下文挤占，prompt 组装会根据 `ctx_size`、`max_tokens` 和安全余量估算动态记忆预算；短时记忆和感觉记忆之间会按 `message_id` 去重。短时记忆进入 prompt 前会先压缩较早轮次，并由 `short_term_memory_prompt_recent_entries` 控制最近保留原文的条数。
+
+AI 启用且 `memory_maintenance_enabled=true` 时，Bot 会在主进程内启动一个异步后台任务。该任务每隔 `memory_maintenance_interval_seconds` 检查一次；如果最近 `memory_maintenance_idle_seconds` 内没有收到新消息，就读取未处理的感觉记忆，按 `memory_maintenance_batch_entries` 分批生成本地摘要并写入短时记忆。当前后台整理不调用模型，只做确定性压缩；`.ai` 前台请求会持有 AI 任务锁，后续若把后台摘要升级为 LLM 总结，可复用同一锁避免并发推理。
 
 旧配置中的 `dynamic_memory_path` 会兼容映射为长时记忆路径。
 

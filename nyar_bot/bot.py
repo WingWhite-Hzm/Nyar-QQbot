@@ -1,4 +1,6 @@
+import asyncio
 import re
+from threading import RLock
 
 import botpy
 from botpy import logging
@@ -16,6 +18,7 @@ from nyar_bot.ai.memory import (
     ShortTermMemoryStore,
     memory_identity_from_context,
 )
+from nyar_bot.ai.maintenance import MemoryMaintenanceService, MemoryMaintenanceStateStore
 from nyar_bot.core.action import Action
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.deduplicator import MessageDeduplicator
@@ -62,11 +65,15 @@ class NyarClient(botpy.Client):
         self.deduplicator = deduplicator or MessageDeduplicator()
         self.ai_sensory_memory = self._build_sensory_memory()
         self.ai_short_term_memory = self._build_short_term_memory()
+        self.ai_memory_maintenance = self._build_memory_maintenance()
+        self.ai_memory_maintenance_task: asyncio.Task | None = None
+        self.ai_task_lock = RLock()
         self.command_services = CommandServices(
             message_recorder=self.message_recorder,
             ai_config=self.ai_config,
             ai_sensory_memory=self.ai_sensory_memory,
             ai_short_term_memory=self.ai_short_term_memory,
+            ai_task_lock=self.ai_task_lock,
         )
 
     async def _bot_login(self, token):
@@ -77,6 +84,7 @@ class NyarClient(botpy.Client):
 
     async def on_ready(self):
         _log.info(f"robot 「{self.robot.name}」 on_ready!")
+        self._start_memory_maintenance()
 
     async def on_group_at_message_create(self, message: GroupMessage):
         """处理 QQ 群 @ 消息。"""
@@ -107,6 +115,7 @@ class NyarClient(botpy.Client):
             _log.debug("忽略重复消息：%s", context.message_id)
             return
 
+        self._mark_memory_activity()
         self.message_recorder.record(context)
         memory_identity = self._memory_identity(context)
         self._record_ai_sensory_memory(context, memory_identity)
@@ -133,6 +142,40 @@ class NyarClient(botpy.Client):
             compact_recent_entries=self.ai_config.short_term_memory_compact_recent_entries,
             summary_max_chars=self.ai_config.short_term_memory_summary_max_chars,
         )
+
+    def _build_memory_maintenance(self) -> MemoryMaintenanceService | None:
+        if not self.ai_config.enabled or not self.ai_config.memory_maintenance_enabled:
+            return None
+        if self.ai_sensory_memory is None or self.ai_short_term_memory is None:
+            return None
+        return MemoryMaintenanceService(
+            sensory_store=self.ai_sensory_memory,
+            short_term_store=self.ai_short_term_memory,
+            state_store=MemoryMaintenanceStateStore(
+                self.ai_config.memory_maintenance_state_path,
+            ),
+            interval_seconds=self.ai_config.memory_maintenance_interval_seconds,
+            idle_seconds=self.ai_config.memory_maintenance_idle_seconds,
+            batch_entries=self.ai_config.memory_maintenance_batch_entries,
+            min_entries=self.ai_config.memory_maintenance_min_entries,
+            summary_max_chars=self.ai_config.short_term_memory_summary_max_chars,
+        )
+
+    def _start_memory_maintenance(self) -> None:
+        maintenance = getattr(self, "ai_memory_maintenance", None)
+        if maintenance is None:
+            return
+        task = getattr(self, "ai_memory_maintenance_task", None)
+        if task is not None and not task.done():
+            return
+        self.ai_memory_maintenance_task = asyncio.create_task(
+            maintenance.run_forever()
+        )
+
+    def _mark_memory_activity(self) -> None:
+        maintenance = getattr(self, "ai_memory_maintenance", None)
+        if maintenance is not None:
+            maintenance.mark_activity()
 
     def _memory_identity(self, context: MessageContext) -> MemoryIdentity:
         display_info = self.message_recorder.get_display_name_info(context)

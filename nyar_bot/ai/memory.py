@@ -64,14 +64,15 @@ class RollingMemoryStore:
         if not normalized_records:
             return
 
-        data = self.store.load()
-        entries = data.get("entries", [])
-        if not isinstance(entries, list):
-            raise MemoryStoreError(f"记忆文件 entries 必须是列表：{self.store.file_path}")
+        with self.store.locked():
+            data = self.store.load()
+            entries = data.get("entries", [])
+            if not isinstance(entries, list):
+                raise MemoryStoreError(f"记忆文件 entries 必须是列表：{self.store.file_path}")
 
-        entries.extend(normalized_records)
-        data["entries"] = self._trim(entries)
-        self.store.save(data)
+            entries.extend(normalized_records)
+            data["entries"] = self._trim(entries)
+            self.store.save(data)
 
     def recent(
         self,
@@ -80,17 +81,18 @@ class RollingMemoryStore:
         exclude_message_id: str = "",
         exclude_message_ids: Iterable[str] | None = None,
     ) -> list[dict[str, str]]:
-        data = self.store.load()
-        entries = data.get("entries", [])
-        if not isinstance(entries, list):
-            raise MemoryStoreError(f"记忆文件 entries 必须是列表：{self.store.file_path}")
+        with self.store.locked():
+            data = self.store.load()
+            entries = data.get("entries", [])
+            if not isinstance(entries, list):
+                raise MemoryStoreError(f"记忆文件 entries 必须是列表：{self.store.file_path}")
 
-        normalized_entries = [
-            normalized
-            for entry in entries
-            if isinstance(entry, dict)
-            if (normalized := self._normalize_record(entry)) is not None
-        ]
+            normalized_entries = [
+                normalized
+                for entry in entries
+                if isinstance(entry, dict)
+                if (normalized := self._normalize_record(entry)) is not None
+            ]
         excluded_ids = {
             normalized_id
             for message_id in (exclude_message_ids or [])

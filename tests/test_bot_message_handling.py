@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from unittest.mock import ANY, AsyncMock, Mock
 
@@ -66,15 +67,40 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
     async def test_message_is_recorded_to_ai_sensory_memory(self):
         client = self.make_client()
         client.ai_sensory_memory = Mock()
+        client.ai_memory_maintenance = Mock()
         api = AsyncMock()
         context = make_group_context("message-1")
 
         await client._handle_message(api, context)
 
+        client.ai_memory_maintenance.mark_activity.assert_called_once_with()
         client.ai_sensory_memory.append_context.assert_called_once_with(
             context,
             identity=ANY,
         )
+
+    async def test_memory_maintenance_task_starts_once(self):
+        client = self.make_client()
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def run_forever():
+            started.set()
+            await release.wait()
+
+        client.ai_memory_maintenance = Mock()
+        client.ai_memory_maintenance.run_forever = run_forever
+
+        client._start_memory_maintenance()
+        client._start_memory_maintenance()
+        await started.wait()
+
+        task = client.ai_memory_maintenance_task
+        self.assertIsNotNone(task)
+        self.assertFalse(task.done())
+
+        release.set()
+        await task
 
     async def test_ai_command_is_not_recorded_to_sensory_memory(self):
         client = self.make_client()
