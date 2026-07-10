@@ -56,6 +56,11 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.ai.server_log_path, "data/logs/llama-server.log")
         self.assertEqual(config.ai.system_prompt_path, "resources/prompts/default_system.md")
         self.assertEqual(config.ai.static_memory_path, "resources/prompts/static_memory.md")
+        self.assertEqual(config.ai.chat_state_path, "data/ai_chat/state.json")
+        self.assertEqual(config.ai.trigger_keywords, ("奈亚子",))
+        self.assertTrue(config.ai.proactive_reply_enabled)
+        self.assertEqual(config.ai.proactive_reply_interval_seconds, 300.0)
+        self.assertIn("最近群聊", config.ai.proactive_reply_prompt)
         self.assertEqual(config.ai.sensory_memory_path, "data/ai_memory/sensory_memory.json")
         self.assertEqual(config.ai.sensory_memory_max_entries, 120)
         self.assertEqual(config.ai.sensory_memory_max_chars, 20000)
@@ -111,6 +116,11 @@ class ConfigTest(unittest.TestCase):
                     "system_prompt_path": "resources/prompts/custom_system.md",
                     "system_prompt": "测试提示词",
                     "static_memory_path": "resources/prompts/custom_static.md",
+                    "chat_state_path": "data/ai_chat/custom_state.json",
+                    "trigger_keywords": ["奈亚子", "nyar"],
+                    "proactive_reply_enabled": False,
+                    "proactive_reply_interval_seconds": 30,
+                    "proactive_reply_prompt": "主动接话测试",
                     "sensory_memory_path": "data/ai_memory/custom_sensory.json",
                     "sensory_memory_max_entries": 20,
                     "sensory_memory_max_chars": 2000,
@@ -156,6 +166,11 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.ai.system_prompt_path, "resources/prompts/custom_system.md")
         self.assertEqual(config.ai.system_prompt, "测试提示词")
         self.assertEqual(config.ai.static_memory_path, "resources/prompts/custom_static.md")
+        self.assertEqual(config.ai.chat_state_path, "data/ai_chat/custom_state.json")
+        self.assertEqual(config.ai.trigger_keywords, ("奈亚子", "nyar"))
+        self.assertFalse(config.ai.proactive_reply_enabled)
+        self.assertEqual(config.ai.proactive_reply_interval_seconds, 30.0)
+        self.assertEqual(config.ai.proactive_reply_prompt, "主动接话测试")
         self.assertEqual(config.ai.sensory_memory_path, "data/ai_memory/custom_sensory.json")
         self.assertEqual(config.ai.sensory_memory_max_entries, 20)
         self.assertEqual(config.ai.sensory_memory_max_chars, 2000)
@@ -271,6 +286,19 @@ class ConfigTest(unittest.TestCase):
         )
 
         with self.assertRaisesRegex(ConfigError, "reasoning"):
+            load_config(self.account_path, self.settings_path)
+
+    def test_rejects_invalid_ai_trigger_keywords(self):
+        self.write_json(
+            self.account_path,
+            {"appid": "app-1", "secret": "secret-1"},
+        )
+        self.write_json(
+            self.settings_path,
+            {"admin_openid": "admin-1", "ai": {"trigger_keywords": [""]}},
+        )
+
+        with self.assertRaisesRegex(ConfigError, "trigger_keywords"):
             load_config(self.account_path, self.settings_path)
 
 

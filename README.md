@@ -150,9 +150,9 @@ Copy-Item help_topics.example.json help_topics.json
 
 `help_topics.json` 已被 Git 忽略。`order` 控制总览顺序，`topics` 中每个命令可配置 `summary`、`detail` 和 `aliases`。
 
-## 本地 AI 测试
+## 本地 AI 聊天
 
-当前提供临时 `.ai <提示词>` 测试命令。启用 AI 后，主程序会按配置自动启动 `llama-server`；如果启动前已经检测到 `base_url` 上有可用服务，则只复用现有服务，不会在退出时关闭它。由主程序自动启动的 `llama-server` 会在 bot 进程退出时自动关闭。
+`config.json` 中 `ai.enabled=true` 表示全局启用本地 AI 能力；聊天窗口内还需要使用 `.ai on` 开启当前聊天域，默认关闭。`.ai off` 会关闭当前单聊或当前群聊的 AI 聊天，`.ai` 会查看当前状态。群聊中开启后，Bot 会在群 @ 或消息包含触发词（默认“奈亚子”）时回复；单聊中开启后，会回复所有非命令消息。群聊还会按 `proactive_reply_interval_seconds` 周期检查是否出现了新的非命令消息，只有有新消息的群才会触发一次主动回复，没有新消息不会主动说话。启用 AI 后，主程序会按配置自动启动 `llama-server`；如果启动前已经检测到 `base_url` 上有可用服务，则只复用现有服务，不会在退出时关闭它。由主程序自动启动的 `llama-server` 会在 bot 进程退出时自动关闭。
 
 也可以使用测试脚本单独验证本地模型：
 
@@ -186,6 +186,11 @@ python tools\test_llama_chat.py --start-server "用一句中文介绍你自己�
     "system_prompt_path": "resources/prompts/default_system.md",
     "system_prompt": "你是 QQ 跑团骰娘的本地 AI 助手。请用简洁中文回答，不要展示思考过程。",
     "static_memory_path": "resources/prompts/static_memory.md",
+    "chat_state_path": "data/ai_chat/state.json",
+    "trigger_keywords": ["奈亚子"],
+    "proactive_reply_enabled": true,
+    "proactive_reply_interval_seconds": 300,
+    "proactive_reply_prompt": "请根据最近群聊的新消息，主动用自然、简短的方式参与对话。如果没有适合接话的内容，就用一句轻松的话回应当前气氛。",
     "sensory_memory_path": "data/ai_memory/sensory_memory.json",
     "sensory_memory_max_entries": 120,
     "sensory_memory_max_chars": 20000,
@@ -222,7 +227,7 @@ AI 记忆会用 `U-xxxx`、`G-xxxx` 这类内部短标识区分用户和群聊�
 
 为了降低多轮对话后的重复和上下文挤占，prompt 组装会根据 `ctx_size`、`max_tokens` 和安全余量估算动态记忆预算；短时记忆和感觉记忆之间会按 `message_id` 去重。短时记忆进入 prompt 前会先压缩较早轮次，并由 `short_term_memory_prompt_recent_entries` 控制最近保留原文的条数。
 
-AI 启用且 `memory_maintenance_enabled=true` 时，Bot 会在主进程内启动一个异步后台任务。该任务每隔 `memory_maintenance_interval_seconds` 检查一次；如果最近 `memory_maintenance_idle_seconds` 内没有收到新消息，就读取未处理的感觉记忆，按 `memory_maintenance_batch_entries` 分批生成本地摘要并写入短时记忆。当前后台整理不调用模型，只做确定性压缩；`.ai` 前台请求会持有 AI 任务锁，后续若把后台摘要升级为 LLM 总结，可复用同一锁避免并发推理。
+AI 启用且 `memory_maintenance_enabled=true` 时，Bot 会在主进程内启动一个异步后台任务。该任务每隔 `memory_maintenance_interval_seconds` 检查一次；如果最近 `memory_maintenance_idle_seconds` 内没有收到新消息，就读取未处理的感觉记忆，按 `memory_maintenance_batch_entries` 分批生成本地摘要并写入短时记忆。当前后台整理不调用模型，只做确定性压缩；AI 前台回复会持有任务锁，后续若把后台摘要升级为 LLM 总结，可复用同一锁避免并发推理。
 
 旧配置中的 `dynamic_memory_path` 会兼容映射为长时记忆路径。
 

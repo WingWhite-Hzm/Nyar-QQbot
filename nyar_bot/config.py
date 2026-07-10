@@ -34,6 +34,14 @@ class AiConfig:
         "不要展示思考过程。"
     )
     static_memory_path: str = "resources/prompts/static_memory.md"
+    chat_state_path: str = "data/ai_chat/state.json"
+    trigger_keywords: tuple[str, ...] = ("奈亚子",)
+    proactive_reply_enabled: bool = True
+    proactive_reply_interval_seconds: float = 300.0
+    proactive_reply_prompt: str = (
+        "请根据最近群聊的新消息，主动用自然、简短的方式参与对话。"
+        "如果没有适合接话的内容，就用一句轻松的话回应当前气氛。"
+    )
     sensory_memory_path: str = "data/ai_memory/sensory_memory.json"
     sensory_memory_max_entries: int = 120
     sensory_memory_max_chars: int = 20000
@@ -125,6 +133,31 @@ def _optional_string(
     if not normalized_value and not allow_empty:
         raise ConfigError(f"配置字段不能为空：{source} -> {field_name}")
     return normalized_value
+
+
+def _optional_string_tuple(
+    data: dict[str, Any],
+    field_name: str,
+    default: tuple[str, ...],
+    source: str | Path,
+) -> tuple[str, ...]:
+    value = data.get(field_name, default)
+    if isinstance(value, str):
+        raw_items = [value]
+    elif isinstance(value, list | tuple):
+        raw_items = value
+    else:
+        raise ConfigError(f"配置字段必须是字符串列表：{source} -> {field_name}")
+
+    normalized_items: list[str] = []
+    for item in raw_items:
+        if not isinstance(item, str) or not item.strip():
+            raise ConfigError(f"配置字段必须是非空字符串列表：{source} -> {field_name}")
+        normalized_items.append(item.strip())
+
+    if not normalized_items:
+        raise ConfigError(f"配置字段不能为空列表：{source} -> {field_name}")
+    return tuple(normalized_items)
 
 
 def _optional_positive_int(
@@ -315,6 +348,36 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
             defaults.static_memory_path,
             source,
             allow_empty=True,
+        ),
+        chat_state_path=_optional_string(
+            raw_ai_config,
+            "chat_state_path",
+            defaults.chat_state_path,
+            source,
+        ),
+        trigger_keywords=_optional_string_tuple(
+            raw_ai_config,
+            "trigger_keywords",
+            defaults.trigger_keywords,
+            source,
+        ),
+        proactive_reply_enabled=_optional_bool(
+            raw_ai_config,
+            "proactive_reply_enabled",
+            defaults.proactive_reply_enabled,
+            source,
+        ),
+        proactive_reply_interval_seconds=_optional_positive_number(
+            raw_ai_config,
+            "proactive_reply_interval_seconds",
+            defaults.proactive_reply_interval_seconds,
+            source,
+        ),
+        proactive_reply_prompt=_optional_string(
+            raw_ai_config,
+            "proactive_reply_prompt",
+            defaults.proactive_reply_prompt,
+            source,
         ),
         sensory_memory_path=_optional_string(
             raw_ai_config,

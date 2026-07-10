@@ -1,8 +1,12 @@
 import asyncio
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock
 
+from nyar_bot.ai.chat_state import AiChatStateStore, AiChatTrigger
+from nyar_bot.ai.proactive import AiProactiveGroupTracker
 from nyar_bot.bot import NyarClient, build_command_event_summary
 from nyar_bot.config import AiConfig
 from nyar_bot.core.action import Action
@@ -42,6 +46,8 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
         client.deduplicator = MessageDeduplicator()
         client.command_services = CommandServices(client.message_recorder)
         client.ai_sensory_memory = None
+        client.ai_proactive_group_tracker = None
+        client.ai_group_apis = {}
         return client
 
     async def test_bot_message_is_ignored(self):
@@ -115,36 +121,157 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
         client.ai_sensory_memory.append_context.assert_not_called()
         client.ai_sensory_memory.append_event.assert_not_called()
 
-    async def test_ai_command_uses_async_runtime(self):
+    async def test_ai_command_updates_chat_state(self):
+        client = self.make_client()
+        with tempfile.TemporaryDirectory() as temp_directory:
+            state_store = AiChatStateStore(Path(temp_directory) / "state.json")
+            client.command_services = CommandServices(
+                message_recorder=client.message_recorder,
+                ai_config=AiConfig(enabled=True),
+                ai_chat_state_store=state_store,
+            )
+            client.ai_sensory_memory = Mock()
+            api = AsyncMock()
+            context = make_group_context("message-1", content=".ai on")
+
+            await client._handle_message(api, context)
+
+            self.assertTrue(state_store.is_enabled(context))
+            api.post_group_message.assert_awaited_once()
+            self.assertIn(
+                "已开启",
+                api.post_group_message.await_args.kwargs["content"],
+            )
+            client.ai_sensory_memory.append_context.assert_not_called()
+            client.ai_sensory_memory.append_event.assert_not_called()
+
+    async def test_group_keyword_triggers_ai_reply_when_chat_enabled(self):
         class FakeRuntime:
             def __init__(self):
                 self.prompt = ""
 
             async def chat_async(self, context, prompt):
                 self.prompt = prompt
-                return SimpleNamespace(reply="异步 AI 回复")
+                return SimpleNamespace(reply="关键词触发回复")
 
         client = self.make_client()
-        runtime = FakeRuntime()
-        client.command_services = CommandServices(
-            message_recorder=client.message_recorder,
-            ai_config=AiConfig(enabled=True),
-            ai_runtime=runtime,
-        )
-        client.ai_sensory_memory = Mock()
-        api = AsyncMock()
-        context = make_group_context("message-1", content=".ai hello")
+        with tempfile.TemporaryDirectory() as temp_directory:
+            state_store = AiChatStateStore(Path(temp_directory) / "state.json")
+            runtime = FakeRuntime()
+            context = make_group_context("message-1", content="奈亚子在吗")
+            state_store.set_enabled(context, True)
+            client.command_services = CommandServices(
+                message_recorder=client.message_recorder,
+                ai_config=AiConfig(enabled=True),
+                ai_runtime=runtime,
+                ai_chat_state_store=state_store,
+                ai_chat_trigger=AiChatTrigger(state_store, keywords=("奈亚子",)),
+            )
+            client.ai_sensory_memory = Mock()
+            api = AsyncMock()
 
-        await client._handle_message(api, context)
+            await client._handle_message(api, context)
 
-        self.assertEqual(runtime.prompt, "hello")
-        api.post_group_message.assert_awaited_once()
-        self.assertEqual(
-            api.post_group_message.await_args.kwargs["content"],
-            "异步 AI 回复",
-        )
-        client.ai_sensory_memory.append_context.assert_not_called()
-        client.ai_sensory_memory.append_event.assert_not_called()
+            self.assertEqual(runtime.prompt, "奈亚子在吗")
+            api.post_group_message.assert_awaited_once()
+            self.assertEqual(
+                api.post_group_message.await_args.kwargs["content"],
+                "关键词触发回复",
+            )
+            client.ai_sensory_memory.append_context.assert_called_once_with(
+                context,
+                identity=ANY,
+            )
+            client.ai_sensory_memory.append_event.assert_not_called()
+
+    async def test_proactive_reply_runs_once_only_after_new_group_message(self):
+        class FakeRuntime:
+            def __init__(self):
+                self.prompts: list[str] = []
+
+            async def chat_async(self, context, prompt):
+                self.prompts.append(prompt)
+                return SimpleNamespace(reply="主动回复")
+
+        client = self.make_client()
+        with tempfile.TemporaryDirectory() as temp_directory:
+            state_store = AiChatStateStore(Path(temp_directory) / "state.json")
+            runtime = FakeRuntime()
+            context = make_group_context("message-1", content="今天聊点什么")
+            state_store.set_enabled(context, True)
+            client.ai_config = AiConfig(
+                enabled=True,
+                proactive_reply_interval_seconds=300,
+                proactive_reply_prompt="主动接话提示",
+            )
+            client.ai_proactive_group_tracker = AiProactiveGroupTracker()
+            client.ai_group_apis = {}
+            client.command_services = CommandServices(
+                message_recorder=client.message_recorder,
+                ai_config=client.ai_config,
+                ai_runtime=runtime,
+                ai_chat_state_store=state_store,
+            )
+            client.ai_sensory_memory = Mock()
+            api = AsyncMock()
+
+            await client._handle_message(api, context)
+            api.post_group_message.assert_not_awaited()
+
+            await client._run_ai_proactive_reply_once()
+
+            api.post_group_message.assert_awaited_once()
+            self.assertEqual(
+                api.post_group_message.await_args.kwargs["content"],
+                "主动回复",
+            )
+            self.assertNotIn("msg_id", api.post_group_message.await_args.kwargs)
+            self.assertEqual(runtime.prompts, ["主动接话提示"])
+
+            await client._run_ai_proactive_reply_once()
+
+            api.post_group_message.assert_awaited_once()
+
+    async def test_proactive_reply_skips_group_without_new_message(self):
+        client = self.make_client()
+        with tempfile.TemporaryDirectory() as temp_directory:
+            state_store = AiChatStateStore(Path(temp_directory) / "state.json")
+            context = make_group_context("message-1", content="安静")
+            state_store.set_enabled(context, True)
+            client.ai_config = AiConfig(enabled=True)
+            client.ai_proactive_group_tracker = AiProactiveGroupTracker()
+            client.ai_group_apis = {"group-1": AsyncMock()}
+            client.command_services = CommandServices(
+                message_recorder=client.message_recorder,
+                ai_config=client.ai_config,
+                ai_chat_state_store=state_store,
+            )
+
+            await client._run_ai_proactive_reply_once()
+
+            client.ai_group_apis["group-1"].post_group_message.assert_not_awaited()
+
+    async def test_proactive_reply_does_not_use_messages_seen_while_ai_off(self):
+        client = self.make_client()
+        with tempfile.TemporaryDirectory() as temp_directory:
+            state_store = AiChatStateStore(Path(temp_directory) / "state.json")
+            client.ai_config = AiConfig(enabled=True)
+            client.ai_proactive_group_tracker = AiProactiveGroupTracker()
+            client.ai_group_apis = {}
+            client.command_services = CommandServices(
+                message_recorder=client.message_recorder,
+                ai_config=client.ai_config,
+                ai_chat_state_store=state_store,
+            )
+            client.ai_sensory_memory = Mock()
+            api = AsyncMock()
+            context = make_group_context("message-1", content="AI 还没开启")
+
+            await client._handle_message(api, context)
+            state_store.set_enabled(context, True)
+            await client._run_ai_proactive_reply_once()
+
+            api.post_group_message.assert_not_awaited()
 
     async def test_command_result_is_recorded_as_ai_sensory_event(self):
         client = self.make_client()

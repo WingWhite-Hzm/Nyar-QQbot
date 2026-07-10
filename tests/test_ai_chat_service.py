@@ -1,0 +1,232 @@
+import asyncio
+import tempfile
+import unittest
+from pathlib import Path
+
+from nyar_bot.ai.chat_service import build_ai_reply_action
+from nyar_bot.ai.llama_cpp_client import ChatMessage, LlamaCppError
+from nyar_bot.ai.memory import SensoryMemoryStore, ShortTermMemoryStore
+from nyar_bot.ai.runtime import AiChatFailedError
+from nyar_bot.ai.task_state import AiTaskManager
+from nyar_bot.config import AiConfig
+from nyar_bot.core.context import MessageContext
+from nyar_bot.core.services import CommandServices
+
+
+def make_context(content: str = "你好") -> MessageContext:
+    return MessageContext(
+        chat_type="private",
+        event_type="test",
+        chat_id="user-1",
+        private_id="user-1",
+        user_id="user-1",
+        content=content,
+        clean_content=content,
+        message_id="message-1",
+    )
+
+
+class FakeAiClient:
+    def __init__(
+        self,
+        reply: str = "AI 回复",
+        *,
+        models: list[str] | None = None,
+        list_error: LlamaCppError | None = None,
+        chat_error: LlamaCppError | None = None,
+    ):
+        self.reply = reply
+        self.models = models if models is not None else ["test-model"]
+        self.list_error = list_error
+        self.chat_error = chat_error
+        self.messages: list[ChatMessage] = []
+        self.list_models_called = False
+
+    def list_models(self) -> list[str]:
+        self.list_models_called = True
+        if self.list_error is not None:
+            raise self.list_error
+        return self.models
+
+    def chat(self, messages: list[ChatMessage]) -> str:
+        self.messages = messages
+        if self.chat_error is not None:
+            raise self.chat_error
+        return self.reply
+
+
+class FakeAiRuntime:
+    def __init__(self, reply: str = "runtime reply", error: Exception | None = None):
+        self.reply = reply
+        self.error = error
+        self.chat_async_called = False
+
+    async def chat_async(self, context, prompt):
+        self.chat_async_called = True
+        if self.error is not None:
+            raise self.error
+        return type("AiRuntimeResult", (), {"reply": self.reply})()
+
+
+class AiChatServiceTest(unittest.TestCase):
+    def setUp(self):
+        self.temp_directory = tempfile.TemporaryDirectory()
+        self.directory = Path(self.temp_directory.name)
+
+    def tearDown(self):
+        self.temp_directory.cleanup()
+
+    def make_memory_services(
+        self,
+        *,
+        ai_client: FakeAiClient,
+        ai_config: AiConfig | None = None,
+    ) -> tuple[CommandServices, SensoryMemoryStore, ShortTermMemoryStore]:
+        config = ai_config or AiConfig(
+            enabled=True,
+            sensory_memory_path=str(self.directory / "sensory.json"),
+            short_term_memory_path=str(self.directory / "short.json"),
+            long_term_memory_path=str(self.directory / "long.json"),
+        )
+        sensory_store = SensoryMemoryStore(
+            config.sensory_memory_path,
+            max_entries=config.sensory_memory_max_entries,
+            max_chars=config.sensory_memory_max_chars,
+        )
+        short_term_store = ShortTermMemoryStore(
+            config.short_term_memory_path,
+            max_entries=config.short_term_memory_max_entries,
+            max_chars=config.short_term_memory_max_chars,
+        )
+        return (
+            CommandServices(
+                ai_config=config,
+                ai_client=ai_client,
+                ai_sensory_memory=sensory_store,
+                ai_short_term_memory=short_term_store,
+            ),
+            sensory_store,
+            short_term_store,
+        )
+
+    def test_chat_service_checks_server_status_before_chat(self):
+        client = FakeAiClient(list_error=LlamaCppError("无法连接 llama.cpp"))
+
+        action = asyncio.run(
+            build_ai_reply_action(
+                make_context(),
+                CommandServices(ai_config=AiConfig(enabled=True), ai_client=client),
+            )
+        )
+
+        self.assertTrue(client.list_models_called)
+        self.assertIn("本地 AI 服务暂时不可用", action.content)
+
+    def test_chat_service_reports_empty_model_list(self):
+        client = FakeAiClient(models=[])
+
+        action = asyncio.run(
+            build_ai_reply_action(
+                make_context(),
+                CommandServices(ai_config=AiConfig(enabled=True), ai_client=client),
+            )
+        )
+
+        self.assertIn("没有返回可用模型", action.content)
+
+    def test_chat_service_returns_chat_reply_and_records_short_memory(self):
+        client = FakeAiClient(reply="你好，我是本地 AI。")
+        services, sensory_store, short_term_store = self.make_memory_services(
+            ai_client=client,
+        )
+        sensory_store.append(
+            {
+                "role": "user",
+                "content": "上一条普通消息",
+                "chat_type": "private",
+                "user_id": "user-1",
+                "message_id": "old-message",
+            }
+        )
+        sensory_store.append(
+            {
+                "role": "user",
+                "content": "介绍一下你自己",
+                "chat_type": "private",
+                "user_id": "user-1",
+                "message_id": "message-1",
+            }
+        )
+
+        action = asyncio.run(
+            build_ai_reply_action(make_context("介绍一下你自己"), services)
+        )
+
+        self.assertEqual(action.content, "你好，我是本地 AI。")
+        self.assertEqual(client.messages[0].role, "system")
+        self.assertIn("上一条普通消息", client.messages[0].content)
+        self.assertNotIn("message-1", client.messages[0].content)
+        self.assertIn("当前消息：介绍一下你自己", client.messages[-1].content)
+        short_entries = short_term_store.recent()
+        self.assertEqual(short_entries[-2]["content"], "介绍一下你自己")
+        self.assertEqual(short_entries[-1]["content"], "你好，我是本地 AI。")
+
+    def test_chat_service_reports_busy_status_without_calling_runtime(self):
+        task_manager = AiTaskManager()
+        ticket = task_manager.begin(make_context("running"), timeout_seconds=300)
+        runtime = FakeAiRuntime()
+        services = CommandServices(
+            ai_config=AiConfig(enabled=True),
+            ai_runtime=runtime,
+            ai_task_manager=task_manager,
+        )
+
+        action = asyncio.run(build_ai_reply_action(make_context("second"), services))
+
+        self.assertIn("AI 正在处理上一条请求", action.content)
+        self.assertFalse(runtime.chat_async_called)
+        task_manager.finish(ticket)
+
+    def test_chat_service_releases_task_status_after_runtime_error(self):
+        task_manager = AiTaskManager()
+        runtime = FakeAiRuntime(error=AiChatFailedError("boom"))
+        services = CommandServices(
+            ai_config=AiConfig(enabled=True),
+            ai_runtime=runtime,
+            ai_task_manager=task_manager,
+        )
+
+        action = asyncio.run(build_ai_reply_action(make_context("hello"), services))
+
+        self.assertIn("AI 回复失败", action.content)
+        self.assertIsNone(task_manager.current_status())
+
+    def test_chat_service_reports_timeout(self):
+        client = FakeAiClient(chat_error=LlamaCppError("llama.cpp 请求超时"))
+        services, _, _ = self.make_memory_services(
+            ai_client=client,
+            ai_config=AiConfig(
+                enabled=True,
+                timeout_seconds=300,
+                sensory_memory_path=str(self.directory / "sensory.json"),
+                short_term_memory_path=str(self.directory / "short.json"),
+                long_term_memory_path=str(self.directory / "long.json"),
+            ),
+        )
+
+        action = asyncio.run(build_ai_reply_action(make_context(), services))
+
+        self.assertIn("AI 回复超时", action.content)
+        self.assertIn("300 秒", action.content)
+
+    def test_chat_service_reports_empty_reply(self):
+        client = FakeAiClient(reply="")
+        services, _, _ = self.make_memory_services(ai_client=client)
+
+        action = asyncio.run(build_ai_reply_action(make_context(), services))
+
+        self.assertIn("没有返回", action.content)
+
+
+if __name__ == "__main__":
+    unittest.main()

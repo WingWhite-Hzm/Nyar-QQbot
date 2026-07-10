@@ -18,7 +18,10 @@ from nyar_bot.ai.memory import (
     ShortTermMemoryStore,
     memory_identity_from_context,
 )
+from nyar_bot.ai.chat_service import build_ai_reply_action
+from nyar_bot.ai.chat_state import AiChatStateStore, AiChatTrigger
 from nyar_bot.ai.maintenance import MemoryMaintenanceService, MemoryMaintenanceStateStore
+from nyar_bot.ai.proactive import AiProactiveGroupTracker, build_proactive_context
 from nyar_bot.ai.runtime import AiRuntime
 from nyar_bot.ai.task_state import AiTaskManager
 from nyar_bot.core.action import Action
@@ -70,8 +73,13 @@ class NyarClient(botpy.Client):
         self.ai_short_term_memory = self._build_short_term_memory()
         self.ai_runtime = self._build_ai_runtime()
         self.ai_task_manager = self._build_ai_task_manager()
+        self.ai_chat_state_store = self._build_ai_chat_state_store()
+        self.ai_chat_trigger = self._build_ai_chat_trigger()
+        self.ai_proactive_group_tracker = self._build_ai_proactive_group_tracker()
+        self.ai_group_apis = {}
         self.ai_memory_maintenance = self._build_memory_maintenance()
         self.ai_memory_maintenance_task: asyncio.Task | None = None
+        self.ai_proactive_reply_task: asyncio.Task | None = None
         self.command_services = CommandServices(
             message_recorder=self.message_recorder,
             ai_config=self.ai_config,
@@ -80,6 +88,8 @@ class NyarClient(botpy.Client):
             ai_task_lock=self.ai_task_lock,
             ai_runtime=self.ai_runtime,
             ai_task_manager=self.ai_task_manager,
+            ai_chat_state_store=self.ai_chat_state_store,
+            ai_chat_trigger=self.ai_chat_trigger,
         )
 
     async def _bot_login(self, token):
@@ -91,6 +101,7 @@ class NyarClient(botpy.Client):
     async def on_ready(self):
         _log.info(f"robot 「{self.robot.name}」 on_ready!")
         self._start_memory_maintenance()
+        self._start_ai_proactive_replies()
 
     async def on_group_at_message_create(self, message: GroupMessage):
         """处理 QQ 群 @ 消息。"""
@@ -122,10 +133,14 @@ class NyarClient(botpy.Client):
             return
 
         self._mark_memory_activity()
+        self._remember_group_api(api, context)
+        self._mark_ai_proactive_group_activity(context)
         self.message_recorder.record(context)
         memory_identity = self._memory_identity(context)
         self._record_ai_sensory_memory(context, memory_identity)
         actions = await dispatch_message_async(context, self.command_services)
+        if not actions:
+            actions = await self._build_ai_chat_actions(context)
         await execute_actions(api, context, actions)
         self._record_ai_command_event_memory(context, actions, self._memory_identity(context))
 
@@ -164,6 +179,129 @@ class NyarClient(botpy.Client):
         if not self.ai_config.enabled:
             return None
         return AiTaskManager()
+
+    def _build_ai_chat_state_store(self) -> AiChatStateStore | None:
+        if not self.ai_config.enabled:
+            return None
+        return AiChatStateStore(self.ai_config.chat_state_path)
+
+    def _build_ai_chat_trigger(self) -> AiChatTrigger | None:
+        if self.ai_chat_state_store is None:
+            return None
+        return AiChatTrigger(
+            self.ai_chat_state_store,
+            keywords=self.ai_config.trigger_keywords,
+        )
+
+    def _build_ai_proactive_group_tracker(self) -> AiProactiveGroupTracker | None:
+        if not self.ai_config.enabled or not self.ai_config.proactive_reply_enabled:
+            return None
+        return AiProactiveGroupTracker()
+
+    async def _build_ai_chat_actions(self, context: MessageContext) -> list[Action]:
+        trigger = self.command_services.ai_chat_trigger
+        if trigger is None:
+            return []
+
+        decision = trigger.should_reply(context)
+        if not decision.should_reply:
+            return []
+
+        action = await build_ai_reply_action(context, self.command_services)
+        if action.type != "none":
+            self._mark_ai_proactive_reply_done(context)
+        return [action]
+
+    def _remember_group_api(self, api, context: MessageContext) -> None:
+        if not context.is_group_chat():
+            return
+        if not hasattr(self, "ai_group_apis"):
+            self.ai_group_apis = {}
+        group_id = context.group_id or context.chat_id
+        if group_id:
+            self.ai_group_apis[group_id] = api
+
+    def _mark_ai_proactive_group_activity(self, context: MessageContext) -> None:
+        tracker = getattr(self, "ai_proactive_group_tracker", None)
+        if tracker is None:
+            return
+        state_store = getattr(self, "ai_chat_state_store", None)
+        if state_store is None:
+            state_store = self.command_services.ai_chat_state_store
+        if state_store is None or not state_store.is_enabled(context):
+            return
+        tracker.mark_message(context)
+
+    def _mark_ai_proactive_reply_done(self, context: MessageContext) -> None:
+        tracker = getattr(self, "ai_proactive_group_tracker", None)
+        if tracker is None or not context.is_group_chat():
+            return
+        group_id = context.group_id or context.chat_id
+        if group_id:
+            tracker.mark_replied(group_id, context.message_id)
+
+    def _start_ai_proactive_replies(self) -> None:
+        tracker = getattr(self, "ai_proactive_group_tracker", None)
+        if tracker is None:
+            return
+        task = getattr(self, "ai_proactive_reply_task", None)
+        if task is not None and not task.done():
+            return
+        self.ai_proactive_reply_task = asyncio.create_task(
+            self._run_ai_proactive_replies()
+        )
+
+    async def _run_ai_proactive_replies(self) -> None:
+        while True:
+            await asyncio.sleep(self.ai_config.proactive_reply_interval_seconds)
+            await self._run_ai_proactive_reply_once()
+
+    async def _run_ai_proactive_reply_once(self) -> None:
+        tracker = getattr(self, "ai_proactive_group_tracker", None)
+        if tracker is None:
+            return
+        state_store = getattr(self, "ai_chat_state_store", None)
+        if state_store is None:
+            state_store = self.command_services.ai_chat_state_store
+        if state_store is None:
+            return
+
+        for snapshot in tracker.pending_snapshots():
+            if not state_store.is_enabled(snapshot.context):
+                tracker.mark_replied(snapshot.group_id, snapshot.last_message_id)
+                continue
+            task_manager = getattr(self, "ai_task_manager", None)
+            if task_manager is not None and task_manager.current_status() is not None:
+                return
+
+            api = getattr(self, "ai_group_apis", {}).get(snapshot.group_id)
+            if api is None:
+                continue
+
+            proactive_context = build_proactive_context(
+                snapshot,
+                prompt=self.ai_config.proactive_reply_prompt,
+            )
+            action = await build_ai_reply_action(
+                proactive_context,
+                self.command_services,
+                suppress_busy=True,
+                suppress_errors=True,
+            )
+            if action.type == "none" or not action.content:
+                continue
+
+            try:
+                await execute_actions(
+                    api,
+                    proactive_context,
+                    [Action.send_text("group", snapshot.group_id, action.content)],
+                )
+            except Exception as error:
+                _log.warning("AI 群聊主动回复发送失败：%s", error)
+                continue
+
+            tracker.mark_replied(snapshot.group_id, snapshot.last_message_id)
 
     def _build_memory_maintenance(self) -> MemoryMaintenanceService | None:
         if not self.ai_config.enabled or not self.ai_config.memory_maintenance_enabled:
