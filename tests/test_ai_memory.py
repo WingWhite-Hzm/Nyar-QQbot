@@ -60,6 +60,40 @@ class AiMemoryTest(unittest.TestCase):
         entries = store.recent()
         self.assertEqual([entry["content"] for entry in entries], ["5678"])
 
+    def test_recent_can_exclude_multiple_message_ids(self):
+        store = SensoryMemoryStore(
+            self.directory / "sensory.json",
+            max_entries=5,
+            max_chars=1000,
+        )
+
+        store.append_context(make_context("old ai command", "m1"))
+        store.append_context(make_context("normal message", "m2"))
+
+        entries = store.recent(exclude_message_ids={"m1"})
+
+        self.assertEqual([entry["content"] for entry in entries], ["normal message"])
+
+    def test_render_memory_records_respects_prompt_char_budget(self):
+        rendered = render_memory_records(
+            [
+                {"role": "user", "content": "old memory", "message_id": "m1"},
+                {"role": "user", "content": "latest memory", "message_id": "m2"},
+            ],
+            max_chars=45,
+        )
+
+        self.assertNotIn("old memory", rendered)
+        self.assertIn("latest memory", rendered)
+
+    def test_render_memory_records_returns_empty_when_budget_is_zero(self):
+        rendered = render_memory_records(
+            [{"role": "user", "content": "memory", "message_id": "m1"}],
+            max_chars=0,
+        )
+
+        self.assertEqual(rendered, "")
+
     def test_short_term_memory_records_ai_exchange(self):
         store = ShortTermMemoryStore(
             self.directory / "short.json",
@@ -77,6 +111,51 @@ class AiMemoryTest(unittest.TestCase):
         self.assertEqual([entry["role"] for entry in entries], ["user", "assistant"])
         self.assertEqual(entries[0]["content"], "你好")
         self.assertEqual(entries[1]["content"], "你好，我是本地 AI。")
+
+    def test_short_term_memory_compacts_old_entries_before_trimming(self):
+        store = ShortTermMemoryStore(
+            self.directory / "short.json",
+            max_entries=4,
+            max_chars=1000,
+            compact_recent_entries=2,
+            summary_max_chars=300,
+        )
+
+        store.append_exchange(make_context(".ai first", "m1"), prompt="first prompt", reply="first reply")
+        store.append_exchange(make_context(".ai second", "m2"), prompt="second prompt", reply="second reply")
+        store.append_exchange(make_context(".ai third", "m3"), prompt="third prompt", reply="third reply")
+
+        entries = store.recent()
+        self.assertLessEqual(len(entries), 4)
+        self.assertEqual(entries[0]["role"], "summary")
+        self.assertIn("first prompt", entries[0]["content"])
+        self.assertIn("second prompt", entries[0]["content"])
+        self.assertEqual(entries[-2]["content"], "third prompt")
+        self.assertEqual(entries[-1]["content"], "third reply")
+
+    def test_short_term_memory_prompt_render_compresses_older_context(self):
+        store = ShortTermMemoryStore(
+            self.directory / "short.json",
+            max_entries=10,
+            max_chars=2000,
+            summary_max_chars=240,
+        )
+
+        store.append_exchange(make_context(".ai first", "m1"), prompt="first prompt", reply="first reply")
+        store.append_exchange(make_context(".ai second", "m2"), prompt="second prompt", reply="second reply")
+        store.append_exchange(make_context(".ai third", "m3"), prompt="third prompt", reply="third reply")
+
+        rendered = store.render_recent_for_prompt(
+            limit=10,
+            max_chars=500,
+            recent_entries=2,
+        )
+
+        self.assertIn("短时记忆摘要", rendered)
+        self.assertIn("first prompt", rendered)
+        self.assertIn("second prompt", rendered)
+        self.assertIn("third prompt", rendered)
+        self.assertIn("third reply", rendered)
 
     def test_render_memory_records_can_exclude_current_message(self):
         store = SensoryMemoryStore(

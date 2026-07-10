@@ -45,8 +45,10 @@ class JrrpCommandTest(unittest.TestCase):
         self.group_store = GroupStore(directory / "groups.json")
         self.recorder = MessageRecorder(self.user_store, self.group_store)
         self.image_urls_path = directory / "jrrp_picture_urls.txt"
+        self.reply_templates_path = directory / "reply_templates.json"
         self.services = CommandServices(
             message_recorder=self.recorder,
+            reply_templates=ReplyTemplates(file_path=self.reply_templates_path),
         )
 
     def tearDown(self):
@@ -78,6 +80,7 @@ class JrrpCommandTest(unittest.TestCase):
         services = CommandServices(
             message_recorder=self.recorder,
             reply_templates=ReplyTemplates(
+                file_path=self.reply_templates_path,
                 overrides={
                     "jrrp.draw": "新抽:{name}:{luck}",
                     "jrrp.repeat": "已抽:{name}:{luck}",

@@ -194,6 +194,9 @@ python tools\test_llama_chat.py --start-server "用一句中文介绍你自己�
     "short_term_memory_max_entries": 80,
     "short_term_memory_max_chars": 16000,
     "short_term_memory_prompt_entries": 24,
+    "short_term_memory_prompt_recent_entries": 4,
+    "short_term_memory_compact_recent_entries": 12,
+    "short_term_memory_summary_max_chars": 1200,
     "long_term_memory_path": "data/ai_memory/long_term_memory.json",
     "long_term_memory_prompt_chars": 6000,
     "strip_reasoning": true
@@ -205,11 +208,13 @@ AI 提示内容分为四层：
 
 - 系统提示词：默认读取 `resources/prompts/default_system.md`，适合放机器人身份、回复风格和硬性规则。
 - 静态记忆：默认读取 `resources/prompts/static_memory.md`，适合放长期稳定、由维护者手动编辑的设定。
-- 感觉记忆：默认保存在 `data/ai_memory/sensory_memory.json`，AI 启用时每次收到非重复消息都会滚动写入；命令成功执行后也会写入一条事件摘要，例如骰点、检定、角色卡变更等结果。触发 `.ai` 回复时只读取最近若干条，且会排除当前 `.ai` 消息本身。
-- 短时记忆：默认保存在 `data/ai_memory/short_term_memory.json`，每次 AI 成功回复后记录本轮用户提示词和 AI 回复；当前先做滚动保留，后续再加入压缩。
+- 感觉记忆：默认保存在 `data/ai_memory/sensory_memory.json`，AI 启用时每次收到非重复消息都会滚动写入；命令成功执行后也会写入一条事件摘要，例如骰点、检定、角色卡变更等结果。`.ai` 命令文本不重复写入感觉记忆，触发 `.ai` 回复时只读取最近若干条，并排除已进入短时记忆的同轮消息。
+- 短时记忆：默认保存在 `data/ai_memory/short_term_memory.json`，每次 AI 成功回复后记录本轮用户提示词和 AI 回复；超过存储上限时会把较早内容压缩成摘要，保留最近若干条原文。
 - 长时记忆：默认保存在 `data/ai_memory/long_term_memory.json`，当前先作为预留读取层；后续会从短时记忆中提取重要内容并压缩合并。
 
 AI 记忆会用 `U-xxxx`、`G-xxxx` 这类内部短标识区分用户和群聊域，不会在 prompt 中直接暴露 OpenID。回复时应优先使用用户昵称；没有昵称时使用“你”“这位用户”等自然称呼，不使用内部标识称呼用户。
+
+为了降低多轮对话后的重复和上下文挤占，prompt 组装会根据 `ctx_size`、`max_tokens` 和安全余量估算动态记忆预算；短时记忆和感觉记忆之间会按 `message_id` 去重。短时记忆进入 prompt 前会先压缩较早轮次，并由 `short_term_memory_prompt_recent_entries` 控制最近保留原文的条数。
 
 旧配置中的 `dynamic_memory_path` 会兼容映射为长时记忆路径。
 

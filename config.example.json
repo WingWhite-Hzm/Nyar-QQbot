@@ -28,6 +28,9 @@
     "short_term_memory_max_entries": 80,
     "short_term_memory_max_chars": 16000,
     "short_term_memory_prompt_entries": 24,
+    "short_term_memory_prompt_recent_entries": 4,
+    "short_term_memory_compact_recent_entries": 12,
+    "short_term_memory_summary_max_chars": 1200,
     "long_term_memory_path": "data/ai_memory/long_term_memory.json",
     "long_term_memory_prompt_chars": 6000,
     "strip_reasoning": true

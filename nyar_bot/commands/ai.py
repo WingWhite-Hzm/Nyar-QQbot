@@ -113,6 +113,8 @@ def _record_short_term_memory(
         services.ai_config.short_term_memory_path,
         max_entries=services.ai_config.short_term_memory_max_entries,
         max_chars=services.ai_config.short_term_memory_max_chars,
+        compact_recent_entries=services.ai_config.short_term_memory_compact_recent_entries,
+        summary_max_chars=services.ai_config.short_term_memory_summary_max_chars,
     )
     try:
         short_term_store.append_exchange(

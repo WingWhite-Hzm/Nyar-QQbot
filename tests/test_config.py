@@ -64,6 +64,9 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.ai.short_term_memory_max_entries, 80)
         self.assertEqual(config.ai.short_term_memory_max_chars, 16000)
         self.assertEqual(config.ai.short_term_memory_prompt_entries, 24)
+        self.assertEqual(config.ai.short_term_memory_prompt_recent_entries, 4)
+        self.assertEqual(config.ai.short_term_memory_compact_recent_entries, 12)
+        self.assertEqual(config.ai.short_term_memory_summary_max_chars, 1200)
         self.assertEqual(
             config.ai.long_term_memory_path,
             "data/ai_memory/long_term_memory.json",
@@ -107,6 +110,9 @@ class ConfigTest(unittest.TestCase):
                     "short_term_memory_max_entries": 12,
                     "short_term_memory_max_chars": 3000,
                     "short_term_memory_prompt_entries": 6,
+                    "short_term_memory_prompt_recent_entries": 2,
+                    "short_term_memory_compact_recent_entries": 4,
+                    "short_term_memory_summary_max_chars": 500,
                     "long_term_memory_path": "data/ai_memory/custom_long.json",
                     "long_term_memory_prompt_chars": 1500,
                     "strip_reasoning": False,
@@ -143,6 +149,9 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.ai.short_term_memory_max_entries, 12)
         self.assertEqual(config.ai.short_term_memory_max_chars, 3000)
         self.assertEqual(config.ai.short_term_memory_prompt_entries, 6)
+        self.assertEqual(config.ai.short_term_memory_prompt_recent_entries, 2)
+        self.assertEqual(config.ai.short_term_memory_compact_recent_entries, 4)
+        self.assertEqual(config.ai.short_term_memory_summary_max_chars, 500)
         self.assertEqual(config.ai.long_term_memory_path, "data/ai_memory/custom_long.json")
         self.assertEqual(config.ai.long_term_memory_prompt_chars, 1500)
         self.assertFalse(config.ai.strip_reasoning)

@@ -70,7 +70,11 @@ class DiceCommandTest(unittest.TestCase):
             GroupStore(directory / "groups.json"),
             CharacterCardStore(directory / "character_cards.json"),
         )
-        self.services = CommandServices(self.recorder)
+        self.reply_templates_path = directory / "reply_templates.json"
+        self.services = CommandServices(
+            self.recorder,
+            reply_templates=ReplyTemplates(file_path=self.reply_templates_path),
+        )
 
     def tearDown(self):
         self.temp_directory.cleanup()
@@ -255,6 +259,7 @@ class DiceCommandTest(unittest.TestCase):
         services = CommandServices(
             self.recorder,
             reply_templates=ReplyTemplates(
+                file_path=self.reply_templates_path,
                 overrides={"dice.sanity.success": "SAN:{name}:{old_value}->{new_value}:{loss}"}
             ),
         )
@@ -313,6 +318,7 @@ class DiceCommandTest(unittest.TestCase):
         services = CommandServices(
             self.recorder,
             reply_templates=ReplyTemplates(
+                file_path=self.reply_templates_path,
                 overrides={
                     "dice.opposed.success": "对抗自定义:{winner}:{a_roll}:{b_roll}"
                 }
@@ -429,6 +435,7 @@ class DiceCommandTest(unittest.TestCase):
         services = CommandServices(
             self.recorder,
             reply_templates=ReplyTemplates(
+                file_path=self.reply_templates_path,
                 overrides={"dice.single": "自定义:{name}:{total}"}
             ),
         )
@@ -455,6 +462,7 @@ class DiceCommandTest(unittest.TestCase):
         services = CommandServices(
             self.recorder,
             reply_templates=ReplyTemplates(
+                file_path=self.reply_templates_path,
                 overrides={
                     "dice.check.hard_success": "检定自定义:{name}:{attribute}:{target}"
                 }
@@ -483,6 +491,7 @@ class DiceCommandTest(unittest.TestCase):
         services = CommandServices(
             self.recorder,
             reply_templates=ReplyTemplates(
+                file_path=self.reply_templates_path,
                 overrides={"dice.check": "旧模板仍可用:{name}:{success_level}"}
             ),
         )

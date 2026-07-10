@@ -12,6 +12,10 @@ GLOBAL_MEMORY_KEY = "global"
 INTERNAL_USER_PREFIX = "U"
 INTERNAL_GROUP_PREFIX = "G"
 INTERNAL_PRIVATE_PREFIX = "P"
+SHORT_TERM_SUMMARY_ROLE = "summary"
+DEFAULT_SHORT_TERM_PROMPT_RECENT_ENTRIES = 4
+DEFAULT_SHORT_TERM_COMPACT_RECENT_ENTRIES = 12
+DEFAULT_SHORT_TERM_SUMMARY_MAX_CHARS = 1200
 
 
 class MemoryStoreError(Exception):
@@ -74,6 +78,7 @@ class RollingMemoryStore:
         *,
         limit: int | None = None,
         exclude_message_id: str = "",
+        exclude_message_ids: Iterable[str] | None = None,
     ) -> list[dict[str, str]]:
         data = self.store.load()
         entries = data.get("entries", [])
@@ -86,11 +91,18 @@ class RollingMemoryStore:
             if isinstance(entry, dict)
             if (normalized := self._normalize_record(entry)) is not None
         ]
+        excluded_ids = {
+            normalized_id
+            for message_id in (exclude_message_ids or [])
+            if (normalized_id := str(message_id).strip())
+        }
         if exclude_message_id:
+            excluded_ids.add(exclude_message_id)
+        if excluded_ids:
             normalized_entries = [
                 entry
                 for entry in normalized_entries
-                if entry.get("message_id", "") != exclude_message_id
+                if entry.get("message_id", "") not in excluded_ids
             ]
 
         if limit is None or limit <= 0:
@@ -102,12 +114,16 @@ class RollingMemoryStore:
         *,
         limit: int,
         exclude_message_id: str = "",
+        exclude_message_ids: Iterable[str] | None = None,
+        max_chars: int | None = None,
     ) -> str:
         return render_memory_records(
             self.recent(
                 limit=limit,
                 exclude_message_id=exclude_message_id,
-            )
+                exclude_message_ids=exclude_message_ids,
+            ),
+            max_chars=max_chars,
         )
 
     def _trim(self, entries: list[dict[str, str]]) -> list[dict[str, str]]:
@@ -174,6 +190,27 @@ class SensoryMemoryStore(RollingMemoryStore):
 class ShortTermMemoryStore(RollingMemoryStore):
     """短时记忆：记录 AI 参与过的问答上下文。"""
 
+    def __init__(
+        self,
+        file_path: str | Path,
+        *,
+        max_entries: int,
+        max_chars: int,
+        compact_recent_entries: int = DEFAULT_SHORT_TERM_COMPACT_RECENT_ENTRIES,
+        summary_max_chars: int = DEFAULT_SHORT_TERM_SUMMARY_MAX_CHARS,
+    ):
+        super().__init__(
+            file_path,
+            max_entries=max_entries,
+            max_chars=max_chars,
+        )
+        if compact_recent_entries <= 0:
+            raise ValueError("短时记忆压缩保留条数必须大于 0")
+        if summary_max_chars <= 0:
+            raise ValueError("短时记忆摘要字符上限必须大于 0")
+        self.compact_recent_entries = compact_recent_entries
+        self.summary_max_chars = summary_max_chars
+
     def append_exchange(
         self,
         context: MessageContext,
@@ -205,6 +242,79 @@ class ShortTermMemoryStore(RollingMemoryStore):
             ]
         )
 
+    def render_recent_for_prompt(
+        self,
+        *,
+        limit: int,
+        max_chars: int | None = None,
+        recent_entries: int = DEFAULT_SHORT_TERM_PROMPT_RECENT_ENTRIES,
+    ) -> str:
+        """渲染给 prompt 的短时记忆；较早内容先压缩，避免原文反复挤占上下文。"""
+        records = self.recent(limit=limit)
+        compressed_records = compress_short_term_records(
+            records,
+            recent_entries=recent_entries,
+            max_chars=max_chars,
+            summary_max_chars=self.summary_max_chars,
+        )
+        return render_memory_records(compressed_records, max_chars=max_chars)
+
+    def _trim(self, entries: list[dict[str, str]]) -> list[dict[str, str]]:
+        if len(entries) <= self.max_entries and _records_char_count(entries) <= self.max_chars:
+            return entries
+
+        compressed_entries = compress_short_term_records(
+            entries,
+            recent_entries=self.compact_recent_entries,
+            max_chars=self.max_chars,
+            summary_max_chars=self.summary_max_chars,
+        )
+        return _trim_records_to_limits(
+            compressed_entries,
+            max_entries=self.max_entries,
+            max_chars=self.max_chars,
+        )
+
+
+def compress_short_term_records(
+    records: list[dict[str, str]],
+    *,
+    recent_entries: int,
+    max_chars: int | None = None,
+    summary_max_chars: int = DEFAULT_SHORT_TERM_SUMMARY_MAX_CHARS,
+) -> list[dict[str, str]]:
+    """压缩短时记忆：旧内容合成摘要，最近内容保留原文。"""
+    normalized_records = [
+        normalized
+        for record in records
+        if (normalized := RollingMemoryStore._normalize_record(record)) is not None
+    ]
+    if not normalized_records:
+        return []
+
+    recent_count = min(len(normalized_records), max(0, recent_entries))
+    if recent_count <= 0:
+        return [_build_short_term_summary_record(normalized_records, summary_max_chars)]
+    if len(normalized_records) <= recent_count:
+        return _trim_records_to_limits(
+            normalized_records,
+            max_entries=len(normalized_records),
+            max_chars=max_chars,
+        )
+
+    older_records = normalized_records[:-recent_count]
+    recent_records = normalized_records[-recent_count:]
+    summary_record = _build_short_term_summary_record(
+        older_records,
+        summary_max_chars,
+    )
+    compressed_records = [summary_record, *recent_records]
+    return _trim_records_to_limits(
+        compressed_records,
+        max_entries=len(compressed_records),
+        max_chars=max_chars,
+    )
+
 
 def memory_record_from_context(
     context: MessageContext,
@@ -227,7 +337,14 @@ def memory_record_from_context(
     }
 
 
-def render_memory_records(records: list[dict[str, str]]) -> str:
+def render_memory_records(
+    records: list[dict[str, str]],
+    *,
+    max_chars: int | None = None,
+) -> str:
+    if max_chars is not None and max_chars <= 0:
+        return ""
+
     lines = []
     for record in records:
         content = " ".join(record.get("content", "").split())
@@ -239,7 +356,118 @@ def render_memory_records(records: list[dict[str, str]]) -> str:
         timestamp = record.get("timestamp", "")
         prefix = f"[{timestamp}] " if timestamp else ""
         lines.append(f"- {prefix}{domain}{speaker}：{content}")
+    if max_chars is not None and max_chars > 0:
+        return _trim_rendered_lines(lines, max_chars)
     return "\n".join(lines)
+
+
+def _build_short_term_summary_record(
+    records: list[dict[str, str]],
+    summary_max_chars: int,
+) -> dict[str, str]:
+    latest_record = records[-1]
+    summary_text = _build_short_term_summary_text(records)
+    return {
+        "role": SHORT_TERM_SUMMARY_ROLE,
+        "content": _trim_line(summary_text, summary_max_chars),
+        "chat_type": latest_record.get("chat_type", ""),
+        "chat_id": latest_record.get("chat_id", ""),
+        "user_id": "",
+        "user_ref": "",
+        "display_name": "",
+        "display_name_source": "summary",
+        "chat_ref": latest_record.get("chat_ref", ""),
+        "chat_label": latest_record.get("chat_label", ""),
+        "message_id": f"short-summary:{_stable_hash(summary_text)}",
+        "timestamp": latest_record.get("timestamp", "") or _now_text(),
+    }
+
+
+def _build_short_term_summary_text(records: list[dict[str, str]]) -> str:
+    lines = _short_term_summary_lines(records)
+    return "较早短时记忆摘要：\n" + "\n".join(lines)
+
+
+def _short_term_summary_lines(records: list[dict[str, str]]) -> list[str]:
+    lines = []
+    for group in _group_records_by_message_id(records):
+        summary_record = next(
+            (record for record in group if record.get("role") == SHORT_TERM_SUMMARY_ROLE),
+            None,
+        )
+        if summary_record is not None:
+            lines.append(_trim_line(summary_record.get("content", ""), 180))
+            continue
+
+        user_record = next((record for record in group if record.get("role") == "user"), None)
+        assistant_record = next(
+            (record for record in group if record.get("role") == "assistant"),
+            None,
+        )
+        if user_record is not None and assistant_record is not None:
+            speaker = _identity_text(user_record)
+            user_text = _compact_memory_content(user_record.get("content", ""), 80)
+            reply_text = _compact_memory_content(assistant_record.get("content", ""), 110)
+            lines.append(f"- {speaker}问：{user_text}；AI答：{reply_text}")
+            continue
+
+        record = group[-1]
+        speaker = _speaker_text(record)
+        content = _compact_memory_content(record.get("content", ""), 150)
+        lines.append(f"- {speaker}：{content}")
+    return lines
+
+
+def _group_records_by_message_id(records: list[dict[str, str]]) -> list[list[dict[str, str]]]:
+    groups: list[list[dict[str, str]]] = []
+    current_key = object()
+    for index, record in enumerate(records):
+        message_id = record.get("message_id", "").strip()
+        key: object = message_id if message_id else f"{index}:{record.get('role', '')}"
+        if not groups or key != current_key:
+            groups.append([record])
+            current_key = key
+            continue
+        groups[-1].append(record)
+    return groups
+
+
+def _compact_memory_content(content: str, max_chars: int) -> str:
+    return _trim_line(" ".join(str(content).split()), max_chars)
+
+
+def _trim_records_to_limits(
+    records: list[dict[str, str]],
+    *,
+    max_entries: int,
+    max_chars: int | None,
+) -> list[dict[str, str]]:
+    if max_entries <= 0:
+        return []
+
+    trimmed = list(records)
+    if len(trimmed) > max_entries:
+        if trimmed and trimmed[0].get("role") == SHORT_TERM_SUMMARY_ROLE and max_entries > 1:
+            trimmed = [trimmed[0], *trimmed[-(max_entries - 1) :]]
+        else:
+            trimmed = trimmed[-max_entries:]
+
+    if max_chars is None or max_chars <= 0:
+        return trimmed
+
+    while trimmed and _records_char_count(trimmed) > max_chars:
+        if len(trimmed) == 1:
+            trimmed[0] = {
+                **trimmed[0],
+                "content": _trim_line(trimmed[0].get("content", ""), max_chars),
+            }
+            break
+        if trimmed[0].get("role") == SHORT_TERM_SUMMARY_ROLE:
+            # 保留摘要，优先丢弃摘要之后最旧的一条原文记录。
+            trimmed.pop(1)
+        else:
+            trimmed.pop(0)
+    return trimmed
 
 
 def memory_identity_from_context(
@@ -322,6 +550,8 @@ def _domain_text(record: dict[str, str]) -> str:
 
 def _speaker_text(record: dict[str, str]) -> str:
     role = record.get("role", "user")
+    if role == SHORT_TERM_SUMMARY_ROLE:
+        return "短时记忆摘要"
     if role == "assistant":
         return "AI"
     if role == "event":
@@ -346,6 +576,8 @@ def _normalize_role(value: Any) -> str:
     role = str(value).strip().lower()
     if role in {"assistant", "ai", "bot"}:
         return "assistant"
+    if role in {SHORT_TERM_SUMMARY_ROLE, "memory_summary", "compressed"}:
+        return SHORT_TERM_SUMMARY_ROLE
     if role in {"event", "bot_event", "system_event"}:
         return "event"
     return "user"
@@ -353,6 +585,30 @@ def _normalize_role(value: Any) -> str:
 
 def _records_char_count(records: list[dict[str, str]]) -> int:
     return sum(len(record.get("content", "")) for record in records)
+
+
+def _trim_rendered_lines(lines: list[str], max_chars: int) -> str:
+    """按 prompt 预算裁剪渲染文本；优先保留最新的记忆行。"""
+    selected_lines: list[str] = []
+    total_chars = 0
+    for line in reversed(lines):
+        separator_chars = 1 if selected_lines else 0
+        next_total = total_chars + separator_chars + len(line)
+        if next_total <= max_chars:
+            selected_lines.append(line)
+            total_chars = next_total
+            continue
+
+        if not selected_lines:
+            selected_lines.append(_trim_line(line, max_chars))
+        break
+    return "\n".join(reversed(selected_lines))
+
+
+def _trim_line(line: str, max_chars: int) -> str:
+    if max_chars <= 3:
+        return line[:max_chars]
+    return line[: max_chars - 3].rstrip() + "..."
 
 
 def _stable_hash(value: str) -> str:

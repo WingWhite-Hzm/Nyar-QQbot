@@ -76,6 +76,17 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
             identity=ANY,
         )
 
+    async def test_ai_command_is_not_recorded_to_sensory_memory(self):
+        client = self.make_client()
+        client.ai_sensory_memory = Mock()
+        api = AsyncMock()
+        context = make_group_context("message-1", content=".ai hello")
+
+        await client._handle_message(api, context)
+
+        client.ai_sensory_memory.append_context.assert_not_called()
+        client.ai_sensory_memory.append_event.assert_not_called()
+
     async def test_command_result_is_recorded_as_ai_sensory_event(self):
         client = self.make_client()
         client.ai_sensory_memory = Mock()

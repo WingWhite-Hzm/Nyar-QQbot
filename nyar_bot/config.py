@@ -42,6 +42,9 @@ class AiConfig:
     short_term_memory_max_entries: int = 80
     short_term_memory_max_chars: int = 16000
     short_term_memory_prompt_entries: int = 24
+    short_term_memory_prompt_recent_entries: int = 4
+    short_term_memory_compact_recent_entries: int = 12
+    short_term_memory_summary_max_chars: int = 1200
     long_term_memory_path: str = "data/ai_memory/long_term_memory.json"
     long_term_memory_prompt_chars: int = 6000
     strip_reasoning: bool = True
@@ -353,6 +356,24 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
             raw_ai_config,
             "short_term_memory_prompt_entries",
             defaults.short_term_memory_prompt_entries,
+            source,
+        ),
+        short_term_memory_prompt_recent_entries=_optional_positive_int(
+            raw_ai_config,
+            "short_term_memory_prompt_recent_entries",
+            defaults.short_term_memory_prompt_recent_entries,
+            source,
+        ),
+        short_term_memory_compact_recent_entries=_optional_positive_int(
+            raw_ai_config,
+            "short_term_memory_compact_recent_entries",
+            defaults.short_term_memory_compact_recent_entries,
+            source,
+        ),
+        short_term_memory_summary_max_chars=_optional_positive_int(
+            raw_ai_config,
+            "short_term_memory_summary_max_chars",
+            defaults.short_term_memory_summary_max_chars,
             source,
         ),
         long_term_memory_path=_optional_string(

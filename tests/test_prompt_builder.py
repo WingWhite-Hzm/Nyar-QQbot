@@ -98,6 +98,69 @@ class PromptBuilderTest(unittest.TestCase):
         self.assertNotIn(".ai 当前问题", messages[0].content)
         self.assertEqual(messages[1].content, "你好")
 
+    def test_build_messages_deduplicates_ai_command_from_sensory_memory(self):
+        config = AiConfig(
+            system_prompt_path="",
+            system_prompt="system",
+            static_memory_path="",
+            long_term_memory_path=str(self.long_term_memory_path),
+            sensory_memory_path=str(self.sensory_memory_path),
+            short_term_memory_path=str(self.short_term_memory_path),
+        )
+        sensory_store = SensoryMemoryStore(
+            self.sensory_memory_path,
+            max_entries=10,
+            max_chars=1000,
+        )
+        sensory_store.append(
+            {
+                "role": "user",
+                "content": ".ai old prompt",
+                "chat_type": "private",
+                "user_id": "user-1",
+                "message_id": "ai-old",
+            }
+        )
+        sensory_store.append(
+            {
+                "role": "user",
+                "content": "ordinary message",
+                "chat_type": "private",
+                "user_id": "user-1",
+                "message_id": "normal-old",
+            }
+        )
+        short_term_store = ShortTermMemoryStore(
+            self.short_term_memory_path,
+            max_entries=10,
+            max_chars=1000,
+        )
+        short_term_store.append(
+            {
+                "role": "user",
+                "content": "old prompt",
+                "message_id": "ai-old",
+            }
+        )
+        short_term_store.append(
+            {
+                "role": "assistant",
+                "content": "old reply",
+                "message_id": "ai-old",
+            }
+        )
+
+        messages = PromptBuilder(
+            config,
+            sensory_store=sensory_store,
+            short_term_store=short_term_store,
+        ).build_messages("current prompt")
+
+        self.assertIn("old prompt", messages[0].content)
+        self.assertIn("old reply", messages[0].content)
+        self.assertIn("ordinary message", messages[0].content)
+        self.assertNotIn(".ai old prompt", messages[0].content)
+
     def test_system_prompt_falls_back_to_inline_config(self):
         config = AiConfig(
             system_prompt_path="",

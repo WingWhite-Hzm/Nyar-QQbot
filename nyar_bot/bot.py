@@ -130,6 +130,8 @@ class NyarClient(botpy.Client):
             self.ai_config.short_term_memory_path,
             max_entries=self.ai_config.short_term_memory_max_entries,
             max_chars=self.ai_config.short_term_memory_max_chars,
+            compact_recent_entries=self.ai_config.short_term_memory_compact_recent_entries,
+            summary_max_chars=self.ai_config.short_term_memory_summary_max_chars,
         )
 
     def _memory_identity(self, context: MessageContext) -> MemoryIdentity:
@@ -147,6 +149,9 @@ class NyarClient(botpy.Client):
     ) -> None:
         """AI 启用时记录感觉记忆；写入失败不影响骰娘主流程。"""
         if self.ai_sensory_memory is None:
+            return
+        if _command_name(context.clean_content) == "ai":
+            # .ai 的问答上下文由短时记忆保存，感觉记忆不重复记录命令文本。
             return
         try:
             self.ai_sensory_memory.append_context(context, identity=identity)
