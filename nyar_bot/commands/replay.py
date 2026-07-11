@@ -41,7 +41,6 @@ def handle_replay_command(
                 Action.reply_text(
                     services.reply_templates.render(
                         "replay.enabled",
-                        path=str(status.log_path),
                         count=status.message_count,
                     )
                 )
@@ -53,7 +52,6 @@ def handle_replay_command(
                 Action.reply_text(
                     services.reply_templates.render(
                         "replay.disabled",
-                        path=str(status.log_path),
                         count=status.message_count,
                     )
                 )
@@ -91,6 +89,5 @@ def _render_status(status: ReplayStatus, services: CommandServices) -> str:
         "replay.status",
         status="开启" if status.enabled else "关闭",
         enabled=status.enabled,
-        path=str(status.log_path),
         count=status.message_count,
     )

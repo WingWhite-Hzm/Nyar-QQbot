@@ -131,7 +131,7 @@ Copy-Item config.example.json config.json
 
 群聊中使用 `.nn <昵称>` 时，如果该用户还没有全局昵称，项目会在不冲突的前提下同步设置全局昵称；如果全局昵称已存在，则只修改本群昵称。
 
-`.replay on` 会开启当前聊天域的本地回放记录，`.replay off` 关闭，`.replay` 或 `.replay status` 查看状态。开启后，机器人会把当前单聊或当前群聊内收到的文字消息按事件写入顺序追加到 `data/replay/logs/` 下的 JSONL 文件中；每行只包含 `sender` 和 `text`。发送人优先使用本群昵称，其次使用全局昵称；如果没有昵称，则使用当前聊天域内稳定的 `用户1`、`用户2` 这类序号，不会把 OpenID 写入回放正文。回放开关、日志文件路径和匿名用户序号保存在 `data/replay/state.json`。
+`.replay on` 会开启当前聊天域的本地回放记录，`.replay off` 关闭，`.replay` 或 `.replay status` 查看状态；聊天回复只显示状态和记录条数，不暴露本地文件路径。开启后，机器人会把当前单聊或当前群聊内收到的文字消息按事件写入顺序追加到 `data/replay/logs/` 下的 JSONL 文件中；每行只包含 `sender` 和 `text`。发送人优先使用本群昵称，其次使用全局昵称；如果没有昵称，则使用当前聊天域内稳定的 `用户1`、`用户2` 这类序号，不会把 OpenID 写入回放正文。回放开关、日志文件路径和匿名用户序号保存在 `data/replay/state.json`。
 
 ## 个性化回复
 

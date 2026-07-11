@@ -5,6 +5,7 @@ from pathlib import Path
 
 from nyar_bot.commands.replay import handle_replay_command
 from nyar_bot.core.context import MessageContext
+from nyar_bot.core.reply_templates import ReplyTemplates
 from nyar_bot.core.services import CommandServices
 from nyar_bot.storage.group_store import GroupStore
 from nyar_bot.storage.message_recorder import MessageRecorder
@@ -41,7 +42,12 @@ class ReplayCommandTest(unittest.TestCase):
                 directory / "replay_logs",
             ),
         )
-        self.services = CommandServices(self.recorder)
+        self.services = CommandServices(
+            message_recorder=self.recorder,
+            reply_templates=ReplyTemplates(
+                file_path=directory / "missing_reply_templates.json",
+            ),
+        )
 
     def tearDown(self):
         self.temp_directory.cleanup()
@@ -51,6 +57,10 @@ class ReplayCommandTest(unittest.TestCase):
 
         status_actions = handle_replay_command(context, self.services)
         self.assertIn("关闭", status_actions[0].content)
+        self.assertNotIn(
+            str(self.recorder.replay_status(context).log_path),
+            status_actions[0].content,
+        )
 
         on_actions = handle_replay_command(
             make_group_context("member-1", ".replay on"),
@@ -58,6 +68,10 @@ class ReplayCommandTest(unittest.TestCase):
         )
         self.assertIn("已开启", on_actions[0].content)
         self.assertTrue(self.recorder.replay_status(context).enabled)
+        self.assertNotIn(
+            str(self.recorder.replay_status(context).log_path),
+            on_actions[0].content,
+        )
 
         off_actions = handle_replay_command(
             make_group_context("member-1", ".replay off"),
@@ -65,6 +79,10 @@ class ReplayCommandTest(unittest.TestCase):
         )
         self.assertIn("已关闭", off_actions[0].content)
         self.assertFalse(self.recorder.replay_status(context).enabled)
+        self.assertNotIn(
+            str(self.recorder.replay_status(context).log_path),
+            off_actions[0].content,
+        )
 
     def test_replay_records_sender_and_text_only_in_event_order(self):
         self.recorder.set_replay_enabled(

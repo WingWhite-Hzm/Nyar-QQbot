@@ -52,9 +52,9 @@ DEFAULT_REPLY_TEMPLATES: dict[str, str] = {
     "ai.switch.state_error": "AI 聊天状态读写失败：{error}",
     "replay.usage": "回放记录用法：.replay / .replay status / .replay on / .replay off",
     "replay.recorder_unavailable": "消息记录器尚未初始化，无法操作回放记录。",
-    "replay.status": "当前聊天的回放记录：{status}。已记录 {count} 条，文件：{path}",
-    "replay.enabled": "已开启当前聊天的回放记录。文件：{path}",
-    "replay.disabled": "已关闭当前聊天的回放记录。已记录 {count} 条，文件：{path}",
+    "replay.status": "当前聊天的回放记录：{status}。已记录 {count} 条。",
+    "replay.enabled": "已开启当前聊天的回放记录。",
+    "replay.disabled": "已关闭当前聊天的回放记录。已记录 {count} 条。",
     "replay.state_error": "回放记录状态读写失败：{error}",
     "ai.busy": "AI 正在处理上一条请求，已运行 {elapsed_seconds} 秒。请稍后再试。",
     "ai.busy.timeout": (
