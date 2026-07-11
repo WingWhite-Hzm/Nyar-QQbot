@@ -27,6 +27,7 @@ class CommandRegistryTest(unittest.TestCase):
             "help",
             "admin",
             "ai",
+            "replay",
             "nickname",
             "attributes",
             "picture",

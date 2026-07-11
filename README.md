@@ -1,6 +1,6 @@
 # Nyar QQ Bot
 
-面向 QQ 单聊和群聊的 TRPG 辅助机器人。目前支持骰点、用户昵称、管理员主动消息、广播，以及群聊全量消息事件。
+面向 QQ 单聊和群聊的 TRPG 辅助机器人。目前支持骰点、用户昵称、本地回放记录、管理员主动消息、广播，以及群聊全量消息事件。
 
 ## 环境准备
 
@@ -77,6 +77,7 @@ Copy-Item config.example.json config.json
 .pic
 .jrrp
 .nn <昵称>
+.replay [on|off|status]
 .help [命令]
 .admin send group <群OpenID> <消息>
 .admin send private <用户OpenID或昵称> <消息>
@@ -129,6 +130,8 @@ Copy-Item config.example.json config.json
 群聊成员身份采用弱绑定：经实际测试，群聊 `member_openid` 与同一用户单聊 `user_openid` 一致，因此群聊发言者会自动进入全局用户表，便于管理员私聊发送和后续 AI 记忆索引。群内昵称与属性仍保存在当前群内；群内显示名优先级为“本群昵称 > 全局昵称 > 默认名”。
 
 群聊中使用 `.nn <昵称>` 时，如果该用户还没有全局昵称，项目会在不冲突的前提下同步设置全局昵称；如果全局昵称已存在，则只修改本群昵称。
+
+`.replay on` 会开启当前聊天域的本地回放记录，`.replay off` 关闭，`.replay` 或 `.replay status` 查看状态。开启后，机器人会把当前单聊或当前群聊内收到的文字消息按事件写入顺序追加到 `data/replay/logs/` 下的 JSONL 文件中；每行只包含 `sender` 和 `text`。发送人优先使用本群昵称，其次使用全局昵称；如果没有昵称，则使用当前聊天域内稳定的 `用户1`、`用户2` 这类序号，不会把 OpenID 写入回放正文。回放开关、日志文件路径和匿名用户序号保存在 `data/replay/state.json`。
 
 ## 个性化回复
 

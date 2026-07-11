@@ -11,6 +11,7 @@ from nyar_bot.commands.help import handle_help_command
 from nyar_bot.commands.jrrp import handle_jrrp_command
 from nyar_bot.commands.nickname import handle_nickname_command
 from nyar_bot.commands.picture import handle_picture_command
+from nyar_bot.commands.replay import handle_replay_command
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.reply_templates import DEFAULT_REPLY_TEMPLATES, ReplyTemplates
 from nyar_bot.core.services import CommandServices
@@ -53,6 +54,7 @@ class ReplyTemplateCoverageTest(unittest.TestCase):
                 "nickname.recorder_unavailable": "NICKNAME",
                 "picture.usage": "PICTURE",
                 "jrrp.usage": "JRRP",
+                "replay.recorder_unavailable": "REPLAY",
             },
         )
         services = CommandServices(reply_templates=templates)
@@ -66,6 +68,7 @@ class ReplyTemplateCoverageTest(unittest.TestCase):
             (handle_nickname_command, make_context(".nn name"), "NICKNAME"),
             (handle_picture_command, make_context(".pic extra"), "PICTURE"),
             (handle_jrrp_command, make_context(".jrrp extra"), "JRRP"),
+            (handle_replay_command, make_context(".replay on"), "REPLAY"),
         ]
 
         for handler, context, expected in cases:

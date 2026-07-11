@@ -2,6 +2,7 @@
   "order": [
     "help",
     "ai",
+    "replay",
     "r",
     "rh",
     "rd",
@@ -22,6 +23,10 @@
     "ai": {
       "summary": ".ai [on|off]：查看或切换当前聊天的 AI 聊天。",
       "detail": ".ai / .ai status：查看当前聊天的 AI 状态。\n.ai on：开启当前单聊或群聊的 AI 聊天。\n.ai off：关闭当前聊天的 AI 聊天。\n使用前需要在 config.json 中设置 ai.enabled=true。\n单聊开启后会回复所有非命令消息；群聊开启后会在 @ 机器人或消息包含触发词时回复，并可按配置主动参与群聊。"
+    },
+    "replay": {
+      "summary": ".replay [on|off|status]：记录当前聊天的本地回放文本。",
+      "detail": ".replay / .replay status：查看当前聊天的回放记录状态。\n.replay on：开启当前聊天域的本地回放记录。\n.replay off：关闭当前聊天域的本地回放记录。\n开启后按事件写入顺序追加保存文字消息；每条只保存发送人和文字内容。发送人优先使用本群昵称或全局昵称，没有昵称时使用本聊天域内稳定的用户序号。"
     },
     "r": {
       "summary": ".r 表达式 [原因]：普通骰点。",

@@ -9,6 +9,7 @@ from nyar_bot.core.reply_templates import ReplyTemplates
 DEFAULT_HELP_ORDER = [
     "help",
     "ai",
+    "replay",
     "r",
     "rh",
     "rd",
@@ -41,6 +42,17 @@ DEFAULT_HELP_TOPICS: dict[str, dict[str, Any]] = {
             "使用前需要在 config.json 中设置 ai.enabled=true。\n"
             "单聊开启后会回复所有非命令消息；群聊开启后会在 @ 机器人或消息包含触发词时回复，"
             "并可按配置主动参与群聊。"
+        ),
+    },
+    "replay": {
+        "summary": ".replay [on|off|status]：记录当前聊天的本地回放文本。",
+        "detail": (
+            ".replay / .replay status：查看当前聊天的回放记录状态。\n"
+            ".replay on：开启当前聊天域的本地回放记录。\n"
+            ".replay off：关闭当前聊天域的本地回放记录。\n"
+            "开启后会按事件写入顺序追加保存当前聊天域内的文字消息；"
+            "每条只保存发送人和文字内容。发送人优先使用本群昵称或全局昵称，"
+            "没有昵称时使用本聊天域内稳定的用户序号。"
         ),
     },
     "r": {

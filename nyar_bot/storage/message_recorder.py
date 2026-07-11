@@ -2,6 +2,7 @@ from nyar_bot.core.action import TargetType
 from nyar_bot.core.context import MessageContext
 from nyar_bot.storage.character_card_store import CharacterCardStore
 from nyar_bot.storage.group_store import GroupStore
+from nyar_bot.storage.replay_store import ReplayStatus, ReplayStore
 from nyar_bot.storage.user_store import UserStore
 
 
@@ -13,14 +14,17 @@ class MessageRecorder:
         user_store: UserStore | None = None,
         group_store: GroupStore | None = None,
         character_card_store: CharacterCardStore | None = None,
+        replay_store: ReplayStore | None = None,
     ):
         self.user_store = user_store or UserStore()
         self.group_store = group_store or GroupStore()
         self.character_card_store = character_card_store or CharacterCardStore()
+        self.replay_store = replay_store or ReplayStore()
 
     def record(self, context: MessageContext) -> None:
         if context.is_private_chat():
             self.user_store.record_private_message(context)
+            self.record_replay_message(context)
             return
 
         if context.is_group_chat():
@@ -30,9 +34,27 @@ class MessageRecorder:
             # 这里只补齐用户身份，不覆盖单聊昵称、属性或最近单聊消息。
             if str(context.user_id).strip():
                 self.user_store.ensure_user(context.user_id)
+            self.record_replay_message(context)
             return
 
         raise ValueError(f"不支持的聊天类型：{context.chat_type}")
+
+    def replay_status(self, context: MessageContext) -> ReplayStatus:
+        return self.replay_store.status(context)
+
+    def set_replay_enabled(
+        self,
+        context: MessageContext,
+        enabled: bool,
+    ) -> ReplayStatus:
+        return self.replay_store.set_enabled(context, enabled)
+
+    def record_replay_message(self, context: MessageContext) -> ReplayStatus | None:
+        display_info = self.get_display_name_info(context)
+        return self.replay_store.append_message(
+            context,
+            display_name=str(display_info.get("display_name", "")),
+        )
 
     def list_targets(self, target_type: TargetType) -> list[str]:
         if target_type == "private":
