@@ -1,10 +1,9 @@
-import asyncio
 import tempfile
 import unittest
 from pathlib import Path
 
 from nyar_bot.ai.chat_state import AiChatStateStore
-from nyar_bot.commands.ai import handle_ai_command, handle_ai_command_async
+from nyar_bot.commands.ai import handle_ai_command
 from nyar_bot.config import AiConfig
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.services import CommandServices
@@ -69,17 +68,6 @@ class AiCommandTest(unittest.TestCase):
 
         self.assertIn("已关闭", actions[0].content)
         self.assertFalse(state_store.is_enabled(context))
-
-    def test_ai_command_accepts_async_dispatch_entry(self):
-        services, state_store = self.make_services()
-
-        async def run_command():
-            return await handle_ai_command_async(make_context(".ai on"), services)
-
-        actions = asyncio.run(run_command())
-
-        self.assertIn("已开启", actions[0].content)
-        self.assertTrue(state_store.is_enabled(make_context()))
 
     def test_ai_command_reports_usage_for_invalid_argument(self):
         services, _ = self.make_services()

@@ -67,14 +67,3 @@ class JsonStore:
                 json.dump(data, f, ensure_ascii=False, indent=2)
 
             temp_path.replace(self.file_path)
-
-    def update(self, key: str, value: Any) -> None:
-        with self._lock:
-            data = self.load()
-            data[key] = value
-            self.save(data)
-
-    def get(self, key: str, default: Any = None) -> Any:
-        with self._lock:
-            data = self.load()
-            return data.get(key, default)

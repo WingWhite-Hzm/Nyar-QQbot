@@ -39,10 +39,5 @@ class MessageContext:
     def is_group_chat(self) -> bool:
         return self.chat_type == "group"
 
-    def user_key(self) -> str:
-        if self.is_group_chat():
-            return f"group:{self.group_id}:user:{self.user_id}"
-        return f"private:user:{self.user_id}"
-
     def can_use_admin_command(self) -> bool:
         return self.is_private_chat() and self.is_admin

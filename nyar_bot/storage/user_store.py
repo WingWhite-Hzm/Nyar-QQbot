@@ -10,11 +10,9 @@ from nyar_bot.storage.json_store import JsonStore
 DEFAULT_USER_DATA: dict[str, Any] = {
     "user_openid": "",
     "nickname": "",
-    "attributes": {},
     "last_message_id": "",
     "last_message_time": "",
     "last_message_seq": "",
-    "last_reply_count": 0,
     "last_sign_date": "",
     "luck": 0,
     "last_sign_image_url": "",
@@ -34,7 +32,6 @@ class UserStore:
       "user_openid": {
         "nickname": "Alice",
         "last_message_time": "2026-05-17T21:30:00+09:00",
-        "last_reply_count": 0,
         "last_sign_date": "2026-05-17",
         "luck": 100,
         "last_sign_image_url": "https://example.com/sign.jpg",
@@ -47,9 +44,6 @@ class UserStore:
 
     def __init__(self, file_path: str | Path = "data/users.json"):
         self.store = JsonStore(file_path)
-
-    def get_all_users(self) -> dict[str, Any]:
-        return self.store.load()
 
     def list_user_ids(self) -> list[str]:
         """返回所有可用于 C2C 主动消息的用户 OpenID。"""
@@ -112,17 +106,6 @@ class UserStore:
         self.save_user(user_id, user)
         return user
 
-    def touch_message(self, user_id: str, message_time: datetime | None = None) -> dict[str, Any]:
-        user = self.ensure_user(user_id)
-
-        message_time = message_time or datetime.now().astimezone()
-
-        user["last_message_time"] = message_time.isoformat()
-        user["last_reply_count"] = 0
-
-        self.save_user(user_id, user)
-        return user
-
     def find_user_ids_by_nickname(self, nickname: str) -> list[str]:
         """按不区分大小写的昵称精确查找单聊用户。"""
         normalized_nickname = nickname.strip().casefold()
@@ -139,18 +122,6 @@ class UserStore:
                 matches.append(str(user_id))
 
         return matches
-
-    def get_attributes(self, user_id: str) -> dict[str, int]:
-        user = self.ensure_user(user_id)
-        attributes = user.get("attributes", {})
-        if not isinstance(attributes, dict):
-            return {}
-        return {str(key): int(value) for key, value in attributes.items()}
-
-    def save_attributes(self, user_id: str, attributes: dict[str, int]) -> None:
-        user = self.ensure_user(user_id)
-        user["attributes"] = dict(attributes)
-        self.save_user(user_id, user)
 
     def record_private_message(self, context: MessageContext) -> dict[str, Any]:
         """记录一条单聊消息，并保留用户已有的昵称和业务数据。"""
@@ -171,19 +142,10 @@ class UserStore:
             context.timestamp or datetime.now().astimezone().isoformat()
         )
         user["last_message_seq"] = context.message_seq
-        user["last_reply_count"] = 0
 
         users[user_id] = user
         self.store.save(users)
         return user
-
-    def increase_last_reply_count(self, user_id: str) -> int:
-        user = self.ensure_user(user_id)
-
-        user["last_reply_count"] = int(user.get("last_reply_count", 0)) + 1
-
-        self.save_user(user_id, user)
-        return user["last_reply_count"]
 
     def add_character_card(
         self,
@@ -257,23 +219,6 @@ class UserStore:
         user["character_cards"] = character_cards
         self.save_user(user_id, user)
         return user
-
-    def bind_character_card(self, user_id: str, chat_id: str, card_id: str) -> dict[str, Any]:
-        """兼容旧调用：chat_id 为 c2c/private 时视作私聊卡，否则视作群卡。"""
-        normalized_chat_id = str(chat_id).strip()
-        group_id = "" if normalized_chat_id in {"", "c2c", "private"} else normalized_chat_id
-        return self.add_character_card(user_id, card_id, group_id)
-
-    def get_character_card_id(self, user_id: str, chat_id: str) -> str:
-        """兼容旧调用：返回指定场景下记录的第一张角色卡 ID。"""
-        user = self.ensure_user(user_id)
-        character_cards = self._normalize_character_card_links(user)
-        normalized_chat_id = str(chat_id).strip()
-        if normalized_chat_id in {"", "c2c", "private"}:
-            cards = character_cards.get("private", [])
-        else:
-            cards = character_cards.get("groups", {}).get(normalized_chat_id, [])
-        return str(cards[0]) if cards else ""
 
     @staticmethod
     def _normalize_user_id(user_id: str) -> str:

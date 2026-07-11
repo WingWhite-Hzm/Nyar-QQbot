@@ -81,7 +81,7 @@ class AiRuntime:
         self.task_lock = task_lock
 
     def chat(self, context: MessageContext, prompt: str) -> AiRuntimeResult:
-        """同步执行一次 AI 回复；适合单元测试和兼容旧命令入口。"""
+        """同步执行一次 AI 回复。"""
         client = self.client or LlamaCppClient(
             LlamaCppChatConfig.from_ai_config(self.config)
         )
@@ -128,7 +128,6 @@ class AiRuntime:
             )
             return prompt_builder.build_messages(
                 prompt,
-                dynamic_scope_key=context.user_key(),
                 exclude_message_id=context.message_id,
                 current_identity=memory_identity,
             )

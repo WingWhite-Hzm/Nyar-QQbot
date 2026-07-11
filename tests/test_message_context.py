@@ -35,7 +35,6 @@ class MessageContextTest(unittest.TestCase):
         self.assertEqual(context.chat_id, "group-1")
         self.assertEqual(context.user_id, "member-1")
         self.assertEqual(context.clean_content, ".r 1d1")
-        self.assertEqual(context.user_key(), "group:group-1:user:member-1")
         actions = dispatch_message(context)
         self.assertEqual(len(actions), 1)
         self.assertEqual(actions[0].type, "reply_text")

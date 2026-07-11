@@ -1,11 +1,11 @@
 import random
 import re
 from pathlib import Path
-from urllib.parse import urlparse
 
 from nyar_bot.core.action import Action
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.services import CommandServices
+from nyar_bot.core.url_list import UrlListError, load_http_url_list
 
 
 PICTURE_COMMAND_PATTERN = re.compile(r"^[./]?pic(?=$|\s)\s*(.*)$", re.IGNORECASE)
@@ -52,28 +52,7 @@ def handle_picture_command(
 def load_picture_urls(file_path: str | Path | None = None) -> list[str]:
     """读取本地图片 URL 清单；空行和 # 注释会被忽略，重复行保留为随机权重。"""
     path = Path(file_path or DEFAULT_PICTURE_URLS_PATH)
-    if not path.exists():
-        raise PictureError(f"图片 URL 文件不存在：{path}")
-
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError as error:
-        raise PictureError(f"图片 URL 文件读取失败：{path}") from error
-
-    urls: list[str] = []
-    for line_number, line in enumerate(lines, start=1):
-        value = line.strip()
-        if not value or value.startswith("#"):
-            continue
-        if not _is_http_url(value):
-            raise PictureError(f"第 {line_number} 行不是有效的 HTTP 图片 URL")
-        urls.append(value)
-
-    if not urls:
-        raise PictureError(f"图片 URL 文件为空：{path}")
-    return urls
-
-
-def _is_http_url(value: str) -> bool:
-    parsed = urlparse(value)
-    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+        return load_http_url_list(path, description="图片 URL 文件")
+    except UrlListError as error:
+        raise PictureError(str(error)) from error

@@ -29,9 +29,6 @@ class CharacterCardStore:
     def __init__(self, file_path: str | Path = "data/character_cards.json"):
         self.store = JsonStore(file_path)
 
-    def get_all_cards(self) -> dict[str, Any]:
-        return self.store.load()
-
     def get_card(self, card_id: str) -> dict[str, Any] | None:
         cards = self.store.load()
         card = cards.get(str(card_id).strip())

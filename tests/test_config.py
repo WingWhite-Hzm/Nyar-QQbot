@@ -195,43 +195,6 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.ai.memory_maintenance_min_entries, 2)
         self.assertFalse(config.ai.strip_reasoning)
 
-    def test_legacy_dynamic_memory_path_maps_to_long_term_memory(self):
-        self.write_json(
-            self.account_path,
-            {"appid": "app-1", "secret": "secret-1"},
-        )
-        self.write_json(
-            self.settings_path,
-            {
-                "admin_openid": "admin-1",
-                "ai": {"dynamic_memory_path": "data/ai_memory/legacy.json"},
-            },
-        )
-
-        config = load_config(self.account_path, self.settings_path)
-
-        self.assertEqual(config.ai.long_term_memory_path, "data/ai_memory/legacy.json")
-
-    def test_long_term_memory_path_overrides_legacy_dynamic_memory_path(self):
-        self.write_json(
-            self.account_path,
-            {"appid": "app-1", "secret": "secret-1"},
-        )
-        self.write_json(
-            self.settings_path,
-            {
-                "admin_openid": "admin-1",
-                "ai": {
-                    "dynamic_memory_path": "data/ai_memory/legacy.json",
-                    "long_term_memory_path": "data/ai_memory/current.json",
-                },
-            },
-        )
-
-        config = load_config(self.account_path, self.settings_path)
-
-        self.assertEqual(config.ai.long_term_memory_path, "data/ai_memory/current.json")
-
     def test_rejects_missing_admin_openid(self):
         self.write_json(
             self.account_path,

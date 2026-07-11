@@ -83,7 +83,6 @@ class PromptBuilderTest(unittest.TestCase):
             short_term_store=short_term_store,
         ).build_messages(
             "你好",
-            dynamic_scope_key="group:g1",
             exclude_message_id="current-message",
         )
 

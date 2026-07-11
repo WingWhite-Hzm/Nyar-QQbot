@@ -8,26 +8,13 @@ from nyar_bot.storage.json_store import StorageError
 
 
 AI_COMMAND_PATTERN = re.compile(r"^[./]ai(?:\s+|$)", re.IGNORECASE)
+
+
 def handle_ai_command(
     context: MessageContext,
     services: CommandServices,
 ) -> list[Action] | None:
-    """处理当前聊天域的 AI 聊天开关；不再直接调用模型。"""
-    return _handle_ai_switch(context, services)
-
-
-async def handle_ai_command_async(
-    context: MessageContext,
-    services: CommandServices,
-) -> list[Action] | None:
-    """异步分发入口保持兼容；开关读写本身是轻量同步操作。"""
-    return _handle_ai_switch(context, services)
-
-
-def _handle_ai_switch(
-    context: MessageContext,
-    services: CommandServices,
-) -> list[Action] | None:
+    """处理当前聊天域的 AI 聊天开关。"""
     argument = _extract_ai_argument(context)
     if argument is None:
         return None

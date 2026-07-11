@@ -73,10 +73,10 @@ class NyarClient(botpy.Client):
         self.ai_task_lock = RLock()
         self.ai_sensory_memory = self._build_sensory_memory()
         self.ai_short_term_memory = self._build_short_term_memory()
-        self.ai_runtime = self._build_ai_runtime()
-        self.ai_task_manager = self._build_ai_task_manager()
-        self.ai_chat_state_store = self._build_ai_chat_state_store()
-        self.ai_chat_trigger = self._build_ai_chat_trigger()
+        ai_runtime = self._build_ai_runtime()
+        ai_task_manager = self._build_ai_task_manager()
+        ai_chat_state_store = self._build_ai_chat_state_store()
+        ai_chat_trigger = self._build_ai_chat_trigger(ai_chat_state_store)
         self.ai_proactive_group_tracker = self._build_ai_proactive_group_tracker()
         self.ai_group_apis = {}
         self.ai_memory_maintenance = self._build_memory_maintenance()
@@ -88,10 +88,10 @@ class NyarClient(botpy.Client):
             ai_sensory_memory=self.ai_sensory_memory,
             ai_short_term_memory=self.ai_short_term_memory,
             ai_task_lock=self.ai_task_lock,
-            ai_runtime=self.ai_runtime,
-            ai_task_manager=self.ai_task_manager,
-            ai_chat_state_store=self.ai_chat_state_store,
-            ai_chat_trigger=self.ai_chat_trigger,
+            ai_runtime=ai_runtime,
+            ai_task_manager=ai_task_manager,
+            ai_chat_state_store=ai_chat_state_store,
+            ai_chat_trigger=ai_chat_trigger,
         )
 
     async def _bot_login(self, token):
@@ -262,11 +262,14 @@ class NyarClient(botpy.Client):
             return None
         return AiChatStateStore(self.ai_config.chat_state_path)
 
-    def _build_ai_chat_trigger(self) -> AiChatTrigger | None:
-        if self.ai_chat_state_store is None:
+    def _build_ai_chat_trigger(
+        self,
+        state_store: AiChatStateStore | None,
+    ) -> AiChatTrigger | None:
+        if state_store is None:
             return None
         return AiChatTrigger(
-            self.ai_chat_state_store,
+            state_store,
             keywords=self.ai_config.trigger_keywords,
         )
 
@@ -292,25 +295,21 @@ class NyarClient(botpy.Client):
     def _remember_group_api(self, api, context: MessageContext) -> None:
         if not context.is_group_chat():
             return
-        if not hasattr(self, "ai_group_apis"):
-            self.ai_group_apis = {}
         group_id = context.group_id or context.chat_id
         if group_id:
             self.ai_group_apis[group_id] = api
 
     def _mark_ai_proactive_group_activity(self, context: MessageContext) -> None:
-        tracker = getattr(self, "ai_proactive_group_tracker", None)
+        tracker = self.ai_proactive_group_tracker
         if tracker is None:
             return
-        state_store = getattr(self, "ai_chat_state_store", None)
-        if state_store is None:
-            state_store = self.command_services.ai_chat_state_store
+        state_store = self.command_services.ai_chat_state_store
         if state_store is None or not state_store.is_enabled(context):
             return
         tracker.mark_message(context)
 
     def _mark_ai_proactive_reply_done(self, context: MessageContext) -> None:
-        tracker = getattr(self, "ai_proactive_group_tracker", None)
+        tracker = self.ai_proactive_group_tracker
         if tracker is None or not context.is_group_chat():
             return
         group_id = context.group_id or context.chat_id
@@ -318,10 +317,9 @@ class NyarClient(botpy.Client):
             tracker.mark_replied(group_id, context.message_id)
 
     def _start_ai_proactive_replies(self) -> None:
-        tracker = getattr(self, "ai_proactive_group_tracker", None)
-        if tracker is None:
+        if self.ai_proactive_group_tracker is None:
             return
-        task = getattr(self, "ai_proactive_reply_task", None)
+        task = self.ai_proactive_reply_task
         if task is not None and not task.done():
             return
         self.ai_proactive_reply_task = asyncio.create_task(
@@ -334,12 +332,10 @@ class NyarClient(botpy.Client):
             await self._run_ai_proactive_reply_once()
 
     async def _run_ai_proactive_reply_once(self) -> None:
-        tracker = getattr(self, "ai_proactive_group_tracker", None)
+        tracker = self.ai_proactive_group_tracker
         if tracker is None:
             return
-        state_store = getattr(self, "ai_chat_state_store", None)
-        if state_store is None:
-            state_store = self.command_services.ai_chat_state_store
+        state_store = self.command_services.ai_chat_state_store
         if state_store is None:
             return
 
@@ -347,11 +343,11 @@ class NyarClient(botpy.Client):
             if not state_store.is_enabled(snapshot.context):
                 tracker.mark_replied(snapshot.group_id, snapshot.last_message_id)
                 continue
-            task_manager = getattr(self, "ai_task_manager", None)
+            task_manager = self.command_services.ai_task_manager
             if task_manager is not None and task_manager.current_status() is not None:
                 return
 
-            api = getattr(self, "ai_group_apis", {}).get(snapshot.group_id)
+            api = self.ai_group_apis.get(snapshot.group_id)
             if api is None:
                 continue
 
@@ -399,10 +395,10 @@ class NyarClient(botpy.Client):
         )
 
     def _start_memory_maintenance(self) -> None:
-        maintenance = getattr(self, "ai_memory_maintenance", None)
+        maintenance = self.ai_memory_maintenance
         if maintenance is None:
             return
-        task = getattr(self, "ai_memory_maintenance_task", None)
+        task = self.ai_memory_maintenance_task
         if task is not None and not task.done():
             return
         self.ai_memory_maintenance_task = asyncio.create_task(
@@ -410,7 +406,7 @@ class NyarClient(botpy.Client):
         )
 
     def _mark_memory_activity(self) -> None:
-        maintenance = getattr(self, "ai_memory_maintenance", None)
+        maintenance = self.ai_memory_maintenance
         if maintenance is not None:
             maintenance.mark_activity()
 

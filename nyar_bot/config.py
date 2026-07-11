@@ -235,14 +235,6 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
         raise ConfigError(f"配置字段必须是字典：{source} -> ai")
 
     defaults = AiConfig()
-    long_term_memory_path_default = defaults.long_term_memory_path
-    if "long_term_memory_path" not in raw_ai_config and "dynamic_memory_path" in raw_ai_config:
-        long_term_memory_path_default = _optional_string(
-            raw_ai_config,
-            "dynamic_memory_path",
-            defaults.long_term_memory_path,
-            source,
-        )
 
     return AiConfig(
         enabled=_optional_bool(raw_ai_config, "enabled", defaults.enabled, source),
@@ -448,7 +440,7 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
         long_term_memory_path=_optional_string(
             raw_ai_config,
             "long_term_memory_path",
-            long_term_memory_path_default,
+            defaults.long_term_memory_path,
             source,
         ),
         long_term_memory_prompt_chars=_optional_positive_int(

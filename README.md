@@ -233,8 +233,6 @@ AI 记忆会用 `U-xxxx`、`G-xxxx` 这类内部短标识区分用户和群聊�
 
 AI 启用且 `memory_maintenance_enabled=true` 时，Bot 会在主进程内启动一个异步后台任务。该任务每隔 `memory_maintenance_interval_seconds` 检查一次；如果最近 `memory_maintenance_idle_seconds` 内没有收到新消息，就读取未处理的感觉记忆，按 `memory_maintenance_batch_entries` 分批生成本地摘要并写入短时记忆。当前后台整理不调用模型，只做确定性压缩；AI 前台回复会持有任务锁，后续若把后台摘要升级为 LLM 总结，可复用同一锁避免并发推理。
 
-旧配置中的 `dynamic_memory_path` 会兼容映射为长时记忆路径。
-
 ## 测试
 
 ```powershell

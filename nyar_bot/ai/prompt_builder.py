@@ -122,7 +122,6 @@ class PromptBuilder:
         self,
         user_content: str,
         *,
-        dynamic_scope_key: str = "",
         exclude_message_id: str = "",
         current_identity: MemoryIdentity | None = None,
     ) -> list[ChatMessage]:
@@ -137,7 +136,6 @@ class PromptBuilder:
         if static_memory:
             sections.append(f"静态记忆：\n{static_memory}")
 
-        # 当前不按聊天域拆分长时记忆；dynamic_scope_key 只保留为兼容旧调用。
         memory_budget = self._dynamic_memory_char_budget(
             sections,
             current_user_message,

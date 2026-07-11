@@ -10,7 +10,6 @@ from nyar_bot.storage.json_store import JsonStore, StorageError
 DEFAULT_MEMBER_DATA: dict[str, Any] = {
     "member_openid": "",
     "nickname": "",
-    "attributes": {},
     "last_message_id": "",
     "last_message_time": "",
     "last_message_seq": "",
@@ -31,9 +30,6 @@ class GroupStore:
 
     def __init__(self, file_path: str | Path = "data/groups.json"):
         self.store = JsonStore(file_path)
-
-    def get_all_groups(self) -> dict[str, Any]:
-        return self.store.load()
 
     def get_group(self, group_id: str) -> dict[str, Any] | None:
         return self.store.load().get(self._normalize_id(group_id, "group_id"))
@@ -147,25 +143,6 @@ class GroupStore:
         self.store.save(groups)
         return member
 
-    def get_member_attributes(self, group_id: str, member_id: str) -> dict[str, int]:
-        member = self.get_member(group_id, member_id)
-        if member is None:
-            return {}
-        attributes = member.get("attributes", {})
-        if not isinstance(attributes, dict):
-            raise StorageError(f"群成员属性必须是字典：{member_id}")
-        return {str(key): int(value) for key, value in attributes.items()}
-
-    def save_member_attributes(
-        self,
-        group_id: str,
-        member_id: str,
-        attributes: dict[str, int],
-    ) -> None:
-        member = self._get_or_create_member(group_id, member_id)
-        member["attributes"] = dict(attributes)
-        self._save_member(group_id, member_id, member)
-
     def find_member_ids_by_nickname(
         self,
         group_id: str,
@@ -194,34 +171,6 @@ class GroupStore:
                 matches.append(str(member_id))
 
         return matches
-
-    def _get_or_create_member(self, group_id: str, member_id: str) -> dict[str, Any]:
-        group_id = self._normalize_id(group_id, "group_id")
-        member_id = self._normalize_id(member_id, "member_id")
-        group = self.get_group(group_id) or copy.deepcopy(DEFAULT_GROUP_DATA)
-        members = group.get("members", {})
-        if not isinstance(members, dict):
-            raise StorageError(f"群成员数据必须是字典：{group_id}")
-        current_member = members.get(member_id, {})
-        if not isinstance(current_member, dict):
-            raise StorageError(f"群成员数据必须是字典：{member_id}")
-        member = self._merge_defaults(DEFAULT_MEMBER_DATA, current_member)
-        member["member_openid"] = member_id
-        return member
-
-    def _save_member(
-        self,
-        group_id: str,
-        member_id: str,
-        member: dict[str, Any],
-    ) -> None:
-        groups = self.store.load()
-        group = self._merge_defaults(DEFAULT_GROUP_DATA, groups.get(group_id, {}))
-        members = group["members"]
-        members[member_id] = member
-        group["group_openid"] = group_id
-        groups[group_id] = group
-        self.store.save(groups)
 
     def record_group_message(self, context: MessageContext) -> dict[str, Any]:
         """同时更新群聊和消息发送成员的最近消息信息。"""

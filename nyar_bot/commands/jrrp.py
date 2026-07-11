@@ -2,11 +2,11 @@ import random
 import re
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlparse
 
 from nyar_bot.core.action import Action
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.services import CommandServices
+from nyar_bot.core.url_list import UrlListError, load_http_url_list
 
 
 JRRP_COMMAND_PATTERN = re.compile(r"^[./]?jrrp(?=$|\s)\s*(.*)$", re.IGNORECASE)
@@ -77,23 +77,15 @@ def _sign_result_from_user(user: dict) -> dict:
 def load_jrrp_image_urls(file_path: str | Path | None = None) -> list[str]:
     """读取 .jrrp 抽签图片 URL；目前允许文件不存在或为空，等待后续补充图片。"""
     path = Path(file_path or DEFAULT_JRRP_IMAGE_URLS_PATH)
-    if not path.exists():
-        return []
-
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError as error:
-        raise JrrpError(f"抽签图片 URL 文件读取失败：{path}") from error
-
-    urls: list[str] = []
-    for line_number, line in enumerate(lines, start=1):
-        value = line.strip()
-        if not value or value.startswith("#"):
-            continue
-        if not _is_http_url(value):
-            raise JrrpError(f"第 {line_number} 行不是有效的 HTTP 图片 URL")
-        urls.append(value)
-    return urls
+        return load_http_url_list(
+            path,
+            description="抽签图片 URL 文件",
+            allow_missing=True,
+            allow_empty=True,
+        )
+    except UrlListError as error:
+        raise JrrpError(str(error)) from error
 
 
 def _draw_image_url(image_urls: list[str], rng: random.Random) -> str:
@@ -141,8 +133,3 @@ def _display_name(context: MessageContext, services: CommandServices) -> str:
 
 def _today() -> str:
     return datetime.now().astimezone().date().isoformat()
-
-
-def _is_http_url(value: str) -> bool:
-    parsed = urlparse(value)
-    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)

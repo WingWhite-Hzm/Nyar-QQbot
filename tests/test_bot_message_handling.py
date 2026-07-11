@@ -43,11 +43,15 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
             "display_name": "测试昵称",
             "display_name_source": "group_nickname",
         }
+        client.ai_config = AiConfig()
         client.deduplicator = MessageDeduplicator()
         client.command_services = CommandServices(client.message_recorder)
         client.ai_sensory_memory = None
         client.ai_proactive_group_tracker = None
         client.ai_group_apis = {}
+        client.ai_memory_maintenance = None
+        client.ai_memory_maintenance_task = None
+        client.ai_proactive_reply_task = None
         return client
 
     async def test_bot_message_is_ignored(self):
