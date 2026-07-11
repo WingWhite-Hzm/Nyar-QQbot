@@ -38,7 +38,14 @@ output_merged/
 .mypy_cache/
 
 # Local / experimental
-asset/
+# Local image resources: keep the expected directories, ignore their contents.
+asset/*
+!asset/picture/
+!asset/sign/
+asset/picture/*
+asset/sign/*
+!asset/picture/.gitkeep
+!asset/sign/.gitkeep
 chat/
 chat_test.py
 llama.cpp/

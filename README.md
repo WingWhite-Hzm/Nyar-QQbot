@@ -20,7 +20,7 @@ Copy-Item config.example.json config.json
 ```
 
 - `account.json`：填写 QQ 机器人 `appid` 和 `secret`。
-- `config.json`：填写管理员的 `admin_openid`；如需启用 AI，可修改其中的 `ai` 配置块。
+- `config.json`：填写管理员的 `admin_openid`；`qq_http_timeout_seconds` 控制 QQ 接口超时，默认 30 秒；如需启用 AI，可修改其中的 `ai` 配置块。
 - 两个文件均已被 Git 忽略，不应提交到仓库。
 
 ## 启动
@@ -102,9 +102,9 @@ Copy-Item config.example.json config.json
 
 `.rc 数值A[表达式] 数值B[表达式] [指示字段]` 会进行对抗骰。A、B 双方各进行一次 1D100 检定，表达式规则与 `.rd` 的属性后缀一致，例如 `.rc 60#1+10 50#-1`。先比较成功等级，等级高的一方获胜；等级相同时，默认点数较低的一方获胜；若点数也相同，按 B 方获胜处理。A 获胜时对抗结果为成功，B 获胜时对抗结果为失败。指示字段可选：`.rc 60 50 闪避` 在同成功等级时判 B 方获胜，`.rc 60 50 反击` 在同成功等级时判 A 方获胜。对抗骰回复分别使用 `dice.opposed.success` 和 `dice.opposed.failure` 模板。
 
-`.pic` 会从 `resources/picture_urls.txt` 中随机抽取一条图片 URL，并通过 QQ 的群聊/单聊文件接口上传后作为图片消息发送。URL 清单一行一个地址，支持空行和以 `#` 开头的注释；重复 URL 会保留为随机权重。随图文字使用 `picture.random` 模板，可在 `reply_templates.json` 中修改，支持 `{name}` 和 `{image_url}` 占位符。
+`.pic` 会从本地 `asset/picture/` 目录随机抽取一张图片，通过 QQ `file_data` 上传后发送。资源导入时把图片复制到该目录即可，支持 `jpg`、`jpeg`、`png`、`gif`、`webp` 和 `bmp`；目录不存在、为空或没有受支持图片时会回复错误提示。`asset/` 已被 Git 忽略，新机器部署时需要单独复制资源。随图文字使用 `picture.random` 模板，可在 `reply_templates.json` 中修改，支持 `{name}`、`{image_path}` 和 `{file_name}` 占位符。
 
-`.jrrp` 会为当前用户每日抽取一次 1~100 的幸运值，并从 `resources/jrrp_picture_urls.txt` 随机抽取一张抽签图；该图片清单当前可以为空，等待后续上传 URL。今日结果保存在 `data/users.json` 的 `last_sign_date`、`luck` 和 `last_sign_image_url` 字段中，同一天重复使用 `.jrrp` 会返回已保存的幸运值和同一张抽签图；日期变化后才会重新抽取。首次抽取回复使用 `jrrp.draw` 模板，重复抽取回复使用 `jrrp.repeat` 模板，均支持 `{name}`、`{date}`、`{luck}`、`{image_url}` 和 `{image_status}` 占位符。
+`.jrrp` 会为当前用户每日抽取一次 1~100 的幸运值，并优先从 `asset/sign/` 随机抽取一张本地图片，通过 QQ `file_data` 上传；本地目录没有图片时才回退到 `resources/jrrp_picture_urls.txt`。今日结果保存在 `data/users.json`，同一天重复使用 `.jrrp` 会返回已保存的幸运值和同一张抽签图；日期变化后才会重新抽取。首次抽取回复使用 `jrrp.draw` 模板，重复抽取回复使用 `jrrp.repeat` 模板，均支持 `{name}`、`{date}`、`{luck}`、`{image_url}`、`{image_path}`、`{file_name}` 和 `{image_status}` 占位符。
 
 角色卡独立保存在 `data/character_cards.json`，角色名只用于展示，不作为唯一索引，因此允许重名角色卡。`users.json` 与 `groups.json` 只保存角色卡 ID 指针。
 

@@ -6,6 +6,7 @@ from pathlib import Path
 from nyar_bot.commands.help import handle_help_command
 from nyar_bot.core.help_catalog import HelpCatalog, HelpCatalogError
 from nyar_bot.core.context import MessageContext
+from nyar_bot.core.reply_templates import ReplyTemplates
 from nyar_bot.core.services import CommandServices
 
 
@@ -22,9 +23,18 @@ def make_context(content: str) -> MessageContext:
     )
 
 
+def make_services(**values) -> CommandServices:
+    return CommandServices(
+        reply_templates=ReplyTemplates(
+            file_path=Path("tests/__missing_reply_templates__.json")
+        ),
+        **values,
+    )
+
+
 class HelpCommandTest(unittest.TestCase):
     def test_help_without_arguments_lists_all_commands(self):
-        actions = handle_help_command(make_context(".help"), CommandServices())
+        actions = handle_help_command(make_context(".help"), make_services())
 
         self.assertEqual(actions[0].type, "reply_text")
         self.assertIn("可用命令", actions[0].content)
@@ -34,14 +44,14 @@ class HelpCommandTest(unittest.TestCase):
         self.assertIn(".help <命令>", actions[0].content)
 
     def test_help_with_command_returns_detail(self):
-        actions = handle_help_command(make_context(".help r"), CommandServices())
+        actions = handle_help_command(make_context(".help r"), make_services())
 
         self.assertEqual(actions[0].type, "reply_text")
         self.assertIn(".r [表达式]", actions[0].content)
         self.assertIn("示例：.r 1d100", actions[0].content)
 
     def test_ai_help_describes_status_switches_and_prerequisite(self):
-        actions = handle_help_command(make_context(".help ai"), CommandServices())
+        actions = handle_help_command(make_context(".help ai"), make_services())
 
         self.assertEqual(actions[0].type, "reply_text")
         self.assertIn(".ai / .ai status", actions[0].content)
@@ -52,14 +62,14 @@ class HelpCommandTest(unittest.TestCase):
         self.assertIn("群聊", actions[0].content)
 
     def test_help_normalizes_dot_and_alias(self):
-        dot_actions = handle_help_command(make_context(".help .rd"), CommandServices())
-        alias_actions = handle_help_command(make_context(".help roll"), CommandServices())
+        dot_actions = handle_help_command(make_context(".help .rd"), make_services())
+        alias_actions = handle_help_command(make_context(".help roll"), make_services())
 
         self.assertIn(".rd [角色名]", dot_actions[0].content)
         self.assertIn(".r [表达式]", alias_actions[0].content)
 
     def test_help_rejects_too_many_arguments(self):
-        actions = handle_help_command(make_context(".help r extra"), CommandServices())
+        actions = handle_help_command(make_context(".help r extra"), make_services())
 
         self.assertIn("帮助命令格式", actions[0].content)
 

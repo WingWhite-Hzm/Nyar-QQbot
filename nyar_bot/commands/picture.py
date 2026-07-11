@@ -4,12 +4,12 @@ from pathlib import Path
 
 from nyar_bot.core.action import Action
 from nyar_bot.core.context import MessageContext
+from nyar_bot.core.image_files import LocalImageListError, load_local_image_paths
 from nyar_bot.core.services import CommandServices
-from nyar_bot.core.url_list import UrlListError, load_http_url_list
 
 
 PICTURE_COMMAND_PATTERN = re.compile(r"^[./]?pic(?=$|\s)\s*(.*)$", re.IGNORECASE)
-DEFAULT_PICTURE_URLS_PATH = Path("resources/picture_urls.txt")
+DEFAULT_PICTURE_DIRECTORY = Path("asset/picture")
 
 
 class PictureError(Exception):
@@ -29,7 +29,7 @@ def handle_picture_command(
         return [Action.reply_text(services.reply_templates.render("picture.usage"))]
 
     try:
-        image_url = random.choice(load_picture_urls())
+        image_path = random.choice(load_picture_paths())
     except PictureError as error:
         return [
             Action.reply_text(
@@ -44,15 +44,17 @@ def handle_picture_command(
     text = services.reply_templates.render(
         "picture.random",
         name=name,
-        image_url=image_url,
+        image_path=image_path,
+        file_name=Path(image_path).name,
+        image_url="",
     ).rstrip()
-    return [Action.send_image(text, image_url)]
+    return [Action.send_local_image(text, image_path)]
 
 
-def load_picture_urls(file_path: str | Path | None = None) -> list[str]:
-    """读取本地图片 URL 清单；空行和 # 注释会被忽略，重复行保留为随机权重。"""
-    path = Path(file_path or DEFAULT_PICTURE_URLS_PATH)
+def load_picture_paths(directory: str | Path | None = None) -> list[str]:
+    """读取 .pic 使用的本地图片目录。"""
+    path = Path(directory or DEFAULT_PICTURE_DIRECTORY)
     try:
-        return load_http_url_list(path, description="图片 URL 文件")
-    except UrlListError as error:
+        return load_local_image_paths(path, description="图片资源目录")
+    except LocalImageListError as error:
         raise PictureError(str(error)) from error

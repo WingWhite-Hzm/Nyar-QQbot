@@ -1,4 +1,7 @@
+import base64
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 from nyar_bot.adapters.qq_message import (
@@ -136,6 +139,82 @@ class ActionExecutionTest(unittest.IsolatedAsyncioTestCase):
             openid="user-1",
             msg_type=7,
             content="随机图片：",
+            media=media,
+            msg_id="message-1",
+            msg_seq=1,
+        )
+
+    async def test_reply_image_uploads_local_file_data(self):
+        api = AsyncMock()
+        media = {"file_uuid": "file-1", "file_info": "info", "ttl": 3600}
+        api._http.request.return_value = media
+
+        with tempfile.TemporaryDirectory() as directory:
+            image_path = Path(directory) / "sign.png"
+            image_bytes = b"local-image-bytes"
+            image_path.write_bytes(image_bytes)
+
+            await execute_actions(
+                api,
+                make_context("group"),
+                [Action.send_local_image("本地抽签图：", str(image_path))],
+            )
+
+        route = api._http.request.await_args.args[0]
+        payload = api._http.request.await_args.kwargs["json"]
+        self.assertEqual(route.path, "/v2/groups/{group_openid}/files")
+        self.assertEqual(route.parameters["group_openid"], "group-1")
+        self.assertEqual(payload["file_type"], 1)
+        self.assertEqual(
+            payload["file_data"],
+            base64.b64encode(image_bytes).decode("ascii"),
+        )
+        self.assertFalse(payload["srv_send_msg"])
+        api.post_group_file.assert_not_awaited()
+        api.post_group_message.assert_awaited_once_with(
+            group_openid="group-1",
+            msg_type=7,
+            content="本地抽签图：",
+            media=media,
+            msg_id="message-1",
+            msg_seq=1,
+        )
+
+    async def test_local_image_missing_file_is_reported(self):
+        api = AsyncMock()
+
+        with self.assertRaisesRegex(ImageUploadError, "本地图片不存在"):
+            await execute_actions(
+                api,
+                make_context("private"),
+                [Action.send_local_image("本地抽签图：", "missing.png")],
+            )
+
+        api._http.request.assert_not_awaited()
+        api.post_c2c_message.assert_not_awaited()
+
+    async def test_reply_local_image_uses_private_file_route(self):
+        api = AsyncMock()
+        media = {"file_uuid": "file-1", "file_info": "info", "ttl": 3600}
+        api._http.request.return_value = media
+
+        with tempfile.TemporaryDirectory() as directory:
+            image_path = Path(directory) / "sign.png"
+            image_path.write_bytes(b"private-image")
+
+            await execute_actions(
+                api,
+                make_context("private"),
+                [Action.send_local_image("本地抽签图：", str(image_path))],
+            )
+
+        route = api._http.request.await_args.args[0]
+        self.assertEqual(route.path, "/v2/users/{openid}/files")
+        self.assertEqual(route.parameters["openid"], "user-1")
+        api.post_c2c_message.assert_awaited_once_with(
+            openid="user-1",
+            msg_type=7,
+            content="本地抽签图：",
             media=media,
             msg_id="message-1",
             msg_seq=1,

@@ -1,4 +1,8 @@
+import base64
+from pathlib import Path
+
 from botpy.message import C2CMessage, GroupMessage
+from botpy.http import Route
 
 from nyar_bot.core.action import Action, TargetType
 from nyar_bot.core.context import MessageContext
@@ -135,8 +139,35 @@ async def _upload_image_media(
     target_type: TargetType,
     target_id: str,
     image_url: str,
+    image_path: str,
 ):
-    """先把图片 URL 上传为 QQ 可发送的 media 数据。"""
+    """把图片 URL 或本地文件上传为 QQ 可发送的 media 数据。"""
+    if image_path:
+        path = Path(image_path)
+        if not path.is_file():
+            raise FileNotFoundError(f"本地图片不存在：{path}")
+        file_data = base64.b64encode(path.read_bytes()).decode("ascii")
+        payload = {
+            "file_type": 1,
+            "file_data": file_data,
+            "srv_send_msg": False,
+        }
+        if target_type == "group":
+            route = Route(
+                "POST",
+                "/v2/groups/{group_openid}/files",
+                group_openid=target_id,
+            )
+            return await api._http.request(route, json=payload)
+        if target_type == "private":
+            route = Route(
+                "POST",
+                "/v2/users/{openid}/files",
+                openid=target_id,
+            )
+            return await api._http.request(route, json=payload)
+        raise ActionExecutionError(f"不支持的图片动作目标类型：{target_type}")
+
     if target_type == "group":
         return await api.post_group_file(
             group_openid=target_id,
@@ -161,19 +192,26 @@ async def _send_image(
     target_type: TargetType,
     target_id: str,
     image_url: str,
+    image_path: str = "",
     content: str = "",
     reply_message_id: str = "",
     reply_sequence: int = 1,
 ) -> None:
-    """根据目标类型发送 URL 图片；QQ 需要先上传 URL，再把 media 放进消息体。"""
+    """根据目标类型发送 URL 或本地图片。"""
     if not target_id:
         raise ActionExecutionError("图片动作缺少目标 ID")
 
-    if not image_url:
-        raise ActionExecutionError("图片动作缺少图片 URL")
+    if bool(image_url) == bool(image_path):
+        raise ActionExecutionError("图片动作必须且只能提供图片 URL 或本地路径")
 
     try:
-        media = await _upload_image_media(api, target_type, target_id, image_url)
+        media = await _upload_image_media(
+            api,
+            target_type,
+            target_id,
+            image_url,
+            image_path,
+        )
     except Exception as error:
         raise ImageUploadError(
             f"图片上传接口调用失败：{error or type(error).__name__}"
@@ -275,6 +313,7 @@ async def execute_actions(
                 target_type=target_type,
                 target_id=target_id,
                 image_url=action.image_url,
+                image_path=action.image_path,
                 content=action.content,
                 reply_message_id="" if is_active_send else context.message_id,
                 reply_sequence=reply_sequence,

@@ -37,6 +37,7 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.appid, "app-1")
         self.assertEqual(config.secret, "secret-1")
         self.assertEqual(config.admin_openid, "admin-1")
+        self.assertEqual(config.qq_http_timeout_seconds, 30)
         self.assertFalse(config.ai.enabled)
         self.assertEqual(config.ai.backend, "llama_cpp")
         self.assertEqual(config.ai.base_url, "http://127.0.0.1:8080/v1")
@@ -102,6 +103,7 @@ class ConfigTest(unittest.TestCase):
             self.settings_path,
             {
                 "admin_openid": "admin-1",
+                "qq_http_timeout_seconds": 45,
                 "ai": {
                     "enabled": True,
                     "backend": "api",
@@ -160,6 +162,7 @@ class ConfigTest(unittest.TestCase):
         config = load_config(self.account_path, self.settings_path)
 
         self.assertTrue(config.ai.enabled)
+        self.assertEqual(config.qq_http_timeout_seconds, 45)
         self.assertEqual(config.ai.backend, "api")
         self.assertEqual(config.ai.base_url, "http://localhost:8081/v1")
         self.assertEqual(config.ai.model, "custom-model")

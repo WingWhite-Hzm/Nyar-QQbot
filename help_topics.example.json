@@ -56,7 +56,7 @@
     },
     "pic": {
       "summary": ".pic：随机发送一张图片。",
-      "detail": ".pic\n从 resources/picture_urls.txt 中随机抽取图片 URL，上传后发送。"
+      "detail": ".pic\n从 asset/picture/ 中随机抽取一张本地图片，上传后发送。\n支持 jpg、jpeg、png、gif、webp 和 bmp 格式。"
     },
     "jrrp": {
       "summary": ".jrrp：每日人品和抽签图。",

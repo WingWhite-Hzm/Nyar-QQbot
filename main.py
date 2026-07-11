@@ -15,6 +15,7 @@ def main():
             intents=intents,
             admin_openid=config.admin_openid,
             ai_config=config.ai,
+            timeout=config.qq_http_timeout_seconds,
         )
 
         client.run(

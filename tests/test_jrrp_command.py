@@ -3,7 +3,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from nyar_bot.commands.jrrp import JrrpError, handle_jrrp_command, load_jrrp_image_urls
+from nyar_bot.commands.jrrp import (
+    JrrpError,
+    handle_jrrp_command,
+    load_jrrp_image_paths,
+    load_jrrp_image_urls,
+)
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.reply_templates import ReplyTemplates
 from nyar_bot.core.services import CommandServices
@@ -45,13 +50,20 @@ class JrrpCommandTest(unittest.TestCase):
         self.group_store = GroupStore(directory / "groups.json")
         self.recorder = MessageRecorder(self.user_store, self.group_store)
         self.image_urls_path = directory / "jrrp_picture_urls.txt"
+        self.local_image_directory = directory / "sign"
         self.reply_templates_path = directory / "reply_templates.json"
         self.services = CommandServices(
             message_recorder=self.recorder,
             reply_templates=ReplyTemplates(file_path=self.reply_templates_path),
         )
+        self.local_image_patcher = patch(
+            "nyar_bot.commands.jrrp.DEFAULT_JRRP_IMAGE_DIRECTORY",
+            self.local_image_directory,
+        )
+        self.local_image_patcher.start()
 
     def tearDown(self):
+        self.local_image_patcher.stop()
         self.temp_directory.cleanup()
 
     def test_jrrp_draws_and_saves_today_result_without_image(self):
@@ -92,6 +104,54 @@ class JrrpCommandTest(unittest.TestCase):
             actions = handle_jrrp_command(context, services)
 
         self.assertEqual(actions[0].content, "已抽:调查员:42")
+
+    def test_jrrp_repeat_migrates_saved_url_to_local_image(self):
+        context = make_context(".jrrp")
+        self.local_image_directory.mkdir()
+        local_image = self.local_image_directory / "001.png"
+        local_image.write_bytes(b"local")
+        self.user_store.update_sign(
+            "member-1",
+            "2026-07-08",
+            42,
+            "https://example.com/old.png",
+        )
+
+        with (
+            patch("nyar_bot.commands.jrrp._today", return_value="2026-07-08"),
+            patch(
+                "nyar_bot.commands.jrrp.random.Random",
+                return_value=SequenceRng([]),
+            ),
+        ):
+            actions = handle_jrrp_command(context, self.services)
+
+        self.assertEqual(actions[0].image_path, str(local_image))
+        self.assertIn("42/100", actions[0].content)
+        saved = self.user_store.get_user("member-1")
+        self.assertEqual(saved["luck"], 42)
+        self.assertEqual(saved["last_sign_image_url"], "")
+        self.assertEqual(saved["last_sign_image_path"], str(local_image))
+
+    def test_jrrp_repeat_clears_missing_saved_local_image(self):
+        context = make_context(".jrrp")
+        missing_image = self.local_image_directory / "missing.png"
+        self.user_store.update_sign(
+            "member-1",
+            "2026-07-08",
+            42,
+            image_url="https://example.com/old.png",
+            image_path=str(missing_image),
+        )
+
+        with patch("nyar_bot.commands.jrrp._today", return_value="2026-07-08"):
+            actions = handle_jrrp_command(context, self.services)
+
+        self.assertEqual(actions[0].image_path, "")
+        self.assertEqual(actions[0].image_url, "https://example.com/old.png")
+        saved = self.user_store.get_user("member-1")
+        self.assertEqual(saved["last_sign_image_url"], "https://example.com/old.png")
+        self.assertEqual(saved["last_sign_image_path"], "")
 
     def test_jrrp_redraws_when_saved_result_is_not_today(self):
         context = make_context(".jrrp")
@@ -138,6 +198,33 @@ class JrrpCommandTest(unittest.TestCase):
         self.assertIn("已附上今日抽签图", actions[0].content)
         saved = self.user_store.get_user("member-1")
         self.assertEqual(saved["last_sign_image_url"], "https://example.com/b.png")
+        self.assertEqual(saved["last_sign_image_path"], "")
+
+    def test_jrrp_prefers_and_saves_local_image(self):
+        context = make_context(".jrrp")
+        self.local_image_directory.mkdir()
+        first_image = self.local_image_directory / "001.png"
+        second_image = self.local_image_directory / "002.png"
+        first_image.write_bytes(b"first")
+        second_image.write_bytes(b"second")
+
+        with (
+            patch("nyar_bot.commands.jrrp._today", return_value="2026-07-08"),
+            patch(
+                "nyar_bot.commands.jrrp.random.Random",
+                return_value=SequenceRng([88], choice_index=1),
+            ),
+        ):
+            actions = handle_jrrp_command(context, self.services)
+
+        self.assertEqual(actions[0].type, "send_image")
+        self.assertEqual(actions[0].image_path, str(second_image))
+        self.assertEqual(actions[0].image_url, "")
+        self.assertIn("88/100", actions[0].content)
+        self.assertIn("已附上今日抽签图", actions[0].content)
+        saved = self.user_store.get_user("member-1")
+        self.assertEqual(saved["last_sign_image_path"], str(second_image))
+        self.assertEqual(saved["last_sign_image_url"], "")
 
     def test_jrrp_rejects_extra_arguments(self):
         actions = handle_jrrp_command(make_context(".jrrp 额外"), self.services)
@@ -159,6 +246,20 @@ class JrrpCommandTest(unittest.TestCase):
 
         with self.assertRaisesRegex(JrrpError, "不是有效的 HTTP 图片 URL"):
             load_jrrp_image_urls(self.image_urls_path)
+
+    def test_load_jrrp_image_paths_filters_and_sorts_supported_files(self):
+        self.local_image_directory.mkdir()
+        (self.local_image_directory / "002.PNG").write_bytes(b"second")
+        (self.local_image_directory / "001.jpg").write_bytes(b"first")
+        (self.local_image_directory / "notes.txt").write_text("skip", encoding="utf-8")
+
+        self.assertEqual(
+            load_jrrp_image_paths(),
+            [
+                str(self.local_image_directory / "001.jpg"),
+                str(self.local_image_directory / "002.PNG"),
+            ],
+        )
 
 
 if __name__ == "__main__":

@@ -58,5 +58,20 @@ class Action:
         )
 
     @staticmethod
+    def send_local_image(
+        content: str,
+        image_path: str,
+        target_type: TargetType | Literal[""] = "",
+        target_id: str = "",
+    ) -> "Action":
+        return Action(
+            type="send_image",
+            content=content,
+            target_type=target_type,
+            target_id=target_id,
+            image_path=image_path,
+        )
+
+    @staticmethod
     def none() -> "Action":
         return Action(type="none")

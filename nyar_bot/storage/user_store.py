@@ -16,6 +16,7 @@ DEFAULT_USER_DATA: dict[str, Any] = {
     "last_sign_date": "",
     "luck": 0,
     "last_sign_image_url": "",
+    "last_sign_image_path": "",
     "character_cards": {
         "private": [],
         "groups": {},
@@ -35,6 +36,7 @@ class UserStore:
         "last_sign_date": "2026-05-17",
         "luck": 100,
         "last_sign_image_url": "https://example.com/sign.jpg",
+        "last_sign_image_path": "",
         "character_cards": {
           "private": ["card_id_002"],
           "groups": {"group_OPENID_1": ["card_id_001"]}},
@@ -95,6 +97,7 @@ class UserStore:
         sign_date: str,
         luck: int,
         image_url: str = "",
+        image_path: str = "",
     ) -> dict[str, Any]:
         user = self.ensure_user(user_id)
 
@@ -102,6 +105,7 @@ class UserStore:
         user["last_sign_date"] = sign_date
         user["luck"] = luck
         user["last_sign_image_url"] = image_url.strip()
+        user["last_sign_image_path"] = image_path.strip()
 
         self.save_user(user_id, user)
         return user

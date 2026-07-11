@@ -1,5 +1,6 @@
 {
   "admin_openid": "your_admin_openid_here",
+  "qq_http_timeout_seconds": 30,
   "ai": {
     "enabled": false,
     "backend": "llama_cpp",

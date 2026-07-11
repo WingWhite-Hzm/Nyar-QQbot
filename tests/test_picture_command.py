@@ -6,7 +6,7 @@ from unittest.mock import patch
 from nyar_bot.commands.picture import (
     PictureError,
     handle_picture_command,
-    load_picture_urls,
+    load_picture_paths,
 )
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.reply_templates import ReplyTemplates
@@ -29,68 +29,76 @@ def make_context(content: str = ".pic") -> MessageContext:
 class PictureCommandTest(unittest.TestCase):
     def setUp(self):
         self.temp_directory = tempfile.TemporaryDirectory()
-        self.urls_path = Path(self.temp_directory.name) / "picture_urls.txt"
-        self.urls_path.write_text(
-            "\n".join(
-                [
-                    "# 注释行",
-                    "https://example.com/a.jpg",
-                    "",
-                    "https://example.com/b.png",
-                ]
-            ),
-            encoding="utf-8",
+        self.reply_templates_path = (
+            Path(self.temp_directory.name) / "missing_reply_templates.json"
         )
+        self.picture_directory = Path(self.temp_directory.name) / "picture"
+        self.picture_directory.mkdir()
+        (self.picture_directory / "a.jpg").write_bytes(b"first")
+        (self.picture_directory / "b.png").write_bytes(b"second")
 
     def tearDown(self):
         self.temp_directory.cleanup()
 
-    def test_load_picture_urls_keeps_valid_urls_and_skips_comments(self):
-        urls = load_picture_urls(self.urls_path)
+    def make_services(self) -> CommandServices:
+        return CommandServices(
+            reply_templates=ReplyTemplates(file_path=self.reply_templates_path)
+        )
+
+    def test_load_picture_paths_keeps_supported_images_in_name_order(self):
+        (self.picture_directory / "notes.txt").write_text("skip", encoding="utf-8")
+        paths = load_picture_paths(self.picture_directory)
 
         self.assertEqual(
-            urls,
+            paths,
             [
-                "https://example.com/a.jpg",
-                "https://example.com/b.png",
+                str(self.picture_directory / "a.jpg"),
+                str(self.picture_directory / "b.png"),
             ],
         )
 
-    def test_load_picture_urls_rejects_invalid_url(self):
-        self.urls_path.write_text("not-a-url", encoding="utf-8")
+    def test_load_picture_paths_rejects_directory_without_images(self):
+        empty_directory = Path(self.temp_directory.name) / "empty"
+        empty_directory.mkdir()
+        (empty_directory / "notes.txt").write_text("skip", encoding="utf-8")
 
-        with self.assertRaisesRegex(PictureError, "不是有效的 HTTP 图片 URL"):
-            load_picture_urls(self.urls_path)
+        with self.assertRaisesRegex(PictureError, "没有支持的图片"):
+            load_picture_paths(empty_directory)
 
     def test_pic_sends_random_image_with_configurable_text(self):
         services = CommandServices(
             reply_templates=ReplyTemplates(
-                overrides={"picture.random": "抽图：{image_url}"}
+                overrides={"picture.random": "抽图：{file_name}"}
             )
         )
+        selected_path = str(self.picture_directory / "b.png")
 
         with (
-            patch("nyar_bot.commands.picture.DEFAULT_PICTURE_URLS_PATH", self.urls_path),
-            patch("nyar_bot.commands.picture.random.choice", return_value="https://example.com/b.png"),
+            patch(
+                "nyar_bot.commands.picture.DEFAULT_PICTURE_DIRECTORY",
+                self.picture_directory,
+            ),
+            patch("nyar_bot.commands.picture.random.choice", return_value=selected_path),
         ):
             actions = handle_picture_command(make_context(".pic"), services)
 
         self.assertEqual(actions[0].type, "send_image")
-        self.assertEqual(actions[0].image_url, "https://example.com/b.png")
-        self.assertEqual(actions[0].content, "抽图：https://example.com/b.png")
+        self.assertEqual(actions[0].image_path, selected_path)
+        self.assertEqual(actions[0].image_url, "")
+        self.assertEqual(actions[0].content, "抽图：b.png")
 
-    def test_pic_reports_missing_url_file(self):
+    def test_pic_reports_missing_picture_directory(self):
         with patch(
-            "nyar_bot.commands.picture.DEFAULT_PICTURE_URLS_PATH",
-            Path(self.temp_directory.name) / "missing.txt",
+            "nyar_bot.commands.picture.DEFAULT_PICTURE_DIRECTORY",
+            Path(self.temp_directory.name) / "missing",
         ):
-            actions = handle_picture_command(make_context(".pic"), CommandServices())
+            actions = handle_picture_command(make_context(".pic"), self.make_services())
 
         self.assertEqual(actions[0].type, "reply_text")
-        self.assertIn("图片 URL 文件不存在", actions[0].content)
+        self.assertIn("图片资源目录不存在", actions[0].content)
 
     def test_pic_rejects_extra_arguments(self):
-        actions = handle_picture_command(make_context(".pic 多余参数"), CommandServices())
+        actions = handle_picture_command(make_context(".pic 多余参数"), self.make_services())
 
         self.assertEqual(actions[0].type, "reply_text")
         self.assertIn("图片命令格式", actions[0].content)

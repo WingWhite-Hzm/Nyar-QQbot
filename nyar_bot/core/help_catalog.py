@@ -112,8 +112,8 @@ DEFAULT_HELP_TOPICS: dict[str, dict[str, Any]] = {
         "summary": ".pic：随机发送一张图片。",
         "detail": (
             ".pic\n"
-            "从 resources/picture_urls.txt 中随机抽取图片 URL，上传后发送。\n"
-            "图片清单一行一个 URL，支持空行和 # 注释。"
+            "从 asset/picture/ 中随机抽取一张本地图片，上传后发送。\n"
+            "支持 jpg、jpeg、png、gif、webp 和 bmp 格式。"
         ),
     },
     "jrrp": {
@@ -121,7 +121,8 @@ DEFAULT_HELP_TOPICS: dict[str, dict[str, Any]] = {
         "detail": (
             ".jrrp\n"
             "每天为当前用户抽取一次 1~100 的幸运值。\n"
-            "如果配置了 resources/jrrp_picture_urls.txt，会同时抽取一张抽签图。"
+            "优先从 asset/sign/ 抽取本地抽签图；本地目录没有可用图片时，"
+            "再回退到 resources/jrrp_picture_urls.txt。"
         ),
     },
     "nn": {

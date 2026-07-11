@@ -77,6 +77,7 @@ class AppConfig:
     appid: str
     secret: str
     admin_openid: str
+    qq_http_timeout_seconds: int
     ai: AiConfig
 
 
@@ -557,5 +558,11 @@ def load_config(
         appid=_required_string(account, "appid", account_path),
         secret=_required_string(account, "secret", account_path),
         admin_openid=_required_string(settings, "admin_openid", settings_path),
+        qq_http_timeout_seconds=_optional_positive_int(
+            settings,
+            "qq_http_timeout_seconds",
+            30,
+            settings_path,
+        ),
         ai=_load_ai_config(settings, settings_path),
     )
