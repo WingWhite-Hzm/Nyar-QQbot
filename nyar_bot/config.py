@@ -10,11 +10,17 @@ class ConfigError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class AiConfig:
-    """本地 AI 调用配置；默认关闭，避免未启动 llama.cpp 时影响骰娘主功能。"""
+    """AI 调用配置；默认关闭，避免模型服务异常时影响骰娘主功能。"""
 
     enabled: bool = False
+    backend: str = "llama_cpp"
     base_url: str = "http://127.0.0.1:8080/v1"
     model: str = "qwen3-8b-q4_k_m"
+    api_key: str = ""
+    api_key_env: str = ""
+    api_key_header: str = "Authorization"
+    api_key_prefix: str = "Bearer"
+    check_models: bool = True
     timeout_seconds: float = 300.0
     temperature: float = 0.7
     max_tokens: int = 512
@@ -30,7 +36,7 @@ class AiConfig:
     server_log_path: str = "data/logs/llama-server.log"
     system_prompt_path: str = "resources/prompts/default_system.md"
     system_prompt: str = (
-        "你是 QQ 跑团骰娘的本地 AI 助手。请用简洁中文回答，"
+        "你是 QQ 跑团骰娘的 AI 助手。请用简洁中文回答，"
         "不要展示思考过程。"
     )
     static_memory_path: str = "resources/prompts/static_memory.md"
@@ -238,8 +244,48 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
 
     return AiConfig(
         enabled=_optional_bool(raw_ai_config, "enabled", defaults.enabled, source),
+        backend=_optional_choice(
+            raw_ai_config,
+            "backend",
+            defaults.backend,
+            {"llama_cpp", "api"},
+            source,
+        ),
         base_url=_optional_string(raw_ai_config, "base_url", defaults.base_url, source),
         model=_optional_string(raw_ai_config, "model", defaults.model, source),
+        api_key=_optional_string(
+            raw_ai_config,
+            "api_key",
+            defaults.api_key,
+            source,
+            allow_empty=True,
+        ),
+        api_key_env=_optional_string(
+            raw_ai_config,
+            "api_key_env",
+            defaults.api_key_env,
+            source,
+            allow_empty=True,
+        ),
+        api_key_header=_optional_string(
+            raw_ai_config,
+            "api_key_header",
+            defaults.api_key_header,
+            source,
+        ),
+        api_key_prefix=_optional_string(
+            raw_ai_config,
+            "api_key_prefix",
+            defaults.api_key_prefix,
+            source,
+            allow_empty=True,
+        ),
+        check_models=_optional_bool(
+            raw_ai_config,
+            "check_models",
+            defaults.check_models,
+            source,
+        ),
         timeout_seconds=_optional_positive_number(
             raw_ai_config,
             "timeout_seconds",

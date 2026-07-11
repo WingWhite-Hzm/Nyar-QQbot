@@ -2,6 +2,7 @@ import atexit
 import logging
 import subprocess
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 from urllib.parse import urlparse
@@ -51,6 +52,9 @@ class LlamaServerManager:
     def start_if_enabled(self) -> None:
         """AI 启用且配置允许时自动启动 server；已有服务可用时只复用。"""
         if not self.config.enabled:
+            return
+        if self.config.backend != "llama_cpp":
+            _log.info("AI 使用外部模型 API，跳过 llama-server 自动启动")
             return
 
         if not self.config.auto_start_server:
@@ -155,16 +159,11 @@ class LlamaServerManager:
             return False
 
     def _make_client(self, timeout_seconds: float) -> LlamaCppClient:
-        return self.client_factory(
-            LlamaCppChatConfig(
-                base_url=self.config.base_url,
-                model=self.config.model,
-                timeout_seconds=timeout_seconds,
-                temperature=self.config.temperature,
-                max_tokens=self.config.max_tokens,
-                strip_reasoning=self.config.strip_reasoning,
-            )
+        config = replace(
+            LlamaCppChatConfig.from_ai_config(self.config),
+            timeout_seconds=timeout_seconds,
         )
+        return self.client_factory(config)
 
 
 def build_llama_server_command(config: AiConfig) -> list[str]:

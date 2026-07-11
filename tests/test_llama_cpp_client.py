@@ -1,4 +1,5 @@
 import json
+import os
 import socket
 import urllib.error
 import unittest
@@ -42,6 +43,28 @@ class LlamaCppClientTest(unittest.TestCase):
         self.assertEqual(payload["model"], "test-model")
         self.assertEqual(payload["messages"], [{"role": "user", "content": "你好"}])
         self.assertFalse(payload["stream"])
+
+    def test_chat_adds_api_key_from_environment(self):
+        response = make_response(
+            {"choices": [{"message": {"content": "远程 API 回复"}}]}
+        )
+
+        with patch.dict(os.environ, {"NYAR_MODEL_API_KEY": "secret-value"}):
+            with patch("urllib.request.urlopen", return_value=response) as urlopen:
+                client = LlamaCppClient(
+                    LlamaCppChatConfig(
+                        base_url="https://api.example.com/v1",
+                        model="remote-model",
+                        api_key_env="NYAR_MODEL_API_KEY",
+                        provider_label="模型 API",
+                    )
+                )
+                reply = client.chat([ChatMessage("user", "你好")])
+
+        request = urlopen.call_args.args[0]
+        self.assertEqual(reply, "远程 API 回复")
+        self.assertEqual(request.full_url, "https://api.example.com/v1/chat/completions")
+        self.assertEqual(request.headers["Authorization"], "Bearer secret-value")
 
     def test_list_models_reads_model_ids(self):
         response = make_response(
@@ -102,6 +125,11 @@ class LlamaCppClientTest(unittest.TestCase):
                 timeout_seconds=300,
                 temperature=0.1,
                 max_tokens=128,
+                api_key="inline-key",
+                api_key_env="NYAR_MODEL_API_KEY",
+                api_key_header="X-API-Key",
+                api_key_prefix="",
+                backend="api",
                 strip_reasoning=False,
             )
         )
@@ -111,6 +139,11 @@ class LlamaCppClientTest(unittest.TestCase):
         self.assertEqual(config.timeout_seconds, 300)
         self.assertEqual(config.temperature, 0.1)
         self.assertEqual(config.max_tokens, 128)
+        self.assertEqual(config.api_key, "inline-key")
+        self.assertEqual(config.api_key_env, "NYAR_MODEL_API_KEY")
+        self.assertEqual(config.api_key_header, "X-API-Key")
+        self.assertEqual(config.api_key_prefix, "")
+        self.assertEqual(config.provider_label, "模型 API")
         self.assertFalse(config.strip_reasoning)
 
 

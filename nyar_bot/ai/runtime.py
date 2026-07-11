@@ -4,10 +4,10 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
-from nyar_bot.ai.llama_cpp_client import (
-    LlamaCppChatConfig,
-    LlamaCppClient,
-    LlamaCppError,
+from nyar_bot.ai.model_api_client import (
+    ModelApiChatConfig,
+    ModelApiClient,
+    ModelApiError,
 )
 from nyar_bot.ai.memory import (
     MemoryIdentity,
@@ -61,7 +61,7 @@ class AiRuntimeResult:
 
 
 class AiRuntime:
-    """集中管理本地 AI 调用、prompt 构建和短时记忆写入。"""
+    """集中管理 AI 调用、prompt 构建和短时记忆写入。"""
 
     def __init__(
         self,
@@ -82,8 +82,8 @@ class AiRuntime:
 
     def chat(self, context: MessageContext, prompt: str) -> AiRuntimeResult:
         """同步执行一次 AI 回复。"""
-        client = self.client or LlamaCppClient(
-            LlamaCppChatConfig.from_ai_config(self.config)
+        client = self.client or ModelApiClient(
+            ModelApiChatConfig.from_ai_config(self.config)
         )
         with self._task_guard():
             self._check_models(client)
@@ -107,12 +107,14 @@ class AiRuntime:
         return await asyncio.to_thread(self.chat, context, prompt)
 
     def _check_models(self, client) -> None:
+        if not self.config.check_models:
+            return
         try:
             models = client.list_models()
-        except LlamaCppError as error:
+        except ModelApiError as error:
             raise AiServerUnavailableError(str(error)) from error
         if not models:
-            raise AiNoModelsError("llama.cpp 没有返回可用模型")
+            raise AiNoModelsError("模型服务没有返回可用模型")
 
     def _build_messages(
         self,
@@ -143,7 +145,7 @@ class AiRuntime:
     def _chat(self, client, messages) -> str:
         try:
             reply = client.chat(messages).strip()
-        except LlamaCppError as error:
+        except ModelApiError as error:
             message = str(error)
             if "超时" in message:
                 raise AiChatTimeoutError(message) from error

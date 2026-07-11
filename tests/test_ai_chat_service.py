@@ -120,7 +120,8 @@ class AiChatServiceTest(unittest.TestCase):
         )
 
         self.assertTrue(client.list_models_called)
-        self.assertIn("本地 AI 服务暂时不可用", action.content)
+        self.assertIn("暂时不可用", action.content)
+        self.assertIn("无法连接", action.content)
 
     def test_chat_service_reports_empty_model_list(self):
         client = FakeAiClient(models=[])
@@ -133,6 +134,25 @@ class AiChatServiceTest(unittest.TestCase):
         )
 
         self.assertIn("没有返回可用模型", action.content)
+
+    def test_chat_service_can_skip_model_list_probe(self):
+        client = FakeAiClient(list_error=LlamaCppError("模型列表不可用"))
+        services, _, _ = self.make_memory_services(
+            ai_client=client,
+            ai_config=AiConfig(
+                enabled=True,
+                backend="api",
+                check_models=False,
+                sensory_memory_path=str(self.directory / "sensory.json"),
+                short_term_memory_path=str(self.directory / "short.json"),
+                long_term_memory_path=str(self.directory / "long.json"),
+            ),
+        )
+
+        action = asyncio.run(build_ai_reply_action(make_context(), services))
+
+        self.assertEqual(action.content, "AI 回复")
+        self.assertFalse(client.list_models_called)
 
     def test_chat_service_returns_chat_reply_and_records_short_memory(self):
         client = FakeAiClient(reply="你好，我是本地 AI。")

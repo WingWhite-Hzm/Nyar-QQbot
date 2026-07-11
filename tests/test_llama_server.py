@@ -104,6 +104,19 @@ class LlamaServerManagerTest(unittest.TestCase):
 
         self.assertEqual(popen_calls, [])
 
+    def test_api_backend_never_starts_local_server(self):
+        popen_calls = []
+        manager = LlamaServerManager(
+            self.make_config(backend="api"),
+            popen_factory=lambda *args, **kwargs: popen_calls.append(args),
+            client_factory=SequenceClientFactory([["remote-model"]]),
+        )
+
+        manager.start_if_enabled()
+
+        self.assertEqual(popen_calls, [])
+        self.assertFalse(manager.reused_existing_server)
+
     def test_existing_server_is_reused_without_starting_process(self):
         popen_calls = []
         client_factory = SequenceClientFactory([["already-running"]])

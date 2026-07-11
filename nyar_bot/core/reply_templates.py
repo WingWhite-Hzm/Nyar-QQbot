@@ -53,12 +53,12 @@ DEFAULT_REPLY_TEMPLATES: dict[str, str] = {
     "ai.busy": "AI 正在处理上一条请求，已运行 {elapsed_seconds} 秒。请稍后再试。",
     "ai.busy.timeout": (
         "AI 正在处理上一条请求，已运行 {elapsed_seconds} 秒，"
-        "已经超过当前超时设置；请稍后再试，或检查 llama-server 是否卡住。"
+        "已经超过当前超时设置；请稍后再试，或检查模型服务是否卡住。"
     ),
     "ai.server_unavailable": (
-        "本地 AI 服务暂时不可用，请确认 llama-server 已启动。\n错误：{error}"
+        "AI 模型服务暂时不可用，请确认本地 server 已启动或外部 API 配置正确。\n错误：{error}"
     ),
-    "ai.no_models": "本地 AI 服务已连接，但没有返回可用模型，请检查 llama-server 的模型加载状态。",
+    "ai.no_models": "AI 模型服务已连接，但没有返回可用模型；如外部 API 不支持模型列表，可设置 ai.check_models=false。",
     "ai.prompt_error": "AI 提示词构建失败：{error}",
     "ai.timeout": "AI 回复超时（当前超时 {timeout_seconds} 秒），请稍后重试或降低 max_tokens。",
     "ai.failed": "AI 回复失败：{error}",

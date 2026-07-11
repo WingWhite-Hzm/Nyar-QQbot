@@ -29,9 +29,10 @@ def main() -> int:
             client = LlamaCppClient(
                 LlamaCppChatConfig.from_ai_config(config)
             )
-            models = client.list_models()
-            if models:
-                print("server models:", ", ".join(models))
+            if config.check_models:
+                models = client.list_models()
+                if models:
+                    print("server models:", ", ".join(models))
 
             messages = PromptBuilder(config).build_messages(args.prompt)
             reply = client.chat(messages)
@@ -43,15 +44,25 @@ def main() -> int:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="测试本地 llama.cpp chat 接口。")
+    parser = argparse.ArgumentParser(description="测试 OpenAI-compatible chat 接口。")
     parser.add_argument(
         "prompt",
         nargs="?",
         default="用一句中文介绍你自己。",
         help="要发送给模型的测试问题。",
     )
+    parser.add_argument("--backend", choices=("llama_cpp", "api"), default="llama_cpp")
     parser.add_argument("--base-url", default="http://127.0.0.1:8080/v1")
     parser.add_argument("--model", default="qwen3-8b-q4_k_m")
+    parser.add_argument("--api-key", default="", help="外部模型 API 密钥；更推荐使用 --api-key-env。")
+    parser.add_argument("--api-key-env", default="", help="从环境变量读取外部模型 API 密钥。")
+    parser.add_argument("--api-key-header", default="Authorization")
+    parser.add_argument("--api-key-prefix", default="Bearer")
+    parser.add_argument(
+        "--skip-model-check",
+        action="store_true",
+        help="跳过 /v1/models 探测，适合不暴露模型列表的外部 API。",
+    )
     parser.add_argument("--temperature", type=float, default=0.7)
     parser.add_argument("--max-tokens", type=int, default=256)
     parser.add_argument("--timeout", type=float, default=180.0)
@@ -78,8 +89,14 @@ def parse_args() -> argparse.Namespace:
 def build_ai_config(args: argparse.Namespace) -> AiConfig:
     return AiConfig(
         enabled=True,
+        backend=args.backend,
         base_url=args.base_url,
         model=args.model,
+        api_key=args.api_key,
+        api_key_env=args.api_key_env,
+        api_key_header=args.api_key_header,
+        api_key_prefix=args.api_key_prefix,
+        check_models=not args.skip_model_check,
         timeout_seconds=args.timeout,
         temperature=args.temperature,
         max_tokens=args.max_tokens,

@@ -16,7 +16,7 @@ class CommandServices:
     reply_templates: ReplyTemplates = field(default_factory=ReplyTemplates)
     help_catalog: HelpCatalog = field(default_factory=HelpCatalog)
     ai_config: AiConfig = field(default_factory=AiConfig)
-    # 测试命令允许注入假客户端，避免单元测试依赖真实 llama.cpp 服务。
+    # 测试命令允许注入假客户端，避免单元测试依赖真实模型服务。
     ai_client: Any = None
     ai_sensory_memory: SensoryMemoryStore | None = None
     ai_short_term_memory: ShortTermMemoryStore | None = None

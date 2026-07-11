@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from nyar_bot.ai.llama_cpp_client import ChatMessage
+from nyar_bot.ai.model_api_client import ChatMessage
 from nyar_bot.ai.memory import (
     GLOBAL_MEMORY_KEY,
     MemoryIdentity,
@@ -14,7 +14,7 @@ from nyar_bot.storage.json_store import JsonStore
 
 
 DEFAULT_SYSTEM_PROMPT = (
-    "你是 QQ 跑团骰娘的本地 AI 助手。请用简洁中文回答，不要展示思考过程。"
+    "你是 QQ 跑团骰娘的 AI 助手。请用简洁中文回答，不要展示思考过程。"
 )
 MEMORY_IDENTITY_RULES = (
     "上下文中的“内部用户 U-xxxx”和“群聊 G-xxxx”只用于区分说话者和会话域；"
@@ -192,7 +192,7 @@ class PromptBuilder:
         fixed_sections: list[str],
         current_user_message: str,
     ) -> int:
-        """按 llama.cpp 上下文窗口估算动态记忆可用字符数，避免多轮后挤占当前问题。"""
+        """按模型上下文窗口估算动态记忆可用字符数，避免多轮后挤占当前问题。"""
         prompt_char_budget = _estimate_prompt_char_budget(self.config)
         fixed_chars = len("\n\n".join(section for section in fixed_sections if section))
         fixed_chars += len(current_user_message)

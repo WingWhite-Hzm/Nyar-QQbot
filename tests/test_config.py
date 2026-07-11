@@ -38,8 +38,14 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.secret, "secret-1")
         self.assertEqual(config.admin_openid, "admin-1")
         self.assertFalse(config.ai.enabled)
+        self.assertEqual(config.ai.backend, "llama_cpp")
         self.assertEqual(config.ai.base_url, "http://127.0.0.1:8080/v1")
         self.assertEqual(config.ai.model, "qwen3-8b-q4_k_m")
+        self.assertEqual(config.ai.api_key, "")
+        self.assertEqual(config.ai.api_key_env, "")
+        self.assertEqual(config.ai.api_key_header, "Authorization")
+        self.assertEqual(config.ai.api_key_prefix, "Bearer")
+        self.assertTrue(config.ai.check_models)
         self.assertEqual(config.ai.timeout_seconds, 300.0)
         self.assertTrue(config.ai.auto_start_server)
         self.assertEqual(config.ai.server_path, "llama.cpp/llama-server.exe")
@@ -98,8 +104,14 @@ class ConfigTest(unittest.TestCase):
                 "admin_openid": "admin-1",
                 "ai": {
                     "enabled": True,
+                    "backend": "api",
                     "base_url": "http://localhost:8081/v1",
                     "model": "custom-model",
+                    "api_key": "secret-key",
+                    "api_key_env": "NYAR_MODEL_API_KEY",
+                    "api_key_header": "X-API-Key",
+                    "api_key_prefix": "",
+                    "check_models": False,
                     "timeout_seconds": 60,
                     "temperature": 0.2,
                     "max_tokens": 256,
@@ -148,8 +160,14 @@ class ConfigTest(unittest.TestCase):
         config = load_config(self.account_path, self.settings_path)
 
         self.assertTrue(config.ai.enabled)
+        self.assertEqual(config.ai.backend, "api")
         self.assertEqual(config.ai.base_url, "http://localhost:8081/v1")
         self.assertEqual(config.ai.model, "custom-model")
+        self.assertEqual(config.ai.api_key, "secret-key")
+        self.assertEqual(config.ai.api_key_env, "NYAR_MODEL_API_KEY")
+        self.assertEqual(config.ai.api_key_header, "X-API-Key")
+        self.assertEqual(config.ai.api_key_prefix, "")
+        self.assertFalse(config.ai.check_models)
         self.assertEqual(config.ai.timeout_seconds, 60.0)
         self.assertEqual(config.ai.temperature, 0.2)
         self.assertEqual(config.ai.max_tokens, 256)
@@ -249,6 +267,19 @@ class ConfigTest(unittest.TestCase):
         )
 
         with self.assertRaisesRegex(ConfigError, "reasoning"):
+            load_config(self.account_path, self.settings_path)
+
+    def test_rejects_invalid_ai_backend(self):
+        self.write_json(
+            self.account_path,
+            {"appid": "app-1", "secret": "secret-1"},
+        )
+        self.write_json(
+            self.settings_path,
+            {"admin_openid": "admin-1", "ai": {"backend": "unknown"}},
+        )
+
+        with self.assertRaisesRegex(ConfigError, "backend"):
             load_config(self.account_path, self.settings_path)
 
     def test_rejects_invalid_ai_trigger_keywords(self):

@@ -20,7 +20,7 @@ Copy-Item config.example.json config.json
 ```
 
 - `account.json`：填写 QQ 机器人 `appid` 和 `secret`。
-- `config.json`：填写管理员的 `admin_openid`；如需启用本地 AI，可修改其中的 `ai` 配置块。
+- `config.json`：填写管理员的 `admin_openid`；如需启用 AI，可修改其中的 `ai` 配置块。
 - 两个文件均已被 Git 忽略，不应提交到仓库。
 
 ## 启动
@@ -154,9 +154,11 @@ Copy-Item help_topics.example.json help_topics.json
 
 `help_topics.json` 已被 Git 忽略。`order` 控制总览顺序，`topics` 中每个命令可配置 `summary`、`detail` 和 `aliases`。
 
-## 本地 AI 聊天
+## AI 聊天
 
-`config.json` 中 `ai.enabled=true` 表示全局启用本地 AI 能力；聊天窗口内还需要使用 `.ai on` 开启当前聊天域，默认关闭。`.ai off` 会关闭当前单聊或当前群聊的 AI 聊天，`.ai` 会查看当前状态。群聊中开启后，Bot 会在群 @ 或消息包含触发词（默认“奈亚子”）时回复；单聊中开启后，会回复所有非命令消息。群聊还会按 `proactive_reply_interval_seconds` 周期检查是否出现了新的非命令消息，只有有新消息的群才会触发一次主动回复，没有新消息不会主动说话。启用 AI 后，主程序会按配置自动启动 `llama-server`；如果启动前已经检测到 `base_url` 上有可用服务，则只复用现有服务，不会在退出时关闭它。由主程序自动启动的 `llama-server` 会在 bot 进程退出时自动关闭。
+`config.json` 中 `ai.enabled=true` 表示全局启用 AI 能力；聊天窗口内还需要使用 `.ai on` 开启当前聊天域，默认关闭。`.ai off` 会关闭当前单聊或当前群聊的 AI 聊天，`.ai` 会查看当前状态。群聊中开启后，Bot 会在群 @ 或消息包含触发词（默认“奈亚子”）时回复；单聊中开启后，会回复所有非命令消息。群聊还会按 `proactive_reply_interval_seconds` 周期检查是否出现了新的非命令消息，只有有新消息的群才会触发一次主动回复，没有新消息不会主动说话。
+
+AI 调用层使用 OpenAI-compatible `/v1/chat/completions`。`backend` 默认为 `llama_cpp`，主程序会按配置自动启动 `llama-server`；如果启动前已经检测到 `base_url` 上有可用服务，则只复用现有服务，不会在退出时关闭它。由主程序自动启动的 `llama-server` 会在 bot 进程退出时自动关闭。若使用远程或第三方兼容 API，可设置 `backend="api"`，此时不会自动启动 `llama-server`，只会直接请求 `base_url`。
 
 也可以使用测试脚本单独验证本地模型：
 
@@ -166,14 +168,27 @@ python tools\test_llama_chat.py --start-server "用一句中文介绍你自己�
 
 默认模型路径为 `E:/Model/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf`，默认使用 `-ngl 99`、`-c 4096`、`--reasoning off`。如果已经手动启动了 llama-server，可省略 `--start-server`，脚本会直接请求 `http://127.0.0.1:8080/v1`。
 
-`config.json` 中的 `ai` 配置块控制 QQ 指令接入和 server 自动启动：
+测试外部兼容 API 时可使用：
+
+```powershell
+$env:NYAR_MODEL_API_KEY="your_api_key"
+python tools\test_llama_chat.py --backend api --base-url "https://api.example.com/v1" --model "provider-model-name" --api-key-env NYAR_MODEL_API_KEY --skip-model-check "用一句中文介绍你自己。"
+```
+
+`config.json` 中的 `ai` 配置块控制 QQ 指令接入、模型 API 和本地 server 自动启动：
 
 ```json
 {
   "ai": {
     "enabled": false,
+    "backend": "llama_cpp",
     "base_url": "http://127.0.0.1:8080/v1",
     "model": "qwen3-8b-q4_k_m",
+    "api_key": "",
+    "api_key_env": "",
+    "api_key_header": "Authorization",
+    "api_key_prefix": "Bearer",
+    "check_models": true,
     "timeout_seconds": 300,
     "temperature": 0.7,
     "max_tokens": 512,
@@ -188,7 +203,7 @@ python tools\test_llama_chat.py --start-server "用一句中文介绍你自己�
     "server_probe_timeout_seconds": 2,
     "server_log_path": "data/logs/llama-server.log",
     "system_prompt_path": "resources/prompts/default_system.md",
-    "system_prompt": "你是 QQ 跑团骰娘的本地 AI 助手。请用简洁中文回答，不要展示思考过程。",
+    "system_prompt": "你是 QQ 跑团骰娘的 AI 助手。请用简洁中文回答，不要展示思考过程。",
     "static_memory_path": "resources/prompts/static_memory.md",
     "chat_state_path": "data/ai_chat/state.json",
     "trigger_keywords": ["奈亚子"],
@@ -218,6 +233,24 @@ python tools\test_llama_chat.py --start-server "用一句中文介绍你自己�
   }
 }
 ```
+
+外部模型 API 配置示例：
+
+```json
+{
+  "ai": {
+    "enabled": true,
+    "backend": "api",
+    "base_url": "https://api.example.com/v1",
+    "model": "provider-model-name",
+    "api_key_env": "NYAR_MODEL_API_KEY",
+    "check_models": false,
+    "auto_start_server": false
+  }
+}
+```
+
+`api_key` 可直接写入本地 `config.json`，但更推荐使用 `api_key_env` 从环境变量读取。`api_key_header` 和 `api_key_prefix` 默认生成 `Authorization: Bearer <key>`；如果服务端不支持 `/v1/models`，将 `check_models` 设为 `false` 可以跳过模型列表探测，直接发起聊天请求。
 
 AI 提示内容分为四层：
 
