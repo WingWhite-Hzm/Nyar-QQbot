@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from nyar_bot.config import ConfigError, load_config
+from nyar_bot.config import ConfigError, load_ai_config, load_config
 
 
 class ConfigTest(unittest.TestCase):
@@ -48,7 +48,16 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.ai.api_key_prefix, "Bearer")
         self.assertTrue(config.ai.check_models)
         self.assertEqual(config.ai.timeout_seconds, 300.0)
+        self.assertEqual(config.ai.temperature, 0.7)
+        self.assertEqual(config.ai.max_tokens, 512)
+        self.assertEqual(config.ai.top_p, 0.95)
+        self.assertEqual(config.ai.top_k, 40)
+        self.assertEqual(config.ai.min_p, 0.05)
+        self.assertEqual(config.ai.repeat_penalty, 1.05)
         self.assertTrue(config.ai.auto_start_server)
+        self.assertEqual(config.ai.prompt_context_safety_tokens, 768)
+        self.assertEqual(config.ai.prompt_chars_per_token, 2)
+        self.assertEqual(config.ai.prompt_memory_min_chars, 1200)
         self.assertEqual(config.ai.server_path, "llama.cpp/llama-server.exe")
         self.assertEqual(
             config.ai.model_path,
@@ -79,12 +88,29 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.ai.short_term_memory_prompt_recent_entries, 4)
         self.assertEqual(config.ai.short_term_memory_compact_recent_entries, 12)
         self.assertEqual(config.ai.short_term_memory_summary_max_chars, 1200)
+        self.assertEqual(config.ai.rolling_memory_backend, "json")
+        self.assertEqual(config.ai.long_term_memory_backend, "json")
         self.assertEqual(
             config.ai.long_term_memory_path,
             "data/ai_memory/long_term_memory.json",
         )
+        self.assertEqual(config.ai.long_term_memory_prompt_entries, 6)
         self.assertEqual(config.ai.long_term_memory_prompt_chars, 6000)
+        self.assertTrue(config.ai.long_term_memory_candidate_enabled)
+        self.assertEqual(
+            config.ai.long_term_memory_candidate_path,
+            "data/ai_memory/long_term_candidates.json",
+        )
+        self.assertTrue(config.ai.long_term_memory_auto_review_enabled)
+        self.assertEqual(config.ai.long_term_memory_review_batch_entries, 20)
+        self.assertFalse(config.ai.long_term_memory_compaction_enabled)
+        self.assertEqual(config.ai.long_term_memory_compaction_max_entries_per_scope, 80)
+        self.assertEqual(config.ai.long_term_memory_compaction_max_chars_per_scope, 12000)
+        self.assertEqual(config.ai.long_term_memory_compaction_batch_scopes, 8)
+        self.assertEqual(config.ai.memory_sqlite_path, "data/ai_memory/memory.sqlite3")
+        self.assertEqual(config.ai.memory_sqlite_timeout_seconds, 5.0)
         self.assertTrue(config.ai.memory_maintenance_enabled)
+        self.assertEqual(config.ai.memory_maintenance_state_backend, "json")
         self.assertEqual(
             config.ai.memory_maintenance_state_path,
             "data/ai_memory/maintenance_state.json",
@@ -93,6 +119,15 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.ai.memory_maintenance_idle_seconds, 60.0)
         self.assertEqual(config.ai.memory_maintenance_batch_entries, 30)
         self.assertEqual(config.ai.memory_maintenance_min_entries, 3)
+        self.assertFalse(config.ai.memory_model_extraction_enabled)
+        self.assertEqual(
+            config.ai.memory_model_extraction_prompt_path,
+            "resources/prompts/memory_extraction.md",
+        )
+        self.assertEqual(config.ai.memory_model_extraction_prompt_chars, 6000)
+        self.assertEqual(config.ai.memory_model_extraction_max_candidates, 8)
+        self.assertEqual(config.ai.memory_model_extraction_temperature, 0.1)
+        self.assertEqual(config.ai.memory_model_extraction_max_tokens, 700)
 
     def test_loads_ai_runtime_settings(self):
         self.write_json(
@@ -117,6 +152,13 @@ class ConfigTest(unittest.TestCase):
                     "timeout_seconds": 60,
                     "temperature": 0.2,
                     "max_tokens": 256,
+                    "top_p": 0.8,
+                    "top_k": 32,
+                    "min_p": 0.02,
+                    "repeat_penalty": 1.08,
+                    "prompt_context_safety_tokens": 512,
+                    "prompt_chars_per_token": 3,
+                    "prompt_memory_min_chars": 900,
                     "auto_start_server": False,
                     "server_path": "custom/llama-server.exe",
                     "model_path": "models/custom.gguf",
@@ -146,14 +188,34 @@ class ConfigTest(unittest.TestCase):
                     "short_term_memory_prompt_recent_entries": 2,
                     "short_term_memory_compact_recent_entries": 4,
                     "short_term_memory_summary_max_chars": 500,
+                    "rolling_memory_backend": "sqlite",
+                    "long_term_memory_backend": "sqlite",
                     "long_term_memory_path": "data/ai_memory/custom_long.json",
+                    "long_term_memory_prompt_entries": 3,
                     "long_term_memory_prompt_chars": 1500,
+                    "long_term_memory_candidate_enabled": False,
+                    "long_term_memory_candidate_path": "data/ai_memory/custom_candidates.json",
+                    "long_term_memory_auto_review_enabled": False,
+                    "long_term_memory_review_batch_entries": 7,
+                    "long_term_memory_compaction_enabled": True,
+                    "long_term_memory_compaction_max_entries_per_scope": 12,
+                    "long_term_memory_compaction_max_chars_per_scope": 2400,
+                    "long_term_memory_compaction_batch_scopes": 3,
+                    "memory_sqlite_path": "data/ai_memory/custom_memory.sqlite3",
+                    "memory_sqlite_timeout_seconds": 3,
                     "memory_maintenance_enabled": False,
+                    "memory_maintenance_state_backend": "sqlite",
                     "memory_maintenance_state_path": "data/ai_memory/custom_state.json",
                     "memory_maintenance_interval_seconds": 30,
                     "memory_maintenance_idle_seconds": 10,
                     "memory_maintenance_batch_entries": 5,
                     "memory_maintenance_min_entries": 2,
+                    "memory_model_extraction_enabled": True,
+                    "memory_model_extraction_prompt_path": "resources/prompts/custom_memory_extraction.md",
+                    "memory_model_extraction_prompt_chars": 1200,
+                    "memory_model_extraction_max_candidates": 4,
+                    "memory_model_extraction_temperature": 0.3,
+                    "memory_model_extraction_max_tokens": 456,
                     "strip_reasoning": False,
                 },
             },
@@ -174,6 +236,13 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.ai.timeout_seconds, 60.0)
         self.assertEqual(config.ai.temperature, 0.2)
         self.assertEqual(config.ai.max_tokens, 256)
+        self.assertEqual(config.ai.top_p, 0.8)
+        self.assertEqual(config.ai.top_k, 32)
+        self.assertEqual(config.ai.min_p, 0.02)
+        self.assertEqual(config.ai.repeat_penalty, 1.08)
+        self.assertEqual(config.ai.prompt_context_safety_tokens, 512)
+        self.assertEqual(config.ai.prompt_chars_per_token, 3)
+        self.assertEqual(config.ai.prompt_memory_min_chars, 900)
         self.assertFalse(config.ai.auto_start_server)
         self.assertEqual(config.ai.server_path, "custom/llama-server.exe")
         self.assertEqual(config.ai.model_path, "models/custom.gguf")
@@ -203,9 +272,26 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.ai.short_term_memory_prompt_recent_entries, 2)
         self.assertEqual(config.ai.short_term_memory_compact_recent_entries, 4)
         self.assertEqual(config.ai.short_term_memory_summary_max_chars, 500)
+        self.assertEqual(config.ai.rolling_memory_backend, "sqlite")
+        self.assertEqual(config.ai.long_term_memory_backend, "sqlite")
         self.assertEqual(config.ai.long_term_memory_path, "data/ai_memory/custom_long.json")
+        self.assertEqual(config.ai.long_term_memory_prompt_entries, 3)
         self.assertEqual(config.ai.long_term_memory_prompt_chars, 1500)
+        self.assertFalse(config.ai.long_term_memory_candidate_enabled)
+        self.assertEqual(
+            config.ai.long_term_memory_candidate_path,
+            "data/ai_memory/custom_candidates.json",
+        )
+        self.assertFalse(config.ai.long_term_memory_auto_review_enabled)
+        self.assertEqual(config.ai.long_term_memory_review_batch_entries, 7)
+        self.assertTrue(config.ai.long_term_memory_compaction_enabled)
+        self.assertEqual(config.ai.long_term_memory_compaction_max_entries_per_scope, 12)
+        self.assertEqual(config.ai.long_term_memory_compaction_max_chars_per_scope, 2400)
+        self.assertEqual(config.ai.long_term_memory_compaction_batch_scopes, 3)
+        self.assertEqual(config.ai.memory_sqlite_path, "data/ai_memory/custom_memory.sqlite3")
+        self.assertEqual(config.ai.memory_sqlite_timeout_seconds, 3.0)
         self.assertFalse(config.ai.memory_maintenance_enabled)
+        self.assertEqual(config.ai.memory_maintenance_state_backend, "sqlite")
         self.assertEqual(
             config.ai.memory_maintenance_state_path,
             "data/ai_memory/custom_state.json",
@@ -214,7 +300,73 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.ai.memory_maintenance_idle_seconds, 10.0)
         self.assertEqual(config.ai.memory_maintenance_batch_entries, 5)
         self.assertEqual(config.ai.memory_maintenance_min_entries, 2)
+        self.assertTrue(config.ai.memory_model_extraction_enabled)
+        self.assertEqual(
+            config.ai.memory_model_extraction_prompt_path,
+            "resources/prompts/custom_memory_extraction.md",
+        )
+        self.assertEqual(config.ai.memory_model_extraction_prompt_chars, 1200)
+        self.assertEqual(config.ai.memory_model_extraction_max_candidates, 4)
+        self.assertEqual(config.ai.memory_model_extraction_temperature, 0.3)
+        self.assertEqual(config.ai.memory_model_extraction_max_tokens, 456)
         self.assertFalse(config.ai.strip_reasoning)
+
+    def test_load_ai_config_does_not_require_account_file(self):
+        self.write_json(
+            self.settings_path,
+            {
+                "admin_openid": "admin-1",
+                "ai": {
+                    "enabled": True,
+                    "long_term_memory_backend": "sqlite",
+                },
+            },
+        )
+
+        ai_config = load_ai_config(self.settings_path)
+
+        self.assertTrue(ai_config.enabled)
+        self.assertEqual(ai_config.long_term_memory_backend, "sqlite")
+
+    def test_api_backend_defaults_omit_llama_specific_sampling_parameters(self):
+        self.write_json(
+            self.settings_path,
+            {
+                "admin_openid": "admin-1",
+                "ai": {
+                    "enabled": True,
+                    "backend": "api",
+                },
+            },
+        )
+
+        ai_config = load_ai_config(self.settings_path)
+
+        self.assertEqual(ai_config.top_p, 0.95)
+        self.assertIsNone(ai_config.top_k)
+        self.assertIsNone(ai_config.min_p)
+        self.assertIsNone(ai_config.repeat_penalty)
+
+    def test_nullable_sampling_parameters_can_be_disabled(self):
+        self.write_json(
+            self.settings_path,
+            {
+                "admin_openid": "admin-1",
+                "ai": {
+                    "top_p": None,
+                    "top_k": None,
+                    "min_p": None,
+                    "repeat_penalty": None,
+                },
+            },
+        )
+
+        ai_config = load_ai_config(self.settings_path)
+
+        self.assertIsNone(ai_config.top_p)
+        self.assertIsNone(ai_config.top_k)
+        self.assertIsNone(ai_config.min_p)
+        self.assertIsNone(ai_config.repeat_penalty)
 
     def test_rejects_missing_admin_openid(self):
         self.write_json(
@@ -259,6 +411,27 @@ class ConfigTest(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "temperature"):
             load_config(self.account_path, self.settings_path)
 
+    def test_rejects_invalid_ai_sampling_parameters(self):
+        invalid_cases = [
+            ("top_p", 1.5),
+            ("top_k", -1),
+            ("min_p", -0.1),
+            ("repeat_penalty", 0),
+        ]
+        for field_name, value in invalid_cases:
+            with self.subTest(field_name=field_name):
+                self.write_json(
+                    self.account_path,
+                    {"appid": "app-1", "secret": "secret-1"},
+                )
+                self.write_json(
+                    self.settings_path,
+                    {"admin_openid": "admin-1", "ai": {field_name: value}},
+                )
+
+                with self.assertRaisesRegex(ConfigError, field_name):
+                    load_config(self.account_path, self.settings_path)
+
     def test_rejects_invalid_ai_reasoning(self):
         self.write_json(
             self.account_path,
@@ -283,6 +456,54 @@ class ConfigTest(unittest.TestCase):
         )
 
         with self.assertRaisesRegex(ConfigError, "backend"):
+            load_config(self.account_path, self.settings_path)
+
+    def test_rejects_invalid_long_term_memory_backend(self):
+        self.write_json(
+            self.account_path,
+            {"appid": "app-1", "secret": "secret-1"},
+        )
+        self.write_json(
+            self.settings_path,
+            {
+                "admin_openid": "admin-1",
+                "ai": {"long_term_memory_backend": "unknown"},
+            },
+        )
+
+        with self.assertRaisesRegex(ConfigError, "long_term_memory_backend"):
+            load_config(self.account_path, self.settings_path)
+
+    def test_rejects_invalid_rolling_memory_backend(self):
+        self.write_json(
+            self.account_path,
+            {"appid": "app-1", "secret": "secret-1"},
+        )
+        self.write_json(
+            self.settings_path,
+            {
+                "admin_openid": "admin-1",
+                "ai": {"rolling_memory_backend": "unknown"},
+            },
+        )
+
+        with self.assertRaisesRegex(ConfigError, "rolling_memory_backend"):
+            load_config(self.account_path, self.settings_path)
+
+    def test_rejects_invalid_memory_maintenance_state_backend(self):
+        self.write_json(
+            self.account_path,
+            {"appid": "app-1", "secret": "secret-1"},
+        )
+        self.write_json(
+            self.settings_path,
+            {
+                "admin_openid": "admin-1",
+                "ai": {"memory_maintenance_state_backend": "unknown"},
+            },
+        )
+
+        with self.assertRaisesRegex(ConfigError, "memory_maintenance_state_backend"):
             load_config(self.account_path, self.settings_path)
 
     def test_rejects_invalid_ai_trigger_keywords(self):

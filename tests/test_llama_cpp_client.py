@@ -32,6 +32,10 @@ class LlamaCppClientTest(unittest.TestCase):
                     model="test-model",
                     temperature=0.2,
                     max_tokens=32,
+                    top_p=0.85,
+                    top_k=30,
+                    min_p=0.04,
+                    repeat_penalty=1.12,
                 )
             )
             reply = client.chat([ChatMessage("user", "你好")])
@@ -42,7 +46,35 @@ class LlamaCppClientTest(unittest.TestCase):
         self.assertEqual(request.full_url, "http://localhost:8080/v1/chat/completions")
         self.assertEqual(payload["model"], "test-model")
         self.assertEqual(payload["messages"], [{"role": "user", "content": "你好"}])
+        self.assertEqual(payload["temperature"], 0.2)
+        self.assertEqual(payload["max_tokens"], 32)
+        self.assertEqual(payload["top_p"], 0.85)
+        self.assertEqual(payload["top_k"], 30)
+        self.assertEqual(payload["min_p"], 0.04)
+        self.assertEqual(payload["repeat_penalty"], 1.12)
         self.assertFalse(payload["stream"])
+
+    def test_chat_omits_nullable_sampling_parameters(self):
+        response = make_response(
+            {"choices": [{"message": {"content": "回答"}}]}
+        )
+
+        with patch("urllib.request.urlopen", return_value=response) as urlopen:
+            client = LlamaCppClient(
+                LlamaCppChatConfig(
+                    top_p=None,
+                    top_k=None,
+                    min_p=None,
+                    repeat_penalty=None,
+                )
+            )
+            client.chat([ChatMessage("user", "你好")])
+
+        payload = json.loads(urlopen.call_args.args[0].data.decode("utf-8"))
+        self.assertNotIn("top_p", payload)
+        self.assertNotIn("top_k", payload)
+        self.assertNotIn("min_p", payload)
+        self.assertNotIn("repeat_penalty", payload)
 
     def test_chat_adds_api_key_from_environment(self):
         response = make_response(
@@ -125,6 +157,10 @@ class LlamaCppClientTest(unittest.TestCase):
                 timeout_seconds=300,
                 temperature=0.1,
                 max_tokens=128,
+                top_p=0.9,
+                top_k=20,
+                min_p=0.03,
+                repeat_penalty=1.15,
                 api_key="inline-key",
                 api_key_env="NYAR_MODEL_API_KEY",
                 api_key_header="X-API-Key",
@@ -139,6 +175,10 @@ class LlamaCppClientTest(unittest.TestCase):
         self.assertEqual(config.timeout_seconds, 300)
         self.assertEqual(config.temperature, 0.1)
         self.assertEqual(config.max_tokens, 128)
+        self.assertEqual(config.top_p, 0.9)
+        self.assertEqual(config.top_k, 20)
+        self.assertEqual(config.min_p, 0.03)
+        self.assertEqual(config.repeat_penalty, 1.15)
         self.assertEqual(config.api_key, "inline-key")
         self.assertEqual(config.api_key_env, "NYAR_MODEL_API_KEY")
         self.assertEqual(config.api_key_header, "X-API-Key")

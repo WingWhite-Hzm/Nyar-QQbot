@@ -167,14 +167,16 @@ class HelpCatalog:
 
     def __init__(
         self,
-        file_path: str | Path = "help_topics.json",
+        file_path: str | Path | None = None,
         overrides: dict[str, Any] | None = None,
     ):
         self.order = list(DEFAULT_HELP_ORDER)
         self.topics = copy.deepcopy(DEFAULT_HELP_TOPICS)
 
-        path = Path(file_path)
-        if path.exists():
+        # 默认只使用内置帮助，避免本地 help_topics.json 让单元测试随用户文案变化；
+        # Bot 运行时会显式传入外部帮助路径。
+        path = Path(file_path) if file_path is not None else None
+        if path is not None and path.exists():
             try:
                 data: Any = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as error:

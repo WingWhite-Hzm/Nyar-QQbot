@@ -24,6 +24,13 @@ class AiConfig:
     timeout_seconds: float = 300.0
     temperature: float = 0.7
     max_tokens: int = 512
+    top_p: float | None = 0.95
+    top_k: int | None = 40
+    min_p: float | None = 0.05
+    repeat_penalty: float | None = 1.05
+    prompt_context_safety_tokens: int = 768
+    prompt_chars_per_token: int = 2
+    prompt_memory_min_chars: int = 1200
     auto_start_server: bool = True
     server_path: str = "llama.cpp/llama-server.exe"
     model_path: str = "E:/Model/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf"
@@ -59,14 +66,34 @@ class AiConfig:
     short_term_memory_prompt_recent_entries: int = 4
     short_term_memory_compact_recent_entries: int = 12
     short_term_memory_summary_max_chars: int = 1200
+    rolling_memory_backend: str = "json"
+    long_term_memory_backend: str = "json"
     long_term_memory_path: str = "data/ai_memory/long_term_memory.json"
+    long_term_memory_prompt_entries: int = 6
     long_term_memory_prompt_chars: int = 6000
+    long_term_memory_candidate_enabled: bool = True
+    long_term_memory_candidate_path: str = "data/ai_memory/long_term_candidates.json"
+    long_term_memory_auto_review_enabled: bool = True
+    long_term_memory_review_batch_entries: int = 20
+    long_term_memory_compaction_enabled: bool = False
+    long_term_memory_compaction_max_entries_per_scope: int = 80
+    long_term_memory_compaction_max_chars_per_scope: int = 12000
+    long_term_memory_compaction_batch_scopes: int = 8
+    memory_sqlite_path: str = "data/ai_memory/memory.sqlite3"
+    memory_sqlite_timeout_seconds: float = 5.0
     memory_maintenance_enabled: bool = True
+    memory_maintenance_state_backend: str = "json"
     memory_maintenance_state_path: str = "data/ai_memory/maintenance_state.json"
     memory_maintenance_interval_seconds: float = 120.0
     memory_maintenance_idle_seconds: float = 60.0
     memory_maintenance_batch_entries: int = 30
     memory_maintenance_min_entries: int = 3
+    memory_model_extraction_enabled: bool = False
+    memory_model_extraction_prompt_path: str = "resources/prompts/memory_extraction.md"
+    memory_model_extraction_prompt_chars: int = 6000
+    memory_model_extraction_max_candidates: int = 8
+    memory_model_extraction_temperature: float = 0.1
+    memory_model_extraction_max_tokens: int = 700
     strip_reasoning: bool = True
 
 
@@ -219,6 +246,56 @@ def _optional_temperature(
     return temperature
 
 
+def _optional_nullable_probability(
+    data: dict[str, Any],
+    field_name: str,
+    default: float | None,
+    source: str | Path,
+    *,
+    allow_zero: bool = False,
+) -> float | None:
+    value = data.get(field_name, default)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ConfigError(f"配置字段必须是数字或 null：{source} -> {field_name}")
+
+    probability = float(value)
+    min_value = 0 if allow_zero else 0.0
+    if probability > 1 or probability < min_value or (not allow_zero and probability == 0):
+        range_text = "0 到 1" if allow_zero else "大于 0 且不超过 1"
+        raise ConfigError(f"AI {field_name} 必须在{range_text}之间：{source} -> {field_name}")
+    return probability
+
+
+def _optional_nullable_non_negative_int(
+    data: dict[str, Any],
+    field_name: str,
+    default: int | None,
+    source: str | Path,
+) -> int | None:
+    value = data.get(field_name, default)
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ConfigError(f"配置字段必须是非负整数或 null：{source} -> {field_name}")
+    return value
+
+
+def _optional_nullable_positive_number(
+    data: dict[str, Any],
+    field_name: str,
+    default: float | None,
+    source: str | Path,
+) -> float | None:
+    value = data.get(field_name, default)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
+        raise ConfigError(f"配置字段必须是正数或 null：{source} -> {field_name}")
+    return float(value)
+
+
 def _optional_choice(
     data: dict[str, Any],
     field_name: str,
@@ -242,16 +319,20 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
         raise ConfigError(f"配置字段必须是字典：{source} -> ai")
 
     defaults = AiConfig()
+    backend = _optional_choice(
+        raw_ai_config,
+        "backend",
+        defaults.backend,
+        {"llama_cpp", "api"},
+        source,
+    )
+    # llama.cpp 支持 top_k/min_p/repeat_penalty；外部 API 默认只发送更通用的 top_p，
+    # 如果某个兼容服务也支持这些字段，可以在 config.json 中显式写入数值。
+    llama_sampling_default = backend == "llama_cpp"
 
     return AiConfig(
         enabled=_optional_bool(raw_ai_config, "enabled", defaults.enabled, source),
-        backend=_optional_choice(
-            raw_ai_config,
-            "backend",
-            defaults.backend,
-            {"llama_cpp", "api"},
-            source,
-        ),
+        backend=backend,
         base_url=_optional_string(raw_ai_config, "base_url", defaults.base_url, source),
         model=_optional_string(raw_ai_config, "model", defaults.model, source),
         api_key=_optional_string(
@@ -303,6 +384,49 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
             raw_ai_config,
             "max_tokens",
             defaults.max_tokens,
+            source,
+        ),
+        top_p=_optional_nullable_probability(
+            raw_ai_config,
+            "top_p",
+            defaults.top_p,
+            source,
+        ),
+        top_k=_optional_nullable_non_negative_int(
+            raw_ai_config,
+            "top_k",
+            defaults.top_k if llama_sampling_default else None,
+            source,
+        ),
+        min_p=_optional_nullable_probability(
+            raw_ai_config,
+            "min_p",
+            defaults.min_p if llama_sampling_default else None,
+            source,
+            allow_zero=True,
+        ),
+        repeat_penalty=_optional_nullable_positive_number(
+            raw_ai_config,
+            "repeat_penalty",
+            defaults.repeat_penalty if llama_sampling_default else None,
+            source,
+        ),
+        prompt_context_safety_tokens=_optional_positive_int(
+            raw_ai_config,
+            "prompt_context_safety_tokens",
+            defaults.prompt_context_safety_tokens,
+            source,
+        ),
+        prompt_chars_per_token=_optional_positive_int(
+            raw_ai_config,
+            "prompt_chars_per_token",
+            defaults.prompt_chars_per_token,
+            source,
+        ),
+        prompt_memory_min_chars=_optional_positive_int(
+            raw_ai_config,
+            "prompt_memory_min_chars",
+            defaults.prompt_memory_min_chars,
             source,
         ),
         auto_start_server=_optional_bool(
@@ -484,10 +608,30 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
             defaults.short_term_memory_summary_max_chars,
             source,
         ),
+        rolling_memory_backend=_optional_choice(
+            raw_ai_config,
+            "rolling_memory_backend",
+            defaults.rolling_memory_backend,
+            {"json", "sqlite"},
+            source,
+        ),
+        long_term_memory_backend=_optional_choice(
+            raw_ai_config,
+            "long_term_memory_backend",
+            defaults.long_term_memory_backend,
+            {"json", "sqlite"},
+            source,
+        ),
         long_term_memory_path=_optional_string(
             raw_ai_config,
             "long_term_memory_path",
             defaults.long_term_memory_path,
+            source,
+        ),
+        long_term_memory_prompt_entries=_optional_positive_int(
+            raw_ai_config,
+            "long_term_memory_prompt_entries",
+            defaults.long_term_memory_prompt_entries,
             source,
         ),
         long_term_memory_prompt_chars=_optional_positive_int(
@@ -496,10 +640,77 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
             defaults.long_term_memory_prompt_chars,
             source,
         ),
+        long_term_memory_candidate_enabled=_optional_bool(
+            raw_ai_config,
+            "long_term_memory_candidate_enabled",
+            defaults.long_term_memory_candidate_enabled,
+            source,
+        ),
+        long_term_memory_candidate_path=_optional_string(
+            raw_ai_config,
+            "long_term_memory_candidate_path",
+            defaults.long_term_memory_candidate_path,
+            source,
+        ),
+        long_term_memory_auto_review_enabled=_optional_bool(
+            raw_ai_config,
+            "long_term_memory_auto_review_enabled",
+            defaults.long_term_memory_auto_review_enabled,
+            source,
+        ),
+        long_term_memory_review_batch_entries=_optional_positive_int(
+            raw_ai_config,
+            "long_term_memory_review_batch_entries",
+            defaults.long_term_memory_review_batch_entries,
+            source,
+        ),
+        long_term_memory_compaction_enabled=_optional_bool(
+            raw_ai_config,
+            "long_term_memory_compaction_enabled",
+            defaults.long_term_memory_compaction_enabled,
+            source,
+        ),
+        long_term_memory_compaction_max_entries_per_scope=_optional_positive_int(
+            raw_ai_config,
+            "long_term_memory_compaction_max_entries_per_scope",
+            defaults.long_term_memory_compaction_max_entries_per_scope,
+            source,
+        ),
+        long_term_memory_compaction_max_chars_per_scope=_optional_positive_int(
+            raw_ai_config,
+            "long_term_memory_compaction_max_chars_per_scope",
+            defaults.long_term_memory_compaction_max_chars_per_scope,
+            source,
+        ),
+        long_term_memory_compaction_batch_scopes=_optional_positive_int(
+            raw_ai_config,
+            "long_term_memory_compaction_batch_scopes",
+            defaults.long_term_memory_compaction_batch_scopes,
+            source,
+        ),
+        memory_sqlite_path=_optional_string(
+            raw_ai_config,
+            "memory_sqlite_path",
+            defaults.memory_sqlite_path,
+            source,
+        ),
+        memory_sqlite_timeout_seconds=_optional_positive_number(
+            raw_ai_config,
+            "memory_sqlite_timeout_seconds",
+            defaults.memory_sqlite_timeout_seconds,
+            source,
+        ),
         memory_maintenance_enabled=_optional_bool(
             raw_ai_config,
             "memory_maintenance_enabled",
             defaults.memory_maintenance_enabled,
+            source,
+        ),
+        memory_maintenance_state_backend=_optional_choice(
+            raw_ai_config,
+            "memory_maintenance_state_backend",
+            defaults.memory_maintenance_state_backend,
+            {"json", "sqlite"},
             source,
         ),
         memory_maintenance_state_path=_optional_string(
@@ -530,6 +741,42 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
             raw_ai_config,
             "memory_maintenance_min_entries",
             defaults.memory_maintenance_min_entries,
+            source,
+        ),
+        memory_model_extraction_enabled=_optional_bool(
+            raw_ai_config,
+            "memory_model_extraction_enabled",
+            defaults.memory_model_extraction_enabled,
+            source,
+        ),
+        memory_model_extraction_prompt_path=_optional_string(
+            raw_ai_config,
+            "memory_model_extraction_prompt_path",
+            defaults.memory_model_extraction_prompt_path,
+            source,
+        ),
+        memory_model_extraction_prompt_chars=_optional_positive_int(
+            raw_ai_config,
+            "memory_model_extraction_prompt_chars",
+            defaults.memory_model_extraction_prompt_chars,
+            source,
+        ),
+        memory_model_extraction_max_candidates=_optional_positive_int(
+            raw_ai_config,
+            "memory_model_extraction_max_candidates",
+            defaults.memory_model_extraction_max_candidates,
+            source,
+        ),
+        memory_model_extraction_temperature=_optional_temperature(
+            raw_ai_config,
+            "memory_model_extraction_temperature",
+            defaults.memory_model_extraction_temperature,
+            source,
+        ),
+        memory_model_extraction_max_tokens=_optional_positive_int(
+            raw_ai_config,
+            "memory_model_extraction_max_tokens",
+            defaults.memory_model_extraction_max_tokens,
             source,
         ),
         strip_reasoning=_optional_bool(
@@ -566,3 +813,9 @@ def load_config(
         ),
         ai=_load_ai_config(settings, settings_path),
     )
+
+
+def load_ai_config(settings_path: str | Path = "config.json") -> AiConfig:
+    """只加载 AI 配置，供本地维护工具使用，避免要求提供 QQ 平台凭据。"""
+    settings = _load_json_object(settings_path)
+    return _load_ai_config(settings, settings_path)

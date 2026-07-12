@@ -5,9 +5,13 @@ from pathlib import Path
 from nyar_bot.ai.memory import (
     SensoryMemoryStore,
     ShortTermMemoryStore,
+    allowed_memory_scope_keys_from_context,
+    build_sensory_memory_store,
+    build_short_term_memory_store,
     memory_identity_from_context,
     render_memory_records,
 )
+from nyar_bot.config import AiConfig
 from nyar_bot.core.context import MessageContext
 
 
@@ -17,6 +21,20 @@ def make_context(content: str, message_id: str = "message-1") -> MessageContext:
         event_type="test",
         chat_id="group-1",
         group_id="group-1",
+        user_id="user-1",
+        content=content,
+        clean_content=content,
+        message_id=message_id,
+        timestamp="2026-07-09T16:00:00",
+    )
+
+
+def make_private_context(content: str, message_id: str = "message-1") -> MessageContext:
+    return MessageContext(
+        chat_type="private",
+        event_type="test",
+        chat_id="user-1",
+        private_id="user-1",
         user_id="user-1",
         content=content,
         clean_content=content,
@@ -73,6 +91,25 @@ class AiMemoryTest(unittest.TestCase):
         entries = store.recent(exclude_message_ids={"m1"})
 
         self.assertEqual([entry["content"] for entry in entries], ["normal message"])
+
+    def test_recent_filters_by_allowed_scope(self):
+        store = SensoryMemoryStore(
+            self.directory / "sensory.json",
+            max_entries=10,
+            max_chars=1000,
+        )
+        group_context = make_context("群聊内容", "group-message")
+        private_context = make_private_context("私聊内容", "private-message")
+        store.append_context(group_context)
+        store.append_context(private_context)
+
+        private_entries = store.recent(
+            allowed_scope_keys=allowed_memory_scope_keys_from_context(private_context)
+        )
+
+        self.assertEqual([entry["content"] for entry in private_entries], ["私聊内容"])
+        self.assertIn("private:user:user-1", private_entries[0]["scope_keys"])
+        self.assertNotIn("群聊内容", render_memory_records(private_entries))
 
     def test_render_memory_records_respects_prompt_char_budget(self):
         rendered = render_memory_records(
@@ -222,6 +259,40 @@ class AiMemoryTest(unittest.TestCase):
         rendered = store.render_recent(limit=5)
         self.assertIn("这位用户（内部用户 U-", rendered)
         self.assertNotIn("user-1", rendered)
+
+    def test_sensory_memory_can_use_sqlite_backend_from_config(self):
+        config = AiConfig(
+            rolling_memory_backend="sqlite",
+            memory_sqlite_path=str(self.directory / "memory.sqlite3"),
+            sensory_memory_path=str(self.directory / "unused_sensory.json"),
+            short_term_memory_path=str(self.directory / "unused_short.json"),
+        )
+        store = build_sensory_memory_store(config)
+
+        store.append_context(make_context("SQLite 感觉记忆", "sqlite-sensory"))
+        entries = store.recent()
+
+        self.assertEqual(entries[0]["content"], "SQLite 感觉记忆")
+        self.assertFalse((self.directory / "unused_sensory.json").exists())
+
+    def test_short_term_memory_can_use_sqlite_backend_from_config(self):
+        config = AiConfig(
+            rolling_memory_backend="sqlite",
+            memory_sqlite_path=str(self.directory / "memory.sqlite3"),
+            sensory_memory_path=str(self.directory / "unused_sensory.json"),
+            short_term_memory_path=str(self.directory / "unused_short.json"),
+        )
+        store = build_short_term_memory_store(config)
+
+        store.append_exchange(
+            make_context(".ai sqlite", "sqlite-short"),
+            prompt="sqlite prompt",
+            reply="sqlite reply",
+        )
+        entries = store.recent()
+
+        self.assertEqual([entry["content"] for entry in entries], ["sqlite prompt", "sqlite reply"])
+        self.assertFalse((self.directory / "unused_short.json").exists())
 
 
 if __name__ == "__main__":

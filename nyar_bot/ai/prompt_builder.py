@@ -6,11 +6,21 @@ from nyar_bot.ai.memory import (
     MemoryIdentity,
     SensoryMemoryStore,
     ShortTermMemoryStore,
+    build_sensory_memory_store,
+    build_short_term_memory_store,
     format_memory_identity,
     render_memory_records,
 )
+from nyar_bot.ai.memory_repository import (
+    JsonLongTermMemoryRepository,
+    LazySqliteMemoryConnectionFactory,
+    LongTermMemoryEntry,
+    LongTermMemoryRepository,
+    SqliteLongTermMemoryRepository,
+    SqliteMemoryConnectionSettings,
+)
+from nyar_bot.ai.prompt_budget import PromptBudgetPlanner
 from nyar_bot.config import AiConfig
-from nyar_bot.storage.json_store import JsonStore
 
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -21,11 +31,6 @@ MEMORY_IDENTITY_RULES = (
     "不要在回复中用这些内部编号称呼用户。回复时优先使用用户昵称；"
     "没有昵称时使用“你”“这位用户”等自然称呼。"
 )
-PROMPT_CONTEXT_SAFETY_TOKENS = 768
-PROMPT_CHARS_PER_TOKEN = 2
-PROMPT_MEMORY_MIN_CHARS = 1200
-
-
 class PromptBuildError(Exception):
     """AI 提示词或记忆内容无法读取。"""
 
@@ -66,22 +71,50 @@ class StaticPromptStore:
 class DynamicMemoryStore:
     """保存长时记忆摘要；现阶段只读取人工或后续流程写入的全局内容。"""
 
-    def __init__(self, file_path: str | Path = "data/ai_memory/long_term_memory.json"):
-        self.store = JsonStore(file_path)
+    def __init__(
+        self,
+        file_path: str | Path = "data/ai_memory/long_term_memory.json",
+        repository: LongTermMemoryRepository | None = None,
+    ):
+        self.repository = repository or JsonLongTermMemoryRepository(file_path)
+
+    @classmethod
+    def from_config(cls, config: AiConfig) -> "DynamicMemoryStore":
+        if config.long_term_memory_backend == "sqlite":
+            # 只有配置明确切换时才创建 SQLite 仓储；连接仍由仓储在读写时懒创建。
+            return cls(
+                config.long_term_memory_path,
+                repository=SqliteLongTermMemoryRepository(
+                    LazySqliteMemoryConnectionFactory(
+                        SqliteMemoryConnectionSettings.from_ai_config(config)
+                    )
+                ),
+            )
+        return cls(config.long_term_memory_path)
 
     def get_memory(self, scope_key: str) -> str:
         normalized_key = self._normalize_scope_key(scope_key)
-        memory_data = self.store.load().get(normalized_key, {})
-        if not isinstance(memory_data, dict):
-            return ""
-        return str(memory_data.get("content", "")).strip()
+        return self.repository.get_memory(normalized_key)
+
+    def find_memories(
+        self,
+        *,
+        scope_keys: tuple[str, ...],
+        query: str,
+        limit: int,
+    ) -> list[LongTermMemoryEntry]:
+        normalized_scope_keys = tuple(
+            self._normalize_scope_key(scope_key) for scope_key in scope_keys
+        )
+        return self.repository.find_memories(
+            scope_keys=normalized_scope_keys,
+            query=query,
+            limit=limit,
+        )
 
     def set_memory(self, scope_key: str, content: str) -> None:
         normalized_key = self._normalize_scope_key(scope_key)
-        with self.store.locked():
-            data = self.store.load()
-            data[normalized_key] = {"content": content.strip()}
-            self.store.save(data)
+        self.repository.set_memory(normalized_key, content)
 
     @staticmethod
     def _normalize_scope_key(scope_key: str) -> str:
@@ -101,22 +134,14 @@ class PromptBuilder:
         dynamic_store: DynamicMemoryStore | None = None,
         sensory_store: SensoryMemoryStore | None = None,
         short_term_store: ShortTermMemoryStore | None = None,
+        budget_planner: PromptBudgetPlanner | None = None,
     ):
         self.config = config
         self.static_store = static_store or StaticPromptStore(config)
-        self.dynamic_store = dynamic_store or DynamicMemoryStore(config.long_term_memory_path)
-        self.sensory_store = sensory_store or SensoryMemoryStore(
-            config.sensory_memory_path,
-            max_entries=config.sensory_memory_max_entries,
-            max_chars=config.sensory_memory_max_chars,
-        )
-        self.short_term_store = short_term_store or ShortTermMemoryStore(
-            config.short_term_memory_path,
-            max_entries=config.short_term_memory_max_entries,
-            max_chars=config.short_term_memory_max_chars,
-            compact_recent_entries=config.short_term_memory_compact_recent_entries,
-            summary_max_chars=config.short_term_memory_summary_max_chars,
-        )
+        self.dynamic_store = dynamic_store or DynamicMemoryStore.from_config(config)
+        self.budget_planner = budget_planner or PromptBudgetPlanner.from_config(config)
+        self.sensory_store = sensory_store or build_sensory_memory_store(config)
+        self.short_term_store = short_term_store or build_short_term_memory_store(config)
 
     def build_messages(
         self,
@@ -124,6 +149,7 @@ class PromptBuilder:
         *,
         exclude_message_id: str = "",
         current_identity: MemoryIdentity | None = None,
+        allowed_scope_keys: tuple[str, ...] | None = None,
     ) -> list[ChatMessage]:
         """生成一次聊天请求所需 messages；各层记忆为空时自动跳过。"""
         current_user_message = self._format_current_user_message(
@@ -136,37 +162,44 @@ class PromptBuilder:
         if static_memory:
             sections.append(f"静态记忆：\n{static_memory}")
 
-        memory_budget = self._dynamic_memory_char_budget(
-            sections,
-            current_user_message,
+        budget_state = self.budget_planner.build_state(
+            fixed_sections=sections,
+            current_user_message=current_user_message,
         )
 
-        long_term_memory = self.dynamic_store.get_memory(GLOBAL_MEMORY_KEY)
+        long_term_memory = self._render_long_term_memory(
+            user_content,
+            allowed_scope_keys=allowed_scope_keys,
+            max_chars=self.budget_planner.long_term_limit(
+                budget_state,
+                max_chars=self.config.long_term_memory_prompt_chars,
+            ),
+        )
         if long_term_memory:
-            long_term_budget = min(
-                self.config.long_term_memory_prompt_chars,
-                max(0, memory_budget // 3),
-            )
-            long_term_memory = _trim_text(long_term_memory, long_term_budget)
-            if long_term_memory:
-                sections.append(
-                    "长时记忆：\n"
-                    f"{long_term_memory}"
-                )
-                memory_budget = max(0, memory_budget - len(long_term_memory))
+            sections.append(f"长时记忆：\n{long_term_memory}")
+        memory_budget = self.budget_planner.remaining_after(
+            budget_state,
+            long_term_memory,
+        )
 
         short_term_records = self.short_term_store.recent(
             limit=self.config.short_term_memory_prompt_entries,
+            allowed_scope_keys=allowed_scope_keys,
         )
-        short_term_budget = max(0, int(memory_budget * 0.65))
+        short_term_budget = self.budget_planner.short_term_limit(memory_budget)
         short_term_memory = self.short_term_store.render_recent_for_prompt(
             limit=self.config.short_term_memory_prompt_entries,
             max_chars=short_term_budget,
             recent_entries=self.config.short_term_memory_prompt_recent_entries,
+            allowed_scope_keys=allowed_scope_keys,
         )
         if short_term_memory:
             sections.append(f"短时记忆：\n{short_term_memory}")
-            memory_budget = max(0, memory_budget - len(short_term_memory))
+        memory_budget = self.budget_planner.remaining_after(
+            budget_state,
+            long_term_memory,
+            short_term_memory,
+        )
 
         short_term_message_ids = _message_ids_from_records(short_term_records)
 
@@ -174,10 +207,11 @@ class PromptBuilder:
             limit=self.config.sensory_memory_prompt_entries,
             exclude_message_id=exclude_message_id,
             exclude_message_ids=short_term_message_ids,
+            allowed_scope_keys=allowed_scope_keys,
         )
         sensory_memory = render_memory_records(
             sensory_records,
-            max_chars=memory_budget,
+            max_chars=self.budget_planner.sensory_limit(memory_budget),
         )
         if sensory_memory:
             sections.append(f"感觉记忆（最近消息）：\n{sensory_memory}")
@@ -187,16 +221,23 @@ class PromptBuilder:
             ChatMessage("user", current_user_message),
         ]
 
-    def _dynamic_memory_char_budget(
+    def _render_long_term_memory(
         self,
-        fixed_sections: list[str],
-        current_user_message: str,
-    ) -> int:
-        """按模型上下文窗口估算动态记忆可用字符数，避免多轮后挤占当前问题。"""
-        prompt_char_budget = _estimate_prompt_char_budget(self.config)
-        fixed_chars = len("\n\n".join(section for section in fixed_sections if section))
-        fixed_chars += len(current_user_message)
-        return max(0, prompt_char_budget - fixed_chars)
+        user_content: str,
+        *,
+        allowed_scope_keys: tuple[str, ...] | None,
+        max_chars: int,
+    ) -> str:
+        if max_chars <= 0:
+            return ""
+
+        scope_keys = _long_term_scope_keys(allowed_scope_keys)
+        entries = self.dynamic_store.find_memories(
+            scope_keys=scope_keys,
+            query=user_content,
+            limit=self.config.long_term_memory_prompt_entries,
+        )
+        return render_long_term_memory_entries(entries, max_chars=max_chars)
 
     @staticmethod
     def _format_current_user_message(
@@ -209,10 +250,45 @@ class PromptBuilder:
         return f"当前发言者：{format_memory_identity(current_identity)}\n当前消息：{content}"
 
 
-def _estimate_prompt_char_budget(config: AiConfig) -> int:
-    usable_tokens = config.ctx_size - config.max_tokens - PROMPT_CONTEXT_SAFETY_TOKENS
-    usable_tokens = max(PROMPT_MEMORY_MIN_CHARS // PROMPT_CHARS_PER_TOKEN, usable_tokens)
-    return usable_tokens * PROMPT_CHARS_PER_TOKEN
+def render_long_term_memory_entries(
+    entries: list[LongTermMemoryEntry],
+    *,
+    max_chars: int,
+) -> str:
+    """渲染长时记忆检索结果；只暴露安全标签，不暴露真实作用域 ID。"""
+    if max_chars <= 0:
+        return ""
+
+    lines: list[str] = []
+    seen_contents: set[str] = set()
+    for entry in entries:
+        content = entry.content.strip()
+        if not content or content in seen_contents:
+            continue
+        seen_contents.add(content)
+        lines.append(f"- {_long_term_scope_label(entry.scope_key)}：{content}")
+    return _trim_ordered_lines(lines, max_chars)
+
+
+def _long_term_scope_keys(
+    allowed_scope_keys: tuple[str, ...] | None,
+) -> tuple[str, ...]:
+    # global 是显式跨域作用域；其他跨域记忆后续需要通过 visibility 再放开。
+    return _unique_texts([GLOBAL_MEMORY_KEY, *(allowed_scope_keys or ())])
+
+
+def _long_term_scope_label(scope_key: str) -> str:
+    if scope_key == GLOBAL_MEMORY_KEY:
+        return "全局"
+    if scope_key.startswith("group_user:"):
+        return "当前群内用户"
+    if scope_key.startswith("group:"):
+        return "当前群聊"
+    if scope_key.startswith("private:user:"):
+        return "当前单聊用户"
+    if scope_key.startswith("card:"):
+        return "角色卡"
+    return "当前作用域"
 
 
 def _message_ids_from_records(records: list[dict[str, str]]) -> set[str]:
@@ -231,3 +307,31 @@ def _trim_text(content: str, max_chars: int) -> str:
     if max_chars <= 3:
         return content[:max_chars]
     return content[: max_chars - 3].rstrip() + "..."
+
+
+def _trim_ordered_lines(lines: list[str], max_chars: int) -> str:
+    selected_lines: list[str] = []
+    total_chars = 0
+    for line in lines:
+        separator_chars = 1 if selected_lines else 0
+        next_total = total_chars + separator_chars + len(line)
+        if next_total <= max_chars:
+            selected_lines.append(line)
+            total_chars = next_total
+            continue
+        if not selected_lines:
+            selected_lines.append(_trim_text(line, max_chars))
+        break
+    return "\n".join(selected_lines).strip()
+
+
+def _unique_texts(values: list[str]) -> tuple[str, ...]:
+    unique_values: list[str] = []
+    seen_values: set[str] = set()
+    for value in values:
+        normalized_value = str(value).strip()
+        if not normalized_value or normalized_value in seen_values:
+            continue
+        unique_values.append(normalized_value)
+        seen_values.add(normalized_value)
+    return tuple(unique_values)

@@ -10,6 +10,7 @@ from nyar_bot.ai.runtime import AiChatFailedError
 from nyar_bot.ai.task_state import AiTaskManager
 from nyar_bot.config import AiConfig
 from nyar_bot.core.context import MessageContext
+from nyar_bot.core.reply_templates import ReplyTemplates
 from nyar_bot.core.services import CommandServices
 
 
@@ -23,6 +24,19 @@ def make_context(content: str = "你好") -> MessageContext:
         content=content,
         clean_content=content,
         message_id="message-1",
+    )
+
+
+def make_group_context(content: str, message_id: str = "group-message") -> MessageContext:
+    return MessageContext(
+        chat_type="group",
+        event_type="test",
+        chat_id="group-1",
+        group_id="group-1",
+        user_id="user-1",
+        content=content,
+        clean_content=content,
+        message_id=message_id,
     )
 
 
@@ -72,6 +86,9 @@ class AiChatServiceTest(unittest.TestCase):
     def setUp(self):
         self.temp_directory = tempfile.TemporaryDirectory()
         self.directory = Path(self.temp_directory.name)
+        self.reply_templates = ReplyTemplates(
+            file_path=self.directory / "missing_reply_templates.json"
+        )
 
     def tearDown(self):
         self.temp_directory.cleanup()
@@ -100,6 +117,7 @@ class AiChatServiceTest(unittest.TestCase):
         )
         return (
             CommandServices(
+                reply_templates=self.reply_templates,
                 ai_config=config,
                 ai_client=ai_client,
                 ai_sensory_memory=sensory_store,
@@ -115,7 +133,11 @@ class AiChatServiceTest(unittest.TestCase):
         action = asyncio.run(
             build_ai_reply_action(
                 make_context(),
-                CommandServices(ai_config=AiConfig(enabled=True), ai_client=client),
+                CommandServices(
+                    reply_templates=self.reply_templates,
+                    ai_config=AiConfig(enabled=True),
+                    ai_client=client,
+                ),
             )
         )
 
@@ -129,7 +151,11 @@ class AiChatServiceTest(unittest.TestCase):
         action = asyncio.run(
             build_ai_reply_action(
                 make_context(),
-                CommandServices(ai_config=AiConfig(enabled=True), ai_client=client),
+                CommandServices(
+                    reply_templates=self.reply_templates,
+                    ai_config=AiConfig(enabled=True),
+                    ai_client=client,
+                ),
             )
         )
 
@@ -159,6 +185,7 @@ class AiChatServiceTest(unittest.TestCase):
         services, sensory_store, short_term_store = self.make_memory_services(
             ai_client=client,
         )
+        sensory_store.append_context(make_group_context("不应进入私聊的群聊消息"))
         sensory_store.append(
             {
                 "role": "user",
@@ -185,6 +212,7 @@ class AiChatServiceTest(unittest.TestCase):
         self.assertEqual(action.content, "你好，我是本地 AI。")
         self.assertEqual(client.messages[0].role, "system")
         self.assertIn("上一条普通消息", client.messages[0].content)
+        self.assertNotIn("不应进入私聊的群聊消息", client.messages[0].content)
         self.assertNotIn("message-1", client.messages[0].content)
         self.assertIn("当前消息：介绍一下你自己", client.messages[-1].content)
         short_entries = short_term_store.recent()
@@ -196,6 +224,7 @@ class AiChatServiceTest(unittest.TestCase):
         ticket = task_manager.begin(make_context("running"), timeout_seconds=300)
         runtime = FakeAiRuntime()
         services = CommandServices(
+            reply_templates=self.reply_templates,
             ai_config=AiConfig(enabled=True),
             ai_runtime=runtime,
             ai_task_manager=task_manager,
@@ -211,6 +240,7 @@ class AiChatServiceTest(unittest.TestCase):
         task_manager = AiTaskManager()
         runtime = FakeAiRuntime(error=AiChatFailedError("boom"))
         services = CommandServices(
+            reply_templates=self.reply_templates,
             ai_config=AiConfig(enabled=True),
             ai_runtime=runtime,
             ai_task_manager=task_manager,

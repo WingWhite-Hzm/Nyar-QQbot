@@ -195,6 +195,13 @@ python tools\test_llama_chat.py --backend api --base-url "https://api.example.co
     "timeout_seconds": 300,
     "temperature": 0.7,
     "max_tokens": 512,
+    "top_p": 0.95,
+    "top_k": 40,
+    "min_p": 0.05,
+    "repeat_penalty": 1.05,
+    "prompt_context_safety_tokens": 768,
+    "prompt_chars_per_token": 2,
+    "prompt_memory_min_chars": 1200,
     "auto_start_server": true,
     "server_path": "llama.cpp/llama-server.exe",
     "model_path": "E:/Model/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf",
@@ -224,14 +231,34 @@ python tools\test_llama_chat.py --backend api --base-url "https://api.example.co
     "short_term_memory_prompt_recent_entries": 4,
     "short_term_memory_compact_recent_entries": 12,
     "short_term_memory_summary_max_chars": 1200,
+    "rolling_memory_backend": "json",
+    "long_term_memory_backend": "json",
     "long_term_memory_path": "data/ai_memory/long_term_memory.json",
+    "long_term_memory_prompt_entries": 6,
     "long_term_memory_prompt_chars": 6000,
+    "long_term_memory_candidate_enabled": true,
+    "long_term_memory_candidate_path": "data/ai_memory/long_term_candidates.json",
+    "long_term_memory_auto_review_enabled": true,
+    "long_term_memory_review_batch_entries": 20,
+    "long_term_memory_compaction_enabled": false,
+    "long_term_memory_compaction_max_entries_per_scope": 80,
+    "long_term_memory_compaction_max_chars_per_scope": 12000,
+    "long_term_memory_compaction_batch_scopes": 8,
+    "memory_sqlite_path": "data/ai_memory/memory.sqlite3",
+    "memory_sqlite_timeout_seconds": 5,
     "memory_maintenance_enabled": true,
+    "memory_maintenance_state_backend": "json",
     "memory_maintenance_state_path": "data/ai_memory/maintenance_state.json",
     "memory_maintenance_interval_seconds": 120,
     "memory_maintenance_idle_seconds": 60,
     "memory_maintenance_batch_entries": 30,
     "memory_maintenance_min_entries": 3,
+    "memory_model_extraction_enabled": false,
+    "memory_model_extraction_prompt_path": "resources/prompts/memory_extraction.md",
+    "memory_model_extraction_prompt_chars": 6000,
+    "memory_model_extraction_max_candidates": 8,
+    "memory_model_extraction_temperature": 0.1,
+    "memory_model_extraction_max_tokens": 700,
     "strip_reasoning": true
   }
 }
@@ -253,7 +280,7 @@ python tools\test_llama_chat.py --backend api --base-url "https://api.example.co
 }
 ```
 
-`api_key` 可直接写入本地 `config.json`，但更推荐使用 `api_key_env` 从环境变量读取。`api_key_header` 和 `api_key_prefix` 默认生成 `Authorization: Bearer <key>`；如果服务端不支持 `/v1/models`，将 `check_models` 设为 `false` 可以跳过模型列表探测，直接发起聊天请求。
+`temperature`、`top_p`、`top_k`、`min_p` 和 `repeat_penalty` 会随聊天请求一起发送给模型服务；`top_k`、`min_p`、`repeat_penalty` 是 llama.cpp 常用采样参数，外部 API 如果不支持，可在 `config.json` 中设为 `null` 跳过发送。`api_key` 可直接写入本地 `config.json`，但更推荐使用 `api_key_env` 从环境变量读取。`api_key_header` 和 `api_key_prefix` 默认生成 `Authorization: Bearer <key>`；如果服务端不支持 `/v1/models`，将 `check_models` 设为 `false` 可以跳过模型列表探测，直接发起聊天请求。
 
 AI 提示内容分为四层：
 
@@ -261,13 +288,19 @@ AI 提示内容分为四层：
 - 静态记忆：默认读取 `resources/prompts/static_memory.md`，适合放长期稳定、由维护者手动编辑的设定。
 - 感觉记忆：默认保存在 `data/ai_memory/sensory_memory.json`，AI 启用时每次收到非重复消息都会滚动写入；命令成功执行后也会写入一条事件摘要，例如骰点、检定、角色卡变更等结果。`.ai` 命令文本不重复写入感觉记忆，触发 `.ai` 回复时只读取最近若干条，并排除已进入短时记忆的同轮消息。
 - 短时记忆：默认保存在 `data/ai_memory/short_term_memory.json`，每次 AI 成功回复后记录本轮用户提示词和 AI 回复；超过存储上限时会把较早内容压缩成摘要，保留最近若干条原文。
-- 长时记忆：默认保存在 `data/ai_memory/long_term_memory.json`，当前先作为预留读取层；后续会从短时记忆中提取重要内容并压缩合并。
+- 长时记忆：默认保存在 `data/ai_memory/long_term_memory.json`，回复时会读取 `global` 和当前聊天域允许的作用域，并在这些安全候选内做小规模相关性排序。检索会综合正文关键词、推断分类、`category`、`tags`、`importance`、`visibility` 和当前聊天域优先级；`private_only` 条目只允许从私聊用户作用域读取。后台整理会把明显包含“记住、长期、偏好、设定、约定”等信号的消息写入候选池；开启 `long_term_memory_auto_review_enabled` 后，程序会把明确的新候选追加进正式长时记忆，把重复候选标为 `duplicate`，把过短信号标为 `rejected`，把“改为、取消、不再”等疑似冲突候选标为 `needs_review` 留待后续人工或更强规则处理。正式长时记忆支持结构化条目，写入时会保留 `category`、`tags`、`visibility` 和 `importance`，旧版整段 `content` 仍可读取。`long_term_memory_compaction_enabled` 默认关闭；开启后，后台整理只会检查本轮涉及的作用域，先做确定性去重和保守摘要压缩，避免长期运行时同一作用域不断膨胀。需要切换到 SQLite 时，先运行 `python tools\migrate_long_term_memory_to_sqlite.py`，再把 `long_term_memory_backend` 改为 `sqlite`。
 
 AI 记忆会用 `U-xxxx`、`G-xxxx` 这类内部短标识区分用户和群聊域，不会在 prompt 中直接暴露 OpenID。回复时应优先使用用户昵称；没有昵称时使用“你”“这位用户”等自然称呼，不使用内部标识称呼用户。
 
-为了降低多轮对话后的重复和上下文挤占，prompt 组装会根据 `ctx_size`、`max_tokens` 和安全余量估算动态记忆预算；短时记忆和感觉记忆之间会按 `message_id` 去重。短时记忆进入 prompt 前会先压缩较早轮次，并由 `short_term_memory_prompt_recent_entries` 控制最近保留原文的条数。
+当前已抽出统一的记忆数据访问层，感觉记忆和短时记忆默认使用 JSON 文件读写；设置 `rolling_memory_backend="sqlite"` 后，这两类滚动记忆会改写入 `memory_sqlite_path` 指向的 SQLite 数据库。`memory_maintenance_state_backend="sqlite"` 会把后台维护进度也写入同一个 SQLite 数据库。SQLite 已准备懒连接、基础表结构和可测试的仓储实现，覆盖滚动记忆、长时记忆条目、长时记忆候选、来源记录和维护进度。`long_term_memory_backend="sqlite"` 时，长时记忆会改从同一个 SQLite 数据库读写；这些配置默认关闭，不会在 Bot 启动时主动迁移 JSON 数据。切换前先运行 `python tools\validate_sqlite_memory_switch.py` 做非破坏性验证，它会把当前 JSON 记忆迁移到临时 SQLite 并比对读回结果；需要保留验证库时可加 `--keep-database`。迁移现有 JSON 记忆可运行 `python tools\migrate_ai_memory_to_sqlite.py`，确认输出后再把需要的后端配置改为 `sqlite`；切换后可运行 `python tools\validate_sqlite_memory_switch.py --database data\ai_memory\memory.sqlite3 --use-existing-database` 只读验证正式 SQLite 库，不会清库或重迁移。仅迁移长时记忆也可继续使用 `python tools\migrate_long_term_memory_to_sqlite.py`。跨域长时记忆目前只默认允许 `global`，其他跨域内容后续应通过 `visibility` 等显式元数据控制。
 
-AI 启用且 `memory_maintenance_enabled=true` 时，Bot 会在主进程内启动一个异步后台任务。该任务每隔 `memory_maintenance_interval_seconds` 检查一次；如果最近 `memory_maintenance_idle_seconds` 内没有收到新消息，就读取未处理的感觉记忆，按 `memory_maintenance_batch_entries` 分批生成本地摘要并写入短时记忆。当前后台整理不调用模型，只做确定性压缩；AI 前台回复会持有任务锁，后续若把后台摘要升级为 LLM 总结，可复用同一锁避免并发推理。
+本地记忆维护工具入口是 `tools\inspect_ai_memory.py`，用于后续独立窗口或 `localhost` 可视化维护工具的接口验证；它不是 QQ 命令。常用只读命令：`python tools\inspect_ai_memory.py overview` 查看总览，`python tools\inspect_ai_memory.py export --output data\ai_memory\backup.json` 导出维护快照，`python tools\inspect_ai_memory.py restore --input data\ai_memory\backup.json` 预览恢复计划，`python tools\inspect_ai_memory.py scopes` 列出长时记忆作用域，`python tools\inspect_ai_memory.py show --scope group:群号` 查看单个作用域，`python tools\inspect_ai_memory.py candidates --status pending --query 偏好` 查看并筛选候选池，`python tools\inspect_ai_memory.py conflicts` 预览候选与旧记忆的冲突，`python tools\inspect_ai_memory.py review-preview` 预览候选审核决策，`python tools\inspect_ai_memory.py compact-preview --scope group:群号` 预览压缩结果。候选列表会显示稳定短 ID，后续写入命令可优先使用 `--id`，避免筛选条件变化导致序号误选。半写入命令都需要显式添加 `--yes`：`restore --input 快照 --yes` 会替换快照中包含的长时记忆作用域，`restore --input 快照 --include-candidates --yes` 会追加恢复候选，`restore --input 快照 --replace-candidates --yes` 会先清空当前候选池再恢复候选，`review-apply` 会执行一批 pending 候选审核，`candidate-status --id 候选ID --status rejected` 可手动修改候选状态，`candidate-promote --id 候选ID` 可把候选提升为正式长时记忆，`compact-apply --scope 作用域` 会写回压缩结果。加 `--format json` 可以输出结构化 JSON，便于后续接入图形界面或本地 HTTP 服务。
+
+本地可视化维护页面入口是 `tools\serve_ai_memory.py`，默认监听 `127.0.0.1:8765`，避开 llama.cpp 常用的 `8080/8081`。启动命令：`python tools\serve_ai_memory.py`，浏览器打开 `http://127.0.0.1:8765/`。如端口被占用，可改用 `python tools\serve_ai_memory.py --port 8766`。页面复用同一套 `MemoryDebugService`，当前支持总览、作用域查看、候选池筛选、冲突预览、候选审核、候选接收/拒绝、长时记忆压缩和维护快照导出；写入操作会在页面中二次确认，并由 API 要求 `confirm=true`。
+
+为了降低多轮对话后的重复和上下文挤占，prompt 组装会根据 `ctx_size`、`max_tokens`、`prompt_context_safety_tokens`、`prompt_chars_per_token` 和 `prompt_memory_min_chars` 估算动态记忆预算；预算不足时按“长时记忆 -> 短时记忆 -> 感觉记忆”的顺序逐层降级，始终优先保留系统规则、静态记忆和当前消息。短时记忆和感觉记忆之间会按 `message_id` 去重。短时记忆进入 prompt 前会先压缩较早轮次，并由 `short_term_memory_prompt_recent_entries` 控制最近保留原文的条数。
+
+AI 启用且 `memory_maintenance_enabled=true` 时，Bot 会在主进程内启动一个异步后台任务。该任务每隔 `memory_maintenance_interval_seconds` 检查一次；如果最近 `memory_maintenance_idle_seconds` 内没有收到新消息，就读取未处理的感觉记忆，按 `memory_maintenance_batch_entries` 分批整理并写入短时记忆。默认 `memory_model_extraction_enabled=false`，后台只做本地确定性摘要和规则候选；开启后会复用模型 API 生成短时摘要和结构化长时记忆候选，但候选仍只进入候选池，正式写库继续由程序规则审核执行。模型整理提示词默认读取 `resources/prompts/memory_extraction.md`，可通过 `memory_model_extraction_prompt_path` 改成其他 Markdown 文件；模板支持 `{{allowed_scope_keys}}`、`{{memory_records}}`、`{{max_candidates}}` 三个占位符。模型整理失败时会自动回退本地规则；后台整理和前台 AI 回复共用任务锁，避免并发推理抢占。
 
 ## 测试
 

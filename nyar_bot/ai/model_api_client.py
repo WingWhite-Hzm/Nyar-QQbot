@@ -34,6 +34,10 @@ class ModelApiChatConfig:
     timeout_seconds: float = 300.0
     temperature: float = 0.7
     max_tokens: int = 512
+    top_p: float | None = 0.95
+    top_k: int | None = 40
+    min_p: float | None = 0.05
+    repeat_penalty: float | None = 1.05
     strip_reasoning: bool = True
     api_key: str = ""
     api_key_env: str = ""
@@ -61,6 +65,10 @@ class ModelApiChatConfig:
             timeout_seconds=config.timeout_seconds,
             temperature=config.temperature,
             max_tokens=config.max_tokens,
+            top_p=config.top_p,
+            top_k=config.top_k,
+            min_p=config.min_p,
+            repeat_penalty=config.repeat_penalty,
             strip_reasoning=config.strip_reasoning,
             api_key=config.api_key,
             api_key_env=config.api_key_env,
@@ -91,6 +99,15 @@ class ModelApiClient:
             "max_tokens": self.config.max_tokens if max_tokens is None else max_tokens,
             "stream": False,
         }
+        # llama.cpp 会读取这些采样参数；设为 None 时跳过，便于兼容不支持的外部 API。
+        for name, value in {
+            "top_p": self.config.top_p,
+            "top_k": self.config.top_k,
+            "min_p": self.config.min_p,
+            "repeat_penalty": self.config.repeat_penalty,
+        }.items():
+            if value is not None:
+                payload[name] = value
         data = self._post_json("chat/completions", payload)
 
         try:

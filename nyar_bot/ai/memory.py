@@ -4,14 +4,27 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
 
+from nyar_bot.ai.memory_repository import (
+    JsonRollingMemoryRepository,
+    LazySqliteMemoryConnectionFactory,
+    MemoryRecord,
+    MemoryRepositoryError,
+    RollingMemoryRepository,
+    SqliteMemoryConnectionSettings,
+    SqliteRollingMemoryRepository,
+)
+from nyar_bot.config import AiConfig
 from nyar_bot.core.context import MessageContext
-from nyar_bot.storage.json_store import JsonStore
 
 
 GLOBAL_MEMORY_KEY = "global"
 INTERNAL_USER_PREFIX = "U"
 INTERNAL_GROUP_PREFIX = "G"
 INTERNAL_PRIVATE_PREFIX = "P"
+PRIVATE_USER_SCOPE_PREFIX = "private:user"
+GROUP_SCOPE_PREFIX = "group"
+GROUP_USER_SCOPE_PREFIX = "group_user"
+CARD_SCOPE_PREFIX = "card"
 SHORT_TERM_SUMMARY_ROLE = "summary"
 DEFAULT_SHORT_TERM_PROMPT_RECENT_ENTRIES = 4
 DEFAULT_SHORT_TERM_COMPACT_RECENT_ENTRIES = 12
@@ -42,13 +55,14 @@ class RollingMemoryStore:
         *,
         max_entries: int,
         max_chars: int,
+        repository: RollingMemoryRepository | None = None,
     ):
         if max_entries <= 0:
             raise ValueError("记忆条数上限必须大于 0")
         if max_chars <= 0:
             raise ValueError("记忆字符上限必须大于 0")
 
-        self.store = JsonStore(file_path)
+        self.repository = repository or JsonRollingMemoryRepository(file_path)
         self.max_entries = max_entries
         self.max_chars = max_chars
 
@@ -64,15 +78,10 @@ class RollingMemoryStore:
         if not normalized_records:
             return
 
-        with self.store.locked():
-            data = self.store.load()
-            entries = data.get("entries", [])
-            if not isinstance(entries, list):
-                raise MemoryStoreError(f"记忆文件 entries 必须是列表：{self.store.file_path}")
-
-            entries.extend(normalized_records)
-            data["entries"] = self._trim(entries)
-            self.store.save(data)
+        try:
+            self.repository.append_many(normalized_records, trim=self._trim)
+        except MemoryRepositoryError as error:
+            raise MemoryStoreError(str(error)) from error
 
     def recent(
         self,
@@ -80,19 +89,19 @@ class RollingMemoryStore:
         limit: int | None = None,
         exclude_message_id: str = "",
         exclude_message_ids: Iterable[str] | None = None,
-    ) -> list[dict[str, str]]:
-        with self.store.locked():
-            data = self.store.load()
-            entries = data.get("entries", [])
-            if not isinstance(entries, list):
-                raise MemoryStoreError(f"记忆文件 entries 必须是列表：{self.store.file_path}")
+        allowed_scope_keys: Iterable[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        try:
+            entries = self.repository.list_records()
+        except MemoryRepositoryError as error:
+            raise MemoryStoreError(str(error)) from error
 
-            normalized_entries = [
-                normalized
-                for entry in entries
-                if isinstance(entry, dict)
-                if (normalized := self._normalize_record(entry)) is not None
-            ]
+        normalized_entries = [
+            normalized
+            for entry in entries
+            if isinstance(entry, dict)
+            if (normalized := self._normalize_record(entry)) is not None
+        ]
         excluded_ids = {
             normalized_id
             for message_id in (exclude_message_ids or [])
@@ -106,6 +115,15 @@ class RollingMemoryStore:
                 for entry in normalized_entries
                 if entry.get("message_id", "") not in excluded_ids
             ]
+        if allowed_scope_keys is not None:
+            allowed_scopes = _normalize_scope_key_set(allowed_scope_keys)
+            if not allowed_scopes:
+                return []
+            normalized_entries = [
+                entry
+                for entry in normalized_entries
+                if allowed_scopes.intersection(memory_scope_keys_from_record(entry))
+            ]
 
         if limit is None or limit <= 0:
             return normalized_entries
@@ -117,6 +135,7 @@ class RollingMemoryStore:
         limit: int,
         exclude_message_id: str = "",
         exclude_message_ids: Iterable[str] | None = None,
+        allowed_scope_keys: Iterable[str] | None = None,
         max_chars: int | None = None,
     ) -> str:
         return render_memory_records(
@@ -124,21 +143,26 @@ class RollingMemoryStore:
                 limit=limit,
                 exclude_message_id=exclude_message_id,
                 exclude_message_ids=exclude_message_ids,
+                allowed_scope_keys=allowed_scope_keys,
             ),
             max_chars=max_chars,
         )
 
-    def _trim(self, entries: list[dict[str, str]]) -> list[dict[str, str]]:
+    def _trim(self, entries: list[MemoryRecord]) -> list[MemoryRecord]:
         trimmed = entries[-self.max_entries :]
         while trimmed and _records_char_count(trimmed) > self.max_chars:
             trimmed = trimmed[1:]
         return trimmed
 
     @staticmethod
-    def _normalize_record(record: dict[str, Any]) -> dict[str, str] | None:
+    def _normalize_record(record: dict[str, Any]) -> MemoryRecord | None:
         content = str(record.get("content", "")).strip()
         if not content:
             return None
+        scope_keys = memory_scope_keys_from_record(record)
+        primary_scope = str(record.get("scope_key", "")).strip()
+        if not primary_scope and scope_keys:
+            primary_scope = scope_keys[0]
 
         return {
             "role": _normalize_role(record.get("role", "user")),
@@ -157,6 +181,8 @@ class RollingMemoryStore:
             or chat_ref_from_record(record),
             "chat_label": str(record.get("chat_label", "")).strip()
             or chat_label_from_record(record),
+            "scope_key": primary_scope,
+            "scope_keys": list(scope_keys),
             "message_id": str(record.get("message_id", "")).strip(),
             "timestamp": str(record.get("timestamp", "")).strip() or _now_text(),
         }
@@ -200,11 +226,13 @@ class ShortTermMemoryStore(RollingMemoryStore):
         max_chars: int,
         compact_recent_entries: int = DEFAULT_SHORT_TERM_COMPACT_RECENT_ENTRIES,
         summary_max_chars: int = DEFAULT_SHORT_TERM_SUMMARY_MAX_CHARS,
+        repository: RollingMemoryRepository | None = None,
     ):
         super().__init__(
             file_path,
             max_entries=max_entries,
             max_chars=max_chars,
+            repository=repository,
         )
         if compact_recent_entries <= 0:
             raise ValueError("短时记忆压缩保留条数必须大于 0")
@@ -221,6 +249,7 @@ class ShortTermMemoryStore(RollingMemoryStore):
         reply: str,
         identity: MemoryIdentity | None = None,
     ) -> None:
+        scope_keys = memory_scope_keys_from_context(context)
         self.append_many(
             [
                 memory_record_from_context(
@@ -238,6 +267,8 @@ class ShortTermMemoryStore(RollingMemoryStore):
                     **memory_identity_to_record(
                         identity or memory_identity_from_context(context)
                     ),
+                    "scope_key": _first_scope_key(scope_keys),
+                    "scope_keys": list(scope_keys),
                     "message_id": context.message_id,
                     "timestamp": context.timestamp or _now_text(),
                 },
@@ -250,9 +281,13 @@ class ShortTermMemoryStore(RollingMemoryStore):
         limit: int,
         max_chars: int | None = None,
         recent_entries: int = DEFAULT_SHORT_TERM_PROMPT_RECENT_ENTRIES,
+        allowed_scope_keys: Iterable[str] | None = None,
     ) -> str:
         """渲染给 prompt 的短时记忆；较早内容先压缩，避免原文反复挤占上下文。"""
-        records = self.recent(limit=limit)
+        records = self.recent(
+            limit=limit,
+            allowed_scope_keys=allowed_scope_keys,
+        )
         compressed_records = compress_short_term_records(
             records,
             recent_entries=recent_entries,
@@ -261,9 +296,12 @@ class ShortTermMemoryStore(RollingMemoryStore):
         )
         return render_memory_records(compressed_records, max_chars=max_chars)
 
-    def _trim(self, entries: list[dict[str, str]]) -> list[dict[str, str]]:
+    def _trim(self, entries: list[MemoryRecord]) -> list[MemoryRecord]:
         if len(entries) <= self.max_entries and _records_char_count(entries) <= self.max_chars:
             return entries
+        if not _records_have_single_primary_scope(entries):
+            # 不跨聊天域压缩，避免把不同群聊或私聊合成同一条摘要。
+            return super()._trim(entries)
 
         compressed_entries = compress_short_term_records(
             entries,
@@ -276,6 +314,53 @@ class ShortTermMemoryStore(RollingMemoryStore):
             max_entries=self.max_entries,
             max_chars=self.max_chars,
         )
+
+
+def build_sensory_memory_store(config: AiConfig) -> SensoryMemoryStore:
+    """按配置创建感觉记忆；SQLite 仅在 rolling_memory_backend=sqlite 时启用。"""
+    return SensoryMemoryStore(
+        config.sensory_memory_path,
+        max_entries=config.sensory_memory_max_entries,
+        max_chars=config.sensory_memory_max_chars,
+        repository=rolling_memory_repository_from_config(
+            config,
+            layer="sensory",
+            file_path=config.sensory_memory_path,
+        ),
+    )
+
+
+def build_short_term_memory_store(config: AiConfig) -> ShortTermMemoryStore:
+    """按配置创建短时记忆；与感觉记忆共享滚动仓储后端配置。"""
+    return ShortTermMemoryStore(
+        config.short_term_memory_path,
+        max_entries=config.short_term_memory_max_entries,
+        max_chars=config.short_term_memory_max_chars,
+        compact_recent_entries=config.short_term_memory_compact_recent_entries,
+        summary_max_chars=config.short_term_memory_summary_max_chars,
+        repository=rolling_memory_repository_from_config(
+            config,
+            layer="short_term",
+            file_path=config.short_term_memory_path,
+        ),
+    )
+
+
+def rolling_memory_repository_from_config(
+    config: AiConfig,
+    *,
+    layer: str,
+    file_path: str | Path,
+) -> RollingMemoryRepository:
+    """创建滚动记忆仓储；保留 file_path 以便 JSON 后端继续使用原文件。"""
+    if config.rolling_memory_backend == "sqlite":
+        return SqliteRollingMemoryRepository(
+            LazySqliteMemoryConnectionFactory(
+                SqliteMemoryConnectionSettings.from_ai_config(config)
+            ),
+            layer=layer,
+        )
+    return JsonRollingMemoryRepository(file_path)
 
 
 def compress_short_term_records(
@@ -324,9 +409,10 @@ def memory_record_from_context(
     role: str,
     content: str | None = None,
     identity: MemoryIdentity | None = None,
-) -> dict[str, str]:
+) -> dict[str, Any]:
     """把 QQ 消息上下文打包成可存储的记忆记录。"""
     memory_identity = identity or memory_identity_from_context(context)
+    scope_keys = memory_scope_keys_from_context(context)
     return {
         "role": role,
         "content": context.clean_content if content is None else content,
@@ -334,6 +420,8 @@ def memory_record_from_context(
         "chat_id": context.chat_id,
         "user_id": context.user_id,
         **memory_identity_to_record(memory_identity),
+        "scope_key": scope_keys[0] if scope_keys else "",
+        "scope_keys": list(scope_keys),
         "message_id": context.message_id,
         "timestamp": context.timestamp or _now_text(),
     }
@@ -380,6 +468,8 @@ def _build_short_term_summary_record(
         "display_name_source": "summary",
         "chat_ref": latest_record.get("chat_ref", ""),
         "chat_label": latest_record.get("chat_label", ""),
+        "scope_key": latest_record.get("scope_key", ""),
+        "scope_keys": latest_record.get("scope_keys", []),
         "message_id": f"short-summary:{_stable_hash(summary_text)}",
         "timestamp": latest_record.get("timestamp", "") or _now_text(),
     }
@@ -488,6 +578,67 @@ def memory_identity_from_context(
     )
 
 
+def memory_scope_keys_from_context(context: MessageContext) -> tuple[str, ...]:
+    """返回当前消息可归属的记忆作用域；群聊不会归入用户私聊域。"""
+    if context.is_group_chat():
+        group_id = context.group_id or context.chat_id
+        return _unique_scope_keys(
+            [
+                group_memory_scope_key(group_id),
+                group_user_memory_scope_key(group_id, context.user_id),
+            ]
+        )
+    if context.is_private_chat():
+        user_id = context.user_id or context.private_id or context.chat_id
+        return _unique_scope_keys([private_user_memory_scope_key(user_id)])
+    return ()
+
+
+def allowed_memory_scope_keys_from_context(context: MessageContext) -> tuple[str, ...]:
+    """回复时允许读取的动态记忆作用域。"""
+    return memory_scope_keys_from_context(context)
+
+
+def memory_scope_keys_from_record(record: dict[str, Any]) -> tuple[str, ...]:
+    raw_scope_keys = record.get("scope_keys", [])
+    candidates: list[str] = []
+    if isinstance(raw_scope_keys, str):
+        candidates.extend(raw_scope_keys.replace(",", "|").split("|"))
+    elif isinstance(raw_scope_keys, list | tuple | set):
+        candidates.extend(str(scope_key) for scope_key in raw_scope_keys)
+
+    candidates.append(str(record.get("scope_key", "")).strip())
+    candidates.extend(_derived_memory_scope_keys(record))
+    return _unique_scope_keys(candidates)
+
+
+def primary_memory_scope_key_from_record(record: dict[str, Any]) -> str:
+    return _first_scope_key(memory_scope_keys_from_record(record))
+
+
+def private_user_memory_scope_key(user_id: Any) -> str:
+    normalized_id = _normalize_scope_id(user_id)
+    return f"{PRIVATE_USER_SCOPE_PREFIX}:{normalized_id}" if normalized_id else ""
+
+
+def group_memory_scope_key(group_id: Any) -> str:
+    normalized_id = _normalize_scope_id(group_id)
+    return f"{GROUP_SCOPE_PREFIX}:{normalized_id}" if normalized_id else ""
+
+
+def group_user_memory_scope_key(group_id: Any, user_id: Any) -> str:
+    normalized_group_id = _normalize_scope_id(group_id)
+    normalized_user_id = _normalize_scope_id(user_id)
+    if not normalized_group_id or not normalized_user_id:
+        return ""
+    return f"{GROUP_USER_SCOPE_PREFIX}:{normalized_group_id}:{normalized_user_id}"
+
+
+def card_memory_scope_key(card_id: Any) -> str:
+    normalized_id = _normalize_scope_id(card_id)
+    return f"{CARD_SCOPE_PREFIX}:{normalized_id}" if normalized_id else ""
+
+
 def memory_identity_to_record(identity: MemoryIdentity) -> dict[str, str]:
     return {
         "user_ref": identity.user_ref,
@@ -583,6 +734,61 @@ def _normalize_role(value: Any) -> str:
     if role in {"event", "bot_event", "system_event"}:
         return "event"
     return "user"
+
+
+def _derived_memory_scope_keys(record: dict[str, Any]) -> list[str]:
+    chat_type = str(record.get("chat_type", "")).strip()
+    chat_id = str(record.get("chat_id", "")).strip()
+    user_id = str(record.get("user_id", "")).strip()
+    if chat_type == "group":
+        return [
+            group_memory_scope_key(chat_id),
+            group_user_memory_scope_key(chat_id, user_id),
+        ]
+    if chat_type == "private":
+        return [private_user_memory_scope_key(user_id or chat_id)]
+    return []
+
+
+def _normalize_scope_id(value: Any) -> str:
+    return str(value).strip()
+
+
+def _normalize_scope_key_set(scope_keys: Iterable[str]) -> set[str]:
+    return {
+        normalized_scope
+        for scope_key in scope_keys
+        if (normalized_scope := str(scope_key).strip())
+    }
+
+
+def _unique_scope_keys(scope_keys: Iterable[str]) -> tuple[str, ...]:
+    unique_keys: list[str] = []
+    seen_keys: set[str] = set()
+    for scope_key in scope_keys:
+        normalized_scope = str(scope_key).strip()
+        if not normalized_scope or normalized_scope in seen_keys:
+            continue
+        unique_keys.append(normalized_scope)
+        seen_keys.add(normalized_scope)
+    return tuple(unique_keys)
+
+
+def _first_scope_key(scope_keys: Iterable[str]) -> str:
+    for scope_key in scope_keys:
+        normalized_scope = str(scope_key).strip()
+        if normalized_scope:
+            return normalized_scope
+    return ""
+
+
+def _records_have_single_primary_scope(records: list[dict[str, Any]]) -> bool:
+    scope_keys = {
+        primary_scope
+        for record in records
+        if (primary_scope := primary_memory_scope_key_from_record(record))
+    }
+    return len(scope_keys) <= 1
 
 
 def _records_char_count(records: list[dict[str, str]]) -> int:

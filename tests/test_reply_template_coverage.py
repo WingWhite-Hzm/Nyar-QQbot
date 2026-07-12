@@ -42,6 +42,14 @@ class ReplyTemplateCoverageTest(unittest.TestCase):
 
         self.assertEqual(set(example), set(DEFAULT_REPLY_TEMPLATES))
 
+    def test_default_constructor_uses_builtin_templates_only(self):
+        templates = ReplyTemplates()
+
+        self.assertEqual(
+            templates.render("ai.disabled"),
+            DEFAULT_REPLY_TEMPLATES["ai.disabled"],
+        )
+
     def test_usage_and_error_replies_can_be_overridden(self):
         templates = ReplyTemplates(
             file_path=PROJECT_ROOT / "missing-reply-templates.json",

@@ -65,6 +65,10 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--temperature", type=float, default=0.7)
     parser.add_argument("--max-tokens", type=int, default=256)
+    parser.add_argument("--top-p", type=float, default=0.95)
+    parser.add_argument("--top-k", type=int, default=40)
+    parser.add_argument("--min-p", type=float, default=0.05)
+    parser.add_argument("--repeat-penalty", type=float, default=1.05)
     parser.add_argument("--timeout", type=float, default=180.0)
     parser.add_argument("--start-server", action="store_true", help="临时启动 llama-server。")
     parser.add_argument("--server-path", type=Path, default=DEFAULT_SERVER_PATH)
@@ -100,6 +104,10 @@ def build_ai_config(args: argparse.Namespace) -> AiConfig:
         timeout_seconds=args.timeout,
         temperature=args.temperature,
         max_tokens=args.max_tokens,
+        top_p=args.top_p,
+        top_k=args.top_k,
+        min_p=args.min_p,
+        repeat_penalty=args.repeat_penalty,
         auto_start_server=args.start_server,
         server_path=str(args.server_path),
         model_path=str(args.model_path),

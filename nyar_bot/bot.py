@@ -17,11 +17,27 @@ from nyar_bot.ai.memory import (
     MemoryIdentity,
     SensoryMemoryStore,
     ShortTermMemoryStore,
+    build_sensory_memory_store,
+    build_short_term_memory_store,
     memory_identity_from_context,
 )
 from nyar_bot.ai.chat_service import build_ai_reply_action
 from nyar_bot.ai.chat_state import AiChatStateStore, AiChatTrigger
+from nyar_bot.ai.long_term_memory import (
+    LongTermMemoryCandidateReviewer,
+    LongTermMemoryCompactor,
+)
 from nyar_bot.ai.maintenance import MemoryMaintenanceService, MemoryMaintenanceStateStore
+from nyar_bot.ai.memory_extraction import ModelMemoryExtractor
+from nyar_bot.ai.memory_repository import (
+    JsonLongTermMemoryCandidateRepository,
+    JsonLongTermMemoryRepository,
+    LazySqliteMemoryConnectionFactory,
+    SqliteLongTermMemoryCandidateRepository,
+    SqliteLongTermMemoryRepository,
+    SqliteMaintenanceStateRepository,
+    SqliteMemoryConnectionSettings,
+)
 from nyar_bot.ai.proactive import AiProactiveGroupTracker, build_proactive_context
 from nyar_bot.ai.runtime import AiRuntime
 from nyar_bot.ai.task_state import AiTaskManager
@@ -29,7 +45,8 @@ from nyar_bot.core.action import Action
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.deduplicator import MessageDeduplicator
 from nyar_bot.core.dispatcher import dispatch_message_async
-from nyar_bot.core.reply_templates import DEFAULT_REPLY_TEMPLATES
+from nyar_bot.core.help_catalog import HelpCatalog
+from nyar_bot.core.reply_templates import DEFAULT_REPLY_TEMPLATES, ReplyTemplates
 from nyar_bot.core.services import CommandServices
 from nyar_bot.config import AiConfig
 from nyar_bot.storage.message_recorder import MessageRecorder
@@ -84,6 +101,8 @@ class NyarClient(botpy.Client):
         self.ai_proactive_reply_task: asyncio.Task | None = None
         self.command_services = CommandServices(
             message_recorder=self.message_recorder,
+            reply_templates=ReplyTemplates("reply_templates.json"),
+            help_catalog=HelpCatalog("help_topics.json"),
             ai_config=self.ai_config,
             ai_sensory_memory=self.ai_sensory_memory,
             ai_short_term_memory=self.ai_short_term_memory,
@@ -224,22 +243,12 @@ class NyarClient(botpy.Client):
     def _build_sensory_memory(self) -> SensoryMemoryStore | None:
         if not self.ai_config.enabled:
             return None
-        return SensoryMemoryStore(
-            self.ai_config.sensory_memory_path,
-            max_entries=self.ai_config.sensory_memory_max_entries,
-            max_chars=self.ai_config.sensory_memory_max_chars,
-        )
+        return build_sensory_memory_store(self.ai_config)
 
     def _build_short_term_memory(self) -> ShortTermMemoryStore | None:
         if not self.ai_config.enabled:
             return None
-        return ShortTermMemoryStore(
-            self.ai_config.short_term_memory_path,
-            max_entries=self.ai_config.short_term_memory_max_entries,
-            max_chars=self.ai_config.short_term_memory_max_chars,
-            compact_recent_entries=self.ai_config.short_term_memory_compact_recent_entries,
-            summary_max_chars=self.ai_config.short_term_memory_summary_max_chars,
-        )
+        return build_short_term_memory_store(self.ai_config)
 
     def _build_ai_runtime(self) -> AiRuntime | None:
         if not self.ai_config.enabled:
@@ -381,17 +390,97 @@ class NyarClient(botpy.Client):
             return None
         if self.ai_sensory_memory is None or self.ai_short_term_memory is None:
             return None
+        candidate_repository = self._build_long_term_candidate_repository()
+        long_term_memory_repository = self._build_long_term_memory_repository()
         return MemoryMaintenanceService(
             sensory_store=self.ai_sensory_memory,
             short_term_store=self.ai_short_term_memory,
-            state_store=MemoryMaintenanceStateStore(
-                self.ai_config.memory_maintenance_state_path,
-            ),
+            state_store=self._build_memory_maintenance_state_store(),
             interval_seconds=self.ai_config.memory_maintenance_interval_seconds,
             idle_seconds=self.ai_config.memory_maintenance_idle_seconds,
             batch_entries=self.ai_config.memory_maintenance_batch_entries,
             min_entries=self.ai_config.memory_maintenance_min_entries,
             summary_max_chars=self.ai_config.short_term_memory_summary_max_chars,
+            candidate_repository=candidate_repository,
+            candidate_reviewer=self._build_long_term_candidate_reviewer(
+                candidate_repository,
+                long_term_memory_repository,
+            ),
+            memory_extractor=self._build_memory_extractor(),
+            long_term_compactor=self._build_long_term_memory_compactor(
+                long_term_memory_repository,
+            ),
+        )
+
+    def _build_memory_maintenance_state_store(self) -> MemoryMaintenanceStateStore:
+        if self.ai_config.memory_maintenance_state_backend == "sqlite":
+            return MemoryMaintenanceStateStore(
+                self.ai_config.memory_maintenance_state_path,
+                repository=SqliteMaintenanceStateRepository(
+                    LazySqliteMemoryConnectionFactory(
+                        SqliteMemoryConnectionSettings.from_ai_config(self.ai_config)
+                    )
+                ),
+            )
+        return MemoryMaintenanceStateStore(self.ai_config.memory_maintenance_state_path)
+
+    def _build_long_term_candidate_repository(self):
+        if not self.ai_config.long_term_memory_candidate_enabled:
+            return None
+        if self.ai_config.long_term_memory_backend == "sqlite":
+            return SqliteLongTermMemoryCandidateRepository(
+                LazySqliteMemoryConnectionFactory(
+                    SqliteMemoryConnectionSettings.from_ai_config(self.ai_config)
+                )
+            )
+        return JsonLongTermMemoryCandidateRepository(
+            self.ai_config.long_term_memory_candidate_path
+        )
+
+    def _build_long_term_candidate_reviewer(
+        self,
+        candidate_repository,
+        long_term_memory_repository,
+    ):
+        if candidate_repository is None:
+            return None
+        if not self.ai_config.long_term_memory_auto_review_enabled:
+            return None
+        return LongTermMemoryCandidateReviewer(
+            candidate_repository=candidate_repository,
+            memory_repository=long_term_memory_repository,
+            batch_entries=self.ai_config.long_term_memory_review_batch_entries,
+        )
+
+    def _build_long_term_memory_repository(self):
+        if self.ai_config.long_term_memory_backend == "sqlite":
+            return SqliteLongTermMemoryRepository(
+                LazySqliteMemoryConnectionFactory(
+                    SqliteMemoryConnectionSettings.from_ai_config(self.ai_config)
+                )
+            )
+        return JsonLongTermMemoryRepository(self.ai_config.long_term_memory_path)
+
+    def _build_long_term_memory_compactor(self, long_term_memory_repository):
+        if not self.ai_config.long_term_memory_compaction_enabled:
+            return None
+        return LongTermMemoryCompactor(
+            memory_repository=long_term_memory_repository,
+            max_entries_per_scope=(
+                self.ai_config.long_term_memory_compaction_max_entries_per_scope
+            ),
+            max_chars_per_scope=(
+                self.ai_config.long_term_memory_compaction_max_chars_per_scope
+            ),
+            batch_scopes=self.ai_config.long_term_memory_compaction_batch_scopes,
+        )
+
+    def _build_memory_extractor(self):
+        if not self.ai_config.memory_model_extraction_enabled:
+            return None
+        return ModelMemoryExtractor(
+            config=self.ai_config,
+            task_lock=self.ai_task_lock,
         )
 
     def _start_memory_maintenance(self) -> None:

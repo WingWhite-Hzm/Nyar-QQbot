@@ -183,15 +183,18 @@ class ReplyTemplates:
 
     def __init__(
         self,
-        file_path: str | Path = "reply_templates.json",
+        file_path: str | Path | None = None,
         overrides: dict[str, str] | None = None,
     ):
         self.templates = dict(DEFAULT_REPLY_TEMPLATES)
         # 记录用户实际配置过的 key，便于命令层在“默认模板”和“用户自定义模板”之间做兼容选择。
         self.custom_keys: set[str] = set()
-        path = Path(file_path)
 
-        if path.exists():
+        # 无参构造只使用内置模板，避免单元测试被本地 reply_templates.json 污染；
+        # 真实 Bot 启动时会显式传入外部模板路径。
+        path = Path(file_path) if file_path is not None else None
+
+        if path is not None and path.exists():
             try:
                 data: Any = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as error:

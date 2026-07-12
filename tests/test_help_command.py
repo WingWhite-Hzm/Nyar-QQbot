@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from nyar_bot.commands.help import handle_help_command
-from nyar_bot.core.help_catalog import HelpCatalog, HelpCatalogError
+from nyar_bot.core.help_catalog import DEFAULT_HELP_TOPICS, HelpCatalog, HelpCatalogError
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.reply_templates import ReplyTemplates
 from nyar_bot.core.services import CommandServices
@@ -95,6 +95,11 @@ class HelpCommandTest(unittest.TestCase):
 
         self.assertIn(".r：自定义短说明", summary_actions[0].content)
         self.assertEqual(detail_actions[0].content, "自定义详细说明")
+
+    def test_default_help_catalog_uses_builtin_topics_only(self):
+        catalog = HelpCatalog()
+
+        self.assertEqual(catalog.render_detail("ai"), DEFAULT_HELP_TOPICS["ai"]["detail"])
 
     def test_help_catalog_loads_external_file(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -89,7 +89,7 @@ class PromptBuilderTest(unittest.TestCase):
         self.assertEqual(messages[0].role, "system")
         self.assertIn("系统提示词", messages[0].content)
         self.assertIn("静态记忆：\n静态设定", messages[0].content)
-        self.assertIn("长时记忆：\n长期设定", messages[0].content)
+        self.assertIn("长时记忆：\n- 全局：长期设定", messages[0].content)
         self.assertIn("短时记忆：", messages[0].content)
         self.assertIn("上一轮 AI 回复", messages[0].content)
         self.assertIn("感觉记忆（最近消息）：", messages[0].content)
@@ -160,6 +160,51 @@ class PromptBuilderTest(unittest.TestCase):
         self.assertIn("ordinary message", messages[0].content)
         self.assertNotIn(".ai old prompt", messages[0].content)
 
+    def test_build_messages_reads_long_term_memory_from_allowed_scopes(self):
+        config = AiConfig(
+            system_prompt_path="",
+            system_prompt="system",
+            static_memory_path="",
+            long_term_memory_path=str(self.long_term_memory_path),
+            sensory_memory_path=str(self.sensory_memory_path),
+            short_term_memory_path=str(self.short_term_memory_path),
+        )
+        dynamic_store = DynamicMemoryStore(self.long_term_memory_path)
+        dynamic_store.set_memory(GLOBAL_MEMORY_KEY, "全局骰娘设定")
+        dynamic_store.set_memory("group:group-1", "当前群聊长期设定")
+        dynamic_store.set_memory("private:user-1", "不应泄漏的私聊记忆")
+
+        messages = PromptBuilder(config, dynamic_store=dynamic_store).build_messages(
+            "看看当前设定",
+            allowed_scope_keys=("group:group-1",),
+        )
+
+        self.assertIn("全局：全局骰娘设定", messages[0].content)
+        self.assertIn("当前群聊：当前群聊长期设定", messages[0].content)
+        self.assertNotIn("不应泄漏的私聊记忆", messages[0].content)
+
+    def test_build_messages_ranks_long_term_memory_by_query_relevance(self):
+        config = AiConfig(
+            system_prompt_path="",
+            system_prompt="system",
+            static_memory_path="",
+            long_term_memory_path=str(self.long_term_memory_path),
+            long_term_memory_prompt_entries=1,
+            sensory_memory_path=str(self.sensory_memory_path),
+            short_term_memory_path=str(self.short_term_memory_path),
+        )
+        dynamic_store = DynamicMemoryStore(self.long_term_memory_path)
+        dynamic_store.set_memory(GLOBAL_MEMORY_KEY, "通用骰娘设定")
+        dynamic_store.set_memory("group:group-1", "本群调查员偏好线索整理")
+
+        messages = PromptBuilder(config, dynamic_store=dynamic_store).build_messages(
+            "调查员有什么偏好",
+            allowed_scope_keys=("group:group-1",),
+        )
+
+        self.assertIn("本群调查员偏好线索整理", messages[0].content)
+        self.assertNotIn("通用骰娘设定", messages[0].content)
+
     def test_system_prompt_falls_back_to_inline_config(self):
         config = AiConfig(
             system_prompt_path="",
@@ -184,6 +229,53 @@ class PromptBuilderTest(unittest.TestCase):
         )
 
         self.assertEqual(StaticPromptStore(config).load_static_memory(), "")
+
+    def test_prompt_builder_can_read_long_term_memory_from_sqlite_backend(self):
+        sqlite_path = self.directory / "memory.sqlite3"
+        config = AiConfig(
+            system_prompt_path="",
+            system_prompt="系统提示词",
+            static_memory_path="",
+            long_term_memory_backend="sqlite",
+            long_term_memory_path=str(self.long_term_memory_path),
+            memory_sqlite_path=str(sqlite_path),
+            sensory_memory_path=str(self.sensory_memory_path),
+            short_term_memory_path=str(self.short_term_memory_path),
+        )
+        DynamicMemoryStore.from_config(config).set_memory(
+            GLOBAL_MEMORY_KEY,
+            "SQLite 长时设定",
+        )
+
+        messages = PromptBuilder(config).build_messages("你好")
+
+        self.assertIn("长时记忆：\n- 全局：SQLite 长时设定", messages[0].content)
+
+    def test_sqlite_long_term_memory_uses_allowed_scopes(self):
+        sqlite_path = self.directory / "memory.sqlite3"
+        config = AiConfig(
+            system_prompt_path="",
+            system_prompt="系统提示词",
+            static_memory_path="",
+            long_term_memory_backend="sqlite",
+            long_term_memory_path=str(self.long_term_memory_path),
+            memory_sqlite_path=str(sqlite_path),
+            sensory_memory_path=str(self.sensory_memory_path),
+            short_term_memory_path=str(self.short_term_memory_path),
+        )
+        dynamic_store = DynamicMemoryStore.from_config(config)
+        dynamic_store.set_memory(GLOBAL_MEMORY_KEY, "SQLite 全局设定")
+        dynamic_store.set_memory("group:group-1", "SQLite 群聊设定")
+        dynamic_store.set_memory("private:user-1", "SQLite 私聊秘密")
+
+        messages = PromptBuilder(config).build_messages(
+            "看看当前设定",
+            allowed_scope_keys=("group:group-1",),
+        )
+
+        self.assertIn("SQLite 全局设定", messages[0].content)
+        self.assertIn("SQLite 群聊设定", messages[0].content)
+        self.assertNotIn("SQLite 私聊秘密", messages[0].content)
 
     def test_dynamic_memory_rejects_empty_scope_key(self):
         store = DynamicMemoryStore(self.long_term_memory_path)

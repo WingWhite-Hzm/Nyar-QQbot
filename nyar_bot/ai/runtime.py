@@ -13,6 +13,8 @@ from nyar_bot.ai.memory import (
     MemoryIdentity,
     MemoryStoreError,
     ShortTermMemoryStore,
+    allowed_memory_scope_keys_from_context,
+    build_short_term_memory_store,
     memory_identity_from_context,
 )
 from nyar_bot.ai.prompt_builder import PromptBuildError, PromptBuilder
@@ -132,6 +134,7 @@ class AiRuntime:
                 prompt,
                 exclude_message_id=context.message_id,
                 current_identity=memory_identity,
+                allowed_scope_keys=allowed_memory_scope_keys_from_context(context),
             )
         except (
             OSError,
@@ -162,12 +165,8 @@ class AiRuntime:
         reply: str,
         memory_identity: MemoryIdentity,
     ) -> None:
-        short_term_store = self.short_term_store or ShortTermMemoryStore(
-            self.config.short_term_memory_path,
-            max_entries=self.config.short_term_memory_max_entries,
-            max_chars=self.config.short_term_memory_max_chars,
-            compact_recent_entries=self.config.short_term_memory_compact_recent_entries,
-            summary_max_chars=self.config.short_term_memory_summary_max_chars,
+        short_term_store = self.short_term_store or build_short_term_memory_store(
+            self.config
         )
         short_term_store.append_exchange(
             context,
