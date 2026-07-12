@@ -9,6 +9,7 @@ from nyar_bot.ai.memory_debug import (
 from nyar_bot.ai.memory_repository import (
     JsonLongTermMemoryCandidateRepository,
     JsonLongTermMemoryRepository,
+    JsonRollingMemoryRepository,
     LongTermMemoryCandidate,
     LongTermMemoryEntry,
 )
@@ -25,9 +26,17 @@ class MemoryDebugServiceTest(unittest.TestCase):
         self.candidate_repository = JsonLongTermMemoryCandidateRepository(
             self.directory / "candidates.json"
         )
+        self.sensory_repository = JsonRollingMemoryRepository(
+            self.directory / "sensory.json"
+        )
+        self.short_term_repository = JsonRollingMemoryRepository(
+            self.directory / "short_term.json"
+        )
         self.service = MemoryDebugService(
             long_term_repository=self.memory_repository,
             candidate_repository=self.candidate_repository,
+            sensory_repository=self.sensory_repository,
+            short_term_repository=self.short_term_repository,
         )
 
     def tearDown(self):
@@ -72,6 +81,119 @@ class MemoryDebugServiceTest(unittest.TestCase):
         self.assertEqual(snapshot.scope_key, "group:group-1")
         self.assertEqual(snapshot.entries[0].content, "本群长期设定")
         self.assertEqual(snapshot.char_count, len("本群长期设定"))
+
+    def test_lists_rolling_memory_scopes_by_layer(self):
+        self.sensory_repository.append_many(
+            [
+                {
+                    "role": "user",
+                    "content": "群里的感觉记忆",
+                    "scope_key": "group:group-1",
+                    "scope_keys": ["group:group-1", "group_user:group-1:user-1"],
+                    "timestamp": "2026-07-12T01:00:00+00:00",
+                },
+                {
+                    "role": "user",
+                    "content": "私聊感觉记忆",
+                    "scope_key": "private:user:user-2",
+                    "scope_keys": ["private:user:user-2"],
+                    "timestamp": "2026-07-12T02:00:00+00:00",
+                },
+            ],
+            trim=lambda records: records,
+        )
+
+        summaries = self.service.list_rolling_memory_scopes("sensory")
+        summary_by_scope = {summary.scope_key: summary for summary in summaries}
+
+        self.assertEqual(summary_by_scope["group:group-1"].record_count, 1)
+        self.assertEqual(summary_by_scope["group_user:group-1:user-1"].record_count, 1)
+        self.assertEqual(summary_by_scope["private:user:user-2"].char_count, len("私聊感觉记忆"))
+        self.assertEqual(
+            summary_by_scope["private:user:user-2"].latest_timestamp,
+            "2026-07-12T02:00:00+00:00",
+        )
+
+    def test_short_alias_lists_short_term_rolling_memory(self):
+        self.short_term_repository.append_many(
+            [
+                {
+                    "role": "assistant",
+                    "content": "短时摘要",
+                    "scope_key": "group:group-1",
+                    "scope_keys": ["group:group-1"],
+                    "timestamp": "2026-07-12T03:00:00+00:00",
+                }
+            ],
+            trim=lambda records: records,
+        )
+
+        summaries = self.service.list_rolling_memory_scopes("short")
+
+        self.assertEqual(summaries[0].layer, "short_term")
+        self.assertEqual(summaries[0].scope_key, "group:group-1")
+
+    def test_reads_rolling_memory_scope_with_limit(self):
+        self.sensory_repository.append_many(
+            [
+                {
+                    "role": "user",
+                    "content": "较早记录",
+                    "scope_key": "group:group-1",
+                    "scope_keys": ["group:group-1"],
+                    "timestamp": "2026-07-12T01:00:00+00:00",
+                },
+                {
+                    "role": "event",
+                    "content": "较新记录",
+                    "scope_key": "group:group-1",
+                    "scope_keys": ["group:group-1"],
+                    "timestamp": "2026-07-12T02:00:00+00:00",
+                },
+            ],
+            trim=lambda records: records,
+        )
+
+        snapshot = self.service.get_rolling_memory_scope(
+            "sensory",
+            "group:group-1",
+            limit=1,
+        )
+
+        self.assertEqual(snapshot.total_count, 2)
+        self.assertEqual(len(snapshot.records), 1)
+        self.assertEqual(snapshot.records[0]["content"], "较新记录")
+
+    def test_clears_rolling_memory_scope(self):
+        self.sensory_repository.append_many(
+            [
+                {
+                    "role": "user",
+                    "content": "要清空的群成员记录",
+                    "scope_key": "group:group-1",
+                    "scope_keys": ["group:group-1", "group_user:group-1:user-1"],
+                    "timestamp": "2026-07-12T01:00:00+00:00",
+                },
+                {
+                    "role": "user",
+                    "content": "保留的其它群记录",
+                    "scope_key": "group:group-2",
+                    "scope_keys": ["group:group-2"],
+                    "timestamp": "2026-07-12T02:00:00+00:00",
+                },
+            ],
+            trim=lambda records: records,
+        )
+
+        result = self.service.clear_rolling_memory_scope(
+            "sensory",
+            "group_user:group-1:user-1",
+        )
+
+        remaining_records = self.sensory_repository.list_records()
+        self.assertEqual(result.removed_count, 1)
+        self.assertEqual(result.kept_count, 1)
+        self.assertEqual(remaining_records[0]["content"], "保留的其它群记录")
 
     def test_lists_candidates_by_status(self):
         self.candidate_repository.append_candidates(

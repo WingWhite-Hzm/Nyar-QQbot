@@ -20,16 +20,56 @@ from nyar_bot.ai.long_term_memory import (
 from nyar_bot.ai.memory_repository import (
     JsonLongTermMemoryCandidateRepository,
     JsonLongTermMemoryRepository,
+    JsonRollingMemoryRepository,
     LazySqliteMemoryConnectionFactory,
     LongTermMemoryCandidate,
     LongTermMemoryCandidateRepository,
     LongTermMemoryEntry,
     LongTermMemoryRepository,
+    MemoryRecord,
+    RollingMemoryRepository,
     SqliteLongTermMemoryCandidateRepository,
     SqliteLongTermMemoryRepository,
     SqliteMemoryConnectionSettings,
+    SqliteRollingMemoryRepository,
 )
+from nyar_bot.ai.memory import memory_scope_keys_from_record
 from nyar_bot.config import AiConfig
+
+
+ROLLING_MEMORY_LAYERS = ("sensory", "short_term")
+
+
+@dataclass(frozen=True, slots=True)
+class RollingMemoryScopeSummary:
+    """感觉/短时滚动记忆的作用域概览，供本地维护工具按域导航。"""
+
+    layer: str
+    scope_key: str
+    record_count: int
+    char_count: int
+    latest_timestamp: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class RollingMemoryScopeSnapshot:
+    """单个作用域下的滚动记忆记录快照。"""
+
+    layer: str
+    scope_key: str
+    records: tuple[MemoryRecord, ...]
+    total_count: int
+    char_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class RollingMemoryClearResult:
+    """清空某个作用域滚动记忆后的结果。"""
+
+    layer: str
+    scope_key: str
+    removed_count: int
+    kept_count: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,17 +201,107 @@ class MemoryDebugService:
         *,
         long_term_repository: LongTermMemoryRepository,
         candidate_repository: LongTermMemoryCandidateRepository | None = None,
+        sensory_repository: RollingMemoryRepository | None = None,
+        short_term_repository: RollingMemoryRepository | None = None,
         long_term_compactor: LongTermMemoryCompactor | None = None,
         conflict_detector: LongTermMemoryConflictDetector | None = None,
     ):
         self.long_term_repository = long_term_repository
         self.candidate_repository = candidate_repository
+        self.sensory_repository = sensory_repository
+        self.short_term_repository = short_term_repository
         self.long_term_compactor = long_term_compactor or LongTermMemoryCompactor(
             memory_repository=long_term_repository
         )
         self.conflict_detector = conflict_detector or LongTermMemoryConflictDetector(
             memory_repository=long_term_repository
         )
+
+    def list_rolling_memory_scopes(
+        self,
+        layer: str,
+    ) -> tuple[RollingMemoryScopeSummary, ...]:
+        """按作用域汇总感觉记忆或短时记忆；一个群消息可同时属于群域和群成员域。"""
+        normalized_layer = _normalize_rolling_layer(layer)
+        records = self._rolling_repository(normalized_layer).list_records()
+        grouped_records: dict[str, list[MemoryRecord]] = {}
+        for record in records:
+            for scope_key in memory_scope_keys_from_record(record):
+                grouped_records.setdefault(scope_key, []).append(record)
+
+        summaries: list[RollingMemoryScopeSummary] = []
+        for scope_key in sorted(grouped_records):
+            scope_records = grouped_records[scope_key]
+            summaries.append(
+                RollingMemoryScopeSummary(
+                    layer=normalized_layer,
+                    scope_key=scope_key,
+                    record_count=len(scope_records),
+                    char_count=_record_chars(scope_records),
+                    latest_timestamp=_latest_record_timestamp(scope_records),
+                )
+            )
+        return tuple(summaries)
+
+    def get_rolling_memory_scope(
+        self,
+        layer: str,
+        scope_key: str,
+        *,
+        limit: int | None = 100,
+    ) -> RollingMemoryScopeSnapshot:
+        """读取某个作用域内的感觉/短时记忆记录；limit<=0 时返回全部记录。"""
+        normalized_layer = _normalize_rolling_layer(layer)
+        normalized_scope = _normalize_required_scope_key(scope_key)
+        records = [
+            record
+            for record in self._rolling_repository(normalized_layer).list_records()
+            if normalized_scope in memory_scope_keys_from_record(record)
+        ]
+        limited_records = records
+        if limit is not None and limit > 0:
+            limited_records = records[-limit:]
+        return RollingMemoryScopeSnapshot(
+            layer=normalized_layer,
+            scope_key=normalized_scope,
+            records=tuple(dict(record) for record in limited_records),
+            total_count=len(records),
+            char_count=_record_chars(records),
+        )
+
+    def clear_rolling_memory_scope(
+        self,
+        layer: str,
+        scope_key: str,
+    ) -> RollingMemoryClearResult:
+        """清空某个作用域的感觉/短时记忆；其它作用域记录原样保留。"""
+        normalized_layer = _normalize_rolling_layer(layer)
+        normalized_scope = _normalize_required_scope_key(scope_key)
+        repository = self._rolling_repository(normalized_layer)
+        records = repository.list_records()
+        kept_records = [
+            record
+            for record in records
+            if normalized_scope not in memory_scope_keys_from_record(record)
+        ]
+        repository.replace_records(kept_records, trim=lambda entries: entries)
+        return RollingMemoryClearResult(
+            layer=normalized_layer,
+            scope_key=normalized_scope,
+            removed_count=len(records) - len(kept_records),
+            kept_count=len(kept_records),
+        )
+
+    def _rolling_repository(self, layer: str) -> RollingMemoryRepository:
+        if layer == "sensory":
+            if self.sensory_repository is None:
+                raise ValueError("未启用感觉记忆仓库")
+            return self.sensory_repository
+        if layer == "short_term":
+            if self.short_term_repository is None:
+                raise ValueError("未启用短时记忆仓库")
+            return self.short_term_repository
+        raise ValueError(f"未知滚动记忆层：{layer}")
 
     def list_long_term_scopes(self) -> tuple[LongTermMemoryScopeSummary, ...]:
         """列出已有长时记忆的作用域，作为维护界面的导航入口。"""
@@ -630,8 +760,33 @@ def build_memory_debug_service(config: AiConfig) -> MemoryDebugService:
     return MemoryDebugService(
         long_term_repository=long_term_repository,
         candidate_repository=candidate_repository,
+        sensory_repository=build_rolling_repository(
+            config,
+            layer="sensory",
+            file_path=config.sensory_memory_path,
+        ),
+        short_term_repository=build_rolling_repository(
+            config,
+            layer="short_term",
+            file_path=config.short_term_memory_path,
+        ),
         long_term_compactor=compactor,
     )
+
+
+def build_rolling_repository(
+    config: AiConfig,
+    *,
+    layer: str,
+    file_path: str,
+) -> RollingMemoryRepository:
+    """创建感觉/短时滚动记忆仓库；维护工具只通过仓储接口读写。"""
+    if config.rolling_memory_backend == "sqlite":
+        return SqliteRollingMemoryRepository(
+            _sqlite_connection_factory(config),
+            layer=layer,
+        )
+    return JsonRollingMemoryRepository(file_path)
 
 
 def build_long_term_repository(config: AiConfig) -> LongTermMemoryRepository:
@@ -688,6 +843,36 @@ def _entry_categories(entries: tuple[LongTermMemoryEntry, ...]) -> tuple[str, ..
         categories.append(category)
         seen_categories.add(category)
     return tuple(categories)
+
+
+def _record_chars(records: list[MemoryRecord]) -> int:
+    return sum(len(str(record.get("content", ""))) for record in records)
+
+
+def _latest_record_timestamp(records: list[MemoryRecord]) -> str:
+    latest_timestamp = ""
+    for record in records:
+        timestamp = str(record.get("timestamp", "")).strip()
+        if timestamp and timestamp > latest_timestamp:
+            latest_timestamp = timestamp
+    return latest_timestamp
+
+
+def _normalize_rolling_layer(layer: str) -> str:
+    normalized_layer = str(layer).strip()
+    if normalized_layer == "short":
+        normalized_layer = "short_term"
+    if normalized_layer not in ROLLING_MEMORY_LAYERS:
+        options = "、".join(ROLLING_MEMORY_LAYERS)
+        raise ValueError(f"滚动记忆层必须是以下值之一：{options}")
+    return normalized_layer
+
+
+def _normalize_required_scope_key(scope_key: str) -> str:
+    normalized_scope = str(scope_key).strip()
+    if not normalized_scope:
+        raise ValueError("记忆作用域不能为空")
+    return normalized_scope
 
 
 def _candidate_id(candidate: LongTermMemoryCandidate) -> str:

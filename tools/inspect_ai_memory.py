@@ -76,6 +76,48 @@ def parse_args() -> argparse.Namespace:
     show_parser = subparsers.add_parser("show", help="查看指定作用域的长时记忆。")
     show_parser.add_argument("--scope", required=True, help="记忆作用域 scope_key。")
 
+    rolling_scopes_parser = subparsers.add_parser(
+        "rolling-scopes",
+        help="按域列出感觉记忆或短时记忆。",
+    )
+    rolling_scopes_parser.add_argument(
+        "--layer",
+        choices=("sensory", "short_term", "short"),
+        required=True,
+        help="滚动记忆层：sensory=感觉记忆，short_term=短时记忆。",
+    )
+
+    rolling_show_parser = subparsers.add_parser(
+        "rolling-show",
+        help="查看某个作用域下的感觉记忆或短时记忆。",
+    )
+    rolling_show_parser.add_argument(
+        "--layer",
+        choices=("sensory", "short_term", "short"),
+        required=True,
+        help="滚动记忆层：sensory=感觉记忆，short_term=短时记忆。",
+    )
+    rolling_show_parser.add_argument("--scope", required=True, help="记忆作用域 scope_key。")
+    rolling_show_parser.add_argument(
+        "--limit",
+        type=int,
+        default=100,
+        help="最多显示最近多少条；小于等于 0 表示不限制。",
+    )
+
+    rolling_clear_parser = subparsers.add_parser(
+        "rolling-clear",
+        help="清空某个作用域下的感觉记忆或短时记忆。",
+    )
+    rolling_clear_parser.add_argument(
+        "--layer",
+        choices=("sensory", "short_term", "short"),
+        required=True,
+        help="滚动记忆层：sensory=感觉记忆，short_term=短时记忆。",
+    )
+    rolling_clear_parser.add_argument("--scope", required=True, help="记忆作用域 scope_key。")
+    _add_confirm_argument(rolling_clear_parser)
+
     candidate_parser = subparsers.add_parser(
         "candidates",
         help="查看长时记忆候选池。",
@@ -247,6 +289,23 @@ def _run_command(service: MemoryDebugService, args: argparse.Namespace) -> dict[
         snapshot = service.get_long_term_scope(args.scope)
         return {"scope": asdict(snapshot)}
 
+    if args.command == "rolling-scopes":
+        scopes = service.list_rolling_memory_scopes(args.layer)
+        return {"scopes": [asdict(summary) for summary in scopes]}
+
+    if args.command == "rolling-show":
+        snapshot = service.get_rolling_memory_scope(
+            args.layer,
+            args.scope,
+            limit=_normalize_limit(args.limit),
+        )
+        return {"scope": asdict(snapshot)}
+
+    if args.command == "rolling-clear":
+        _require_confirm(args)
+        result = service.clear_rolling_memory_scope(args.layer, args.scope)
+        return {"result": asdict(result)}
+
     if args.command == "candidates":
         status = None if args.status == "all" else args.status
         limit = None if args.limit <= 0 else args.limit
@@ -343,6 +402,12 @@ def _print_text(payload: dict[str, Any], command: str) -> None:
         _print_scopes(payload["scopes"])
     elif command == "show":
         _print_scope(payload["scope"])
+    elif command == "rolling-scopes":
+        _print_rolling_scopes(payload["scopes"])
+    elif command == "rolling-show":
+        _print_rolling_scope(payload["scope"])
+    elif command == "rolling-clear":
+        _print_rolling_clear_result(payload["result"])
     elif command == "candidates":
         _print_candidates(payload["candidates"])
     elif command == "conflicts":
@@ -482,6 +547,43 @@ def _print_scope(scope: dict[str, Any]) -> None:
     )
     for index, entry in enumerate(scope["entries"], start=1):
         _print_entry(index, entry)
+
+
+def _print_rolling_scopes(scopes: list[dict[str, Any]]) -> None:
+    if not scopes:
+        print("没有找到该层滚动记忆作用域。")
+        return
+    for scope in scopes:
+        latest_timestamp = scope.get("latest_timestamp") or "无时间"
+        print(
+            f"{scope['scope_key']}："
+            f"{scope['record_count']} 条，"
+            f"{scope['char_count']} 字符，"
+            f"最近时间：{latest_timestamp}"
+        )
+
+
+def _print_rolling_scope(scope: dict[str, Any]) -> None:
+    print(
+        f"{scope['layer']} 作用域 {scope['scope_key']}："
+        f"显示 {len(scope['records'])}/{scope['total_count']} 条，"
+        f"{scope['char_count']} 字符"
+    )
+    for index, record in enumerate(scope["records"], start=1):
+        timestamp = record.get("timestamp") or "无时间"
+        role = record.get("role") or "unknown"
+        name = record.get("display_name") or record.get("user_ref") or "unknown"
+        message_id = record.get("message_id") or ""
+        print(f"{index}. [{timestamp}] {role} {name} msg={message_id}")
+        print(f"   {record.get('content', '')}")
+
+
+def _print_rolling_clear_result(result: dict[str, Any]) -> None:
+    print(
+        f"滚动记忆已清空：layer={result['layer']}，"
+        f"scope={result['scope_key']}，"
+        f"删除 {result['removed_count']} 条，保留 {result['kept_count']} 条"
+    )
 
 
 def _print_candidates(candidates: list[dict[str, Any]]) -> None:

@@ -19,10 +19,11 @@ def make_group_context(
     message_id: str,
     is_from_bot: bool = False,
     content: str = "普通消息",
+    is_at: bool = False,
 ) -> MessageContext:
     return MessageContext(
         chat_type="group",
-        event_type="group_message_create",
+        event_type="group_at_message_create" if is_at else "group_message_create",
         chat_id="group-1",
         group_id="group-1",
         user_id="member-1",
@@ -30,6 +31,7 @@ def make_group_context(
         clean_content=content,
         message_id=message_id,
         is_from_bot=is_from_bot,
+        is_at=is_at,
     )
 
 
@@ -184,6 +186,55 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
             )
             client.ai_sensory_memory.append_context.assert_called_once_with(
                 context,
+                identity=ANY,
+            )
+            client.ai_sensory_memory.append_event.assert_not_called()
+
+    async def test_group_at_non_command_triggers_ai_reply_after_ai_enabled(self):
+        class FakeRuntime:
+            def __init__(self):
+                self.prompt = ""
+
+            async def chat_async(self, context, prompt):
+                self.prompt = prompt
+                return SimpleNamespace(reply="AT 触发回复")
+
+        client = self.make_client()
+        with tempfile.TemporaryDirectory() as temp_directory:
+            state_store = AiChatStateStore(Path(temp_directory) / "state.json")
+            runtime = FakeRuntime()
+            client.command_services = CommandServices(
+                message_recorder=client.message_recorder,
+                ai_config=AiConfig(enabled=True),
+                ai_runtime=runtime,
+                ai_chat_state_store=state_store,
+                ai_chat_trigger=AiChatTrigger(state_store, keywords=("奈亚子",)),
+            )
+            client.ai_sensory_memory = Mock()
+            api = AsyncMock()
+
+            enable_context = make_group_context("message-1", content=".ai on")
+            await client._handle_message(api, enable_context)
+            self.assertTrue(state_store.is_enabled(enable_context))
+
+            api.reset_mock()
+            client.ai_sensory_memory.reset_mock()
+            at_context = make_group_context(
+                "message-2",
+                content="在吗",
+                is_at=True,
+            )
+
+            await client._handle_message(api, at_context)
+
+            self.assertEqual(runtime.prompt, "在吗")
+            api.post_group_message.assert_awaited_once()
+            self.assertEqual(
+                api.post_group_message.await_args.kwargs["content"],
+                "AT 触发回复",
+            )
+            client.ai_sensory_memory.append_context.assert_called_once_with(
+                at_context,
                 identity=ANY,
             )
             client.ai_sensory_memory.append_event.assert_not_called()

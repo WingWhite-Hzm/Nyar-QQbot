@@ -52,6 +52,29 @@ class MemoryWebApplication:
             return _json_response(
                 {"scope": asdict(self.service.get_long_term_scope(scope_key))}
             )
+        if path == "/api/rolling-scopes":
+            return _json_response(
+                {
+                    "scopes": [
+                        asdict(summary)
+                        for summary in self.service.list_rolling_memory_scopes(
+                            _required_text(params, "layer")
+                        )
+                    ]
+                }
+            )
+        if path == "/api/rolling-scope":
+            return _json_response(
+                {
+                    "scope": asdict(
+                        self.service.get_rolling_memory_scope(
+                            _required_text(params, "layer"),
+                            _required_text(params, "scope"),
+                            limit=_int_param(params, "limit", default=100),
+                        )
+                    )
+                }
+            )
         if path == "/api/candidates":
             return _json_response(
                 {
@@ -107,6 +130,13 @@ class MemoryWebApplication:
         return _json_response({"error": f"未知路径：{path}"}, status=404, ok=False)
 
     def handle_post(self, path: str, payload: dict[str, Any]) -> MemoryWebResponse:
+        if path == "/api/rolling-clear":
+            _require_confirm(payload)
+            result = self.service.clear_rolling_memory_scope(
+                _payload_text(payload, "layer"),
+                _payload_text(payload, "scope"),
+            )
+            return _json_response({"result": asdict(result)})
         if path == "/api/review-apply":
             _require_confirm(payload)
             return _json_response(
@@ -318,6 +348,13 @@ def _payload_int(payload: dict[str, Any], name: str, *, default: int) -> int:
     return parsed_value
 
 
+def _payload_text(payload: dict[str, Any], name: str) -> str:
+    value = str(payload.get(name, "")).strip()
+    if not value:
+        raise ValueError(f"缺少字段：{name}")
+    return value
+
+
 def _require_confirm(payload: dict[str, Any]) -> None:
     if payload.get("confirm") is not True:
         raise ValueError("写入操作需要 confirm=true")
@@ -514,7 +551,8 @@ _INDEX_HTML = r"""<!doctype html>
 
     .entry,
     .candidate,
-    .preview {
+    .preview,
+    .record {
       padding: 10px;
       border: 1px solid var(--line);
       border-radius: 6px;
@@ -550,9 +588,26 @@ _INDEX_HTML = r"""<!doctype html>
 
     .split {
       display: grid;
-      grid-template-rows: 1fr 1fr;
+      grid-template-rows: minmax(180px, 0.9fr) minmax(180px, 1fr) minmax(180px, 1fr);
       gap: 12px;
       min-height: 0;
+    }
+
+    .rolling-layout {
+      display: grid;
+      grid-template-columns: minmax(145px, 0.8fr) minmax(180px, 1.2fr);
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .rolling-layout .content {
+      min-width: 0;
+      min-height: 0;
+    }
+
+    .rolling-layout .content:first-child {
+      border-right: 1px solid var(--line);
     }
 
     .status {
@@ -576,6 +631,15 @@ _INDEX_HTML = r"""<!doctype html>
 
       section {
         min-height: 300px;
+      }
+
+      .rolling-layout {
+        grid-template-columns: 1fr;
+      }
+
+      .rolling-layout .content:first-child {
+        border-right: 0;
+        border-bottom: 1px solid var(--line);
       }
     }
   </style>
@@ -608,6 +672,22 @@ _INDEX_HTML = r"""<!doctype html>
     <div class="split">
       <section>
         <div class="section-head">
+          <h2 id="rollingTitle">滚动记忆</h2>
+          <div class="toolbar">
+            <select id="rollingLayer">
+              <option value="sensory">感觉</option>
+              <option value="short_term">短时</option>
+            </select>
+            <button id="rollingClearBtn" class="danger">清空域</button>
+          </div>
+        </div>
+        <div class="rolling-layout">
+          <div id="rollingScopes" class="content"></div>
+          <div id="rollingRecords" class="content"></div>
+        </div>
+      </section>
+      <section>
+        <div class="section-head">
           <h2>候选池</h2>
         </div>
         <div class="toolbar" style="padding: 10px; border-bottom: 1px solid var(--line);">
@@ -635,6 +715,7 @@ _INDEX_HTML = r"""<!doctype html>
   <script>
     const state = {
       selectedScope: "",
+      selectedRollingScope: "",
       candidates: []
     };
 
@@ -658,7 +739,7 @@ _INDEX_HTML = r"""<!doctype html>
 
     async function refreshAll() {
       setStatus("正在刷新");
-      await Promise.all([loadOverview(), loadScopes(), loadCandidates()]);
+      await Promise.all([loadOverview(), loadScopes(), loadRollingScopes(), loadCandidates()]);
       setStatus("已刷新");
     }
 
@@ -705,6 +786,79 @@ _INDEX_HTML = r"""<!doctype html>
       const payload = await api(`/api/scope?scope=${encodeURIComponent(scopeKey)}`);
       const entries = payload.scope.entries || [];
       $("entries").innerHTML = entries.length ? entries.map(renderEntry).join("") : '<div class="empty">该作用域暂无条目</div>';
+    }
+
+    async function loadRollingScopes() {
+      const layer = $("rollingLayer").value;
+      const payload = await api(`/api/rolling-scopes?layer=${encodeURIComponent(layer)}`);
+      const scopes = payload.scopes || [];
+      $("rollingTitle").textContent = layer === "sensory" ? "感觉记忆" : "短时记忆";
+      if (!scopes.some(scope => scope.scope_key === state.selectedRollingScope)) {
+        state.selectedRollingScope = "";
+      }
+      if (!scopes.length) {
+        $("rollingScopes").innerHTML = '<div class="empty">暂无作用域</div>';
+        $("rollingRecords").innerHTML = '<div class="empty">请选择滚动记忆作用域</div>';
+        return;
+      }
+      $("rollingScopes").innerHTML = scopes.map(scope => `
+        <button class="list-item ${scope.scope_key === state.selectedRollingScope ? "active" : ""}" data-rolling-scope="${escapeHtml(scope.scope_key)}">
+          <strong>${escapeHtml(scope.scope_key)}</strong>
+          <div class="muted">${scope.record_count} 条，${scope.char_count} 字符</div>
+          <div class="muted">${escapeHtml(scope.latest_timestamp || "无时间")}</div>
+        </button>
+      `).join("");
+      document.querySelectorAll("[data-rolling-scope]").forEach(button => {
+        button.addEventListener("click", () => selectRollingScope(button.dataset.rollingScope));
+      });
+      if (!state.selectedRollingScope && scopes[0]) {
+        await selectRollingScope(scopes[0].scope_key);
+      }
+    }
+
+    async function selectRollingScope(scopeKey) {
+      const layer = $("rollingLayer").value;
+      state.selectedRollingScope = scopeKey;
+      document.querySelectorAll("[data-rolling-scope]").forEach(button => {
+        button.classList.toggle("active", button.dataset.rollingScope === scopeKey);
+      });
+      const payload = await api(`/api/rolling-scope?layer=${encodeURIComponent(layer)}&scope=${encodeURIComponent(scopeKey)}&limit=100`);
+      const scope = payload.scope;
+      const records = scope.records || [];
+      $("rollingRecords").innerHTML = records.length ? records.map(renderRollingRecord).join("") : '<div class="empty">该作用域暂无记录</div>';
+    }
+
+    function renderRollingRecord(record) {
+      const name = record.display_name || record.user_ref || "unknown";
+      return `
+        <div class="record">
+          <div class="meta">
+            <span class="tag">${escapeHtml(record.timestamp || "无时间")}</span>
+            <span class="tag">${escapeHtml(record.role || "unknown")}</span>
+            <span class="tag">${escapeHtml(name)}</span>
+          </div>
+          <div>${escapeHtml(record.content)}</div>
+        </div>
+      `;
+    }
+
+    async function clearSelectedRollingScope() {
+      const layer = $("rollingLayer").value;
+      const scope = state.selectedRollingScope;
+      if (!scope) {
+        setStatus("未选择滚动记忆作用域");
+        return;
+      }
+      if (!window.confirm(`确认清空 ${layer} 中的 ${scope}？`)) {
+        return;
+      }
+      const payload = await api("/api/rolling-clear", {
+        method: "POST",
+        body: JSON.stringify({layer, scope, confirm: true})
+      });
+      setStatus(`已删除 ${payload.result.removed_count} 条`);
+      state.selectedRollingScope = "";
+      await loadRollingScopes();
     }
 
     async function loadCandidates() {
@@ -848,6 +1002,13 @@ _INDEX_HTML = r"""<!doctype html>
     $("reviewBtn").addEventListener("click", applyReviewBatch);
     $("compactBtn").addEventListener("click", compactSelectedScope);
     $("conflictsBtn").addEventListener("click", previewConflicts);
+    $("rollingLayer").addEventListener("change", () => {
+      state.selectedRollingScope = "";
+      loadRollingScopes().catch(error => setStatus(error.message));
+    });
+    $("rollingClearBtn").addEventListener("click", () => {
+      clearSelectedRollingScope().catch(error => setStatus(error.message));
+    });
     $("candidateStatus").addEventListener("change", loadCandidates);
     $("candidateQuery").addEventListener("input", () => {
       window.clearTimeout(window.__candidateTimer);

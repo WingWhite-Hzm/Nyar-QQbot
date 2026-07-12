@@ -7,6 +7,7 @@ from nyar_bot.ai.memory_debug import MemoryDebugService
 from nyar_bot.ai.memory_repository import (
     JsonLongTermMemoryCandidateRepository,
     JsonLongTermMemoryRepository,
+    JsonRollingMemoryRepository,
     LongTermMemoryCandidate,
     LongTermMemoryEntry,
 )
@@ -23,9 +24,17 @@ class MemoryWebApplicationTest(unittest.TestCase):
         self.candidate_repository = JsonLongTermMemoryCandidateRepository(
             self.directory / "candidates.json"
         )
+        self.sensory_repository = JsonRollingMemoryRepository(
+            self.directory / "sensory.json"
+        )
+        self.short_term_repository = JsonRollingMemoryRepository(
+            self.directory / "short_term.json"
+        )
         self.service = MemoryDebugService(
             long_term_repository=self.memory_repository,
             candidate_repository=self.candidate_repository,
+            sensory_repository=self.sensory_repository,
+            short_term_repository=self.short_term_repository,
         )
         self.app = MemoryWebApplication(self.service)
 
@@ -71,6 +80,73 @@ class MemoryWebApplicationTest(unittest.TestCase):
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["candidates"][0]["candidate"]["content"], "候选设定")
         self.assertRegex(payload["candidates"][0]["candidate_id"], r"^[0-9a-f]{16}$")
+
+    def test_rolling_scope_apis_return_records_by_scope(self):
+        self.sensory_repository.append_many(
+            [
+                {
+                    "role": "user",
+                    "content": "群消息",
+                    "scope_key": "group:group-1",
+                    "scope_keys": ["group:group-1", "group_user:group-1:user-1"],
+                    "timestamp": "2026-07-12T01:00:00+00:00",
+                }
+            ],
+            trim=lambda records: records,
+        )
+
+        scopes_payload = self._json(
+            self.app.handle_get("/api/rolling-scopes", {"layer": ["sensory"]})
+        )
+        scope_payload = self._json(
+            self.app.handle_get(
+                "/api/rolling-scope",
+                {"layer": ["sensory"], "scope": ["group:group-1"], "limit": ["100"]},
+            )
+        )
+
+        self.assertTrue(scopes_payload["ok"])
+        self.assertEqual(scopes_payload["scopes"][0]["scope_key"], "group:group-1")
+        self.assertEqual(scope_payload["scope"]["records"][0]["content"], "群消息")
+
+    def test_rolling_clear_api_requires_confirm_and_keeps_other_scopes(self):
+        self.short_term_repository.append_many(
+            [
+                {
+                    "role": "assistant",
+                    "content": "要清空的短时记录",
+                    "scope_key": "group:group-1",
+                    "scope_keys": ["group:group-1"],
+                    "timestamp": "2026-07-12T01:00:00+00:00",
+                },
+                {
+                    "role": "assistant",
+                    "content": "保留的短时记录",
+                    "scope_key": "group:group-2",
+                    "scope_keys": ["group:group-2"],
+                    "timestamp": "2026-07-12T02:00:00+00:00",
+                },
+            ],
+            trim=lambda records: records,
+        )
+
+        with self.assertRaisesRegex(ValueError, "confirm=true"):
+            self.app.handle_post(
+                "/api/rolling-clear",
+                {"layer": "short_term", "scope": "group:group-1"},
+            )
+
+        payload = self._json(
+            self.app.handle_post(
+                "/api/rolling-clear",
+                {"layer": "short_term", "scope": "group:group-1", "confirm": True},
+            )
+        )
+
+        remaining_records = self.short_term_repository.list_records()
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["result"]["removed_count"], 1)
+        self.assertEqual(remaining_records[0]["content"], "保留的短时记录")
 
     def test_write_api_requires_confirm(self):
         with self.assertRaisesRegex(ValueError, "confirm=true"):
