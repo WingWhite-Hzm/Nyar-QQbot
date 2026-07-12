@@ -235,10 +235,10 @@ python tools\test_llama_chat.py --backend api --base-url "https://api.example.co
     "long_term_memory_backend": "json",
     "long_term_memory_path": "data/ai_memory/long_term_memory.json",
     "long_term_memory_prompt_entries": 6,
-    "long_term_memory_prompt_chars": 6000,
+    "long_term_memory_prompt_chars": 0,
     "long_term_memory_candidate_enabled": true,
     "long_term_memory_candidate_path": "data/ai_memory/long_term_candidates.json",
-    "long_term_memory_auto_review_enabled": true,
+    "long_term_memory_auto_review_enabled": false,
     "long_term_memory_review_batch_entries": 20,
     "long_term_memory_compaction_enabled": false,
     "long_term_memory_compaction_max_entries_per_scope": 80,
@@ -289,6 +289,8 @@ AI 提示内容分为四层：
 - 感觉记忆：默认保存在 `data/ai_memory/sensory_memory.json`，AI 启用时每次收到非重复消息都会滚动写入；命令成功执行后也会写入一条事件摘要，例如骰点、检定、角色卡变更等结果。`.ai` 命令文本不重复写入感觉记忆，触发 `.ai` 回复时只读取最近若干条，并排除已进入短时记忆的同轮消息。
 - 短时记忆：默认保存在 `data/ai_memory/short_term_memory.json`，每次 AI 成功回复后记录本轮用户提示词和 AI 回复；超过存储上限时会把较早内容压缩成摘要，保留最近若干条原文。
 - 长时记忆：默认保存在 `data/ai_memory/long_term_memory.json`，回复时会读取 `global` 和当前聊天域允许的作用域，并在这些安全候选内做小规模相关性排序。检索会综合正文关键词、推断分类、`category`、`tags`、`importance`、`visibility` 和当前聊天域优先级；`private_only` 条目只允许从私聊用户作用域读取。后台整理会把明显包含“记住、长期、偏好、设定、约定”等信号的消息写入候选池；开启 `long_term_memory_auto_review_enabled` 后，程序会把明确的新候选追加进正式长时记忆，把重复候选标为 `duplicate`，把过短信号标为 `rejected`，把“改为、取消、不再”等疑似冲突候选标为 `needs_review` 留待后续人工或更强规则处理。正式长时记忆支持结构化条目，写入时会保留 `category`、`tags`、`visibility` 和 `importance`，旧版整段 `content` 仍可读取。`long_term_memory_compaction_enabled` 默认关闭；开启后，后台整理只会检查本轮涉及的作用域，先做确定性去重和保守摘要压缩，避免长期运行时同一作用域不断膨胀。需要切换到 SQLite 时，先运行 `python tools\migrate_long_term_memory_to_sqlite.py`，再把 `long_term_memory_backend` 改为 `sqlite`。
+
+默认情况下，AI 记忆采集还会受 `memory_collect_only_when_chat_enabled` 控制：只有当前单聊或群聊已通过 `.ai on` 开启 AI 聊天时，感觉记忆和命令事件摘要才会写入；如需恢复“AI 启用即全量采集”的旧行为，可把该项设为 `false`。`long_term_memory_prompt_chars` 默认是 `0`，表示长时记忆默认只维护和检索调试，不进入回复 Prompt；如需让回复读取长时记忆，请把它设为正数，例如 `6000`。`long_term_memory_auto_review_enabled` 默认关闭，候选会先留在候选池，确认规则质量后再开启自动审核更稳。
 
 AI 记忆会用 `U-xxxx`、`G-xxxx` 这类内部短标识区分用户和群聊域，不会在 prompt 中直接暴露 OpenID。回复时应优先使用用户昵称；没有昵称时使用“你”“这位用户”等自然称呼，不使用内部标识称呼用户。
 

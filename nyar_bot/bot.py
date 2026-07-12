@@ -549,6 +549,8 @@ class NyarClient(botpy.Client):
         if _command_name(context.clean_content) == "ai":
             # .ai 的问答上下文由短时记忆保存，感觉记忆不重复记录命令文本。
             return
+        if not self._should_collect_ai_memory(context):
+            return
         if (
             _is_group_full_message(context)
             and not is_command_message(context.clean_content)
@@ -570,6 +572,8 @@ class NyarClient(botpy.Client):
         """把命令执行结果摘要写入感觉记忆，供后续 AI 理解刚发生的事。"""
         if self.ai_sensory_memory is None:
             return
+        if not self._should_collect_ai_memory(context):
+            return
 
         event_summary = build_command_event_summary(context, actions)
         if not event_summary:
@@ -579,6 +583,12 @@ class NyarClient(botpy.Client):
             self.ai_sensory_memory.append_event(context, event_summary, identity=identity)
         except Exception as error:
             _log.warning("AI 命令事件记忆写入失败：%s", error)
+
+    def _should_collect_ai_memory(self, context: MessageContext) -> bool:
+        """AI 域开关关闭时不采集 AI 记忆；维护工具仍可读取已有数据。"""
+        if not self.ai_config.memory_collect_only_when_chat_enabled:
+            return True
+        return self._is_ai_chat_enabled(context)
 
 
 def build_command_event_summary(

@@ -81,6 +81,7 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.ai.sensory_memory_max_entries, 120)
         self.assertEqual(config.ai.sensory_memory_max_chars, 20000)
         self.assertEqual(config.ai.sensory_memory_prompt_entries, 30)
+        self.assertTrue(config.ai.memory_collect_only_when_chat_enabled)
         self.assertEqual(config.ai.short_term_memory_path, "data/ai_memory/short_term_memory.json")
         self.assertEqual(config.ai.short_term_memory_max_entries, 80)
         self.assertEqual(config.ai.short_term_memory_max_chars, 16000)
@@ -95,13 +96,13 @@ class ConfigTest(unittest.TestCase):
             "data/ai_memory/long_term_memory.json",
         )
         self.assertEqual(config.ai.long_term_memory_prompt_entries, 6)
-        self.assertEqual(config.ai.long_term_memory_prompt_chars, 6000)
+        self.assertEqual(config.ai.long_term_memory_prompt_chars, 0)
         self.assertTrue(config.ai.long_term_memory_candidate_enabled)
         self.assertEqual(
             config.ai.long_term_memory_candidate_path,
             "data/ai_memory/long_term_candidates.json",
         )
-        self.assertTrue(config.ai.long_term_memory_auto_review_enabled)
+        self.assertFalse(config.ai.long_term_memory_auto_review_enabled)
         self.assertEqual(config.ai.long_term_memory_review_batch_entries, 20)
         self.assertFalse(config.ai.long_term_memory_compaction_enabled)
         self.assertEqual(config.ai.long_term_memory_compaction_max_entries_per_scope, 80)
@@ -181,6 +182,7 @@ class ConfigTest(unittest.TestCase):
                     "sensory_memory_max_entries": 20,
                     "sensory_memory_max_chars": 2000,
                     "sensory_memory_prompt_entries": 8,
+                    "memory_collect_only_when_chat_enabled": False,
                     "short_term_memory_path": "data/ai_memory/custom_short.json",
                     "short_term_memory_max_entries": 12,
                     "short_term_memory_max_chars": 3000,
@@ -265,6 +267,7 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.ai.sensory_memory_max_entries, 20)
         self.assertEqual(config.ai.sensory_memory_max_chars, 2000)
         self.assertEqual(config.ai.sensory_memory_prompt_entries, 8)
+        self.assertFalse(config.ai.memory_collect_only_when_chat_enabled)
         self.assertEqual(config.ai.short_term_memory_path, "data/ai_memory/custom_short.json")
         self.assertEqual(config.ai.short_term_memory_max_entries, 12)
         self.assertEqual(config.ai.short_term_memory_max_chars, 3000)

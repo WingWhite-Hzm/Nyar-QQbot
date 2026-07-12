@@ -35,6 +35,7 @@ class PromptBuilderTest(unittest.TestCase):
             system_prompt_path=str(self.system_prompt_path),
             static_memory_path=str(self.static_memory_path),
             long_term_memory_path=str(self.long_term_memory_path),
+            long_term_memory_prompt_chars=6000,
             sensory_memory_path=str(self.sensory_memory_path),
             short_term_memory_path=str(self.short_term_memory_path),
         )
@@ -97,12 +98,30 @@ class PromptBuilderTest(unittest.TestCase):
         self.assertNotIn(".ai 当前问题", messages[0].content)
         self.assertEqual(messages[1].content, "你好")
 
+    def test_default_config_skips_long_term_memory_in_prompt(self):
+        config = AiConfig(
+            system_prompt_path="",
+            system_prompt="system",
+            static_memory_path="",
+            long_term_memory_path=str(self.long_term_memory_path),
+            sensory_memory_path=str(self.sensory_memory_path),
+            short_term_memory_path=str(self.short_term_memory_path),
+        )
+        dynamic_store = DynamicMemoryStore(self.long_term_memory_path)
+        dynamic_store.set_memory(GLOBAL_MEMORY_KEY, "暂不进入回复的长期设定")
+
+        messages = PromptBuilder(config, dynamic_store=dynamic_store).build_messages("你好")
+
+        self.assertNotIn("长时记忆：", messages[0].content)
+        self.assertNotIn("暂不进入回复的长期设定", messages[0].content)
+
     def test_build_messages_deduplicates_ai_command_from_sensory_memory(self):
         config = AiConfig(
             system_prompt_path="",
             system_prompt="system",
             static_memory_path="",
             long_term_memory_path=str(self.long_term_memory_path),
+            long_term_memory_prompt_chars=6000,
             sensory_memory_path=str(self.sensory_memory_path),
             short_term_memory_path=str(self.short_term_memory_path),
         )
@@ -166,6 +185,7 @@ class PromptBuilderTest(unittest.TestCase):
             system_prompt="system",
             static_memory_path="",
             long_term_memory_path=str(self.long_term_memory_path),
+            long_term_memory_prompt_chars=6000,
             sensory_memory_path=str(self.sensory_memory_path),
             short_term_memory_path=str(self.short_term_memory_path),
         )
@@ -190,6 +210,7 @@ class PromptBuilderTest(unittest.TestCase):
             static_memory_path="",
             long_term_memory_path=str(self.long_term_memory_path),
             long_term_memory_prompt_entries=1,
+            long_term_memory_prompt_chars=6000,
             sensory_memory_path=str(self.sensory_memory_path),
             short_term_memory_path=str(self.short_term_memory_path),
         )
@@ -238,6 +259,7 @@ class PromptBuilderTest(unittest.TestCase):
             static_memory_path="",
             long_term_memory_backend="sqlite",
             long_term_memory_path=str(self.long_term_memory_path),
+            long_term_memory_prompt_chars=6000,
             memory_sqlite_path=str(sqlite_path),
             sensory_memory_path=str(self.sensory_memory_path),
             short_term_memory_path=str(self.short_term_memory_path),
@@ -259,6 +281,7 @@ class PromptBuilderTest(unittest.TestCase):
             static_memory_path="",
             long_term_memory_backend="sqlite",
             long_term_memory_path=str(self.long_term_memory_path),
+            long_term_memory_prompt_chars=6000,
             memory_sqlite_path=str(sqlite_path),
             sensory_memory_path=str(self.sensory_memory_path),
             short_term_memory_path=str(self.short_term_memory_path),

@@ -364,13 +364,31 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
 
             api.post_group_message.assert_not_awaited()
 
-    async def test_command_result_is_recorded_as_ai_sensory_event(self):
+    async def test_command_result_memory_depends_on_ai_chat_enabled(self):
         client = self.make_client()
         client.ai_sensory_memory = Mock()
         api = AsyncMock()
         context = make_group_context("message-1", content=".r 1d1")
 
         await client._handle_message(api, context)
+
+        client.ai_sensory_memory.append_context.assert_not_called()
+        client.ai_sensory_memory.append_event.assert_not_called()
+
+        client = self.make_client()
+        with tempfile.TemporaryDirectory() as temp_directory:
+            state_store = AiChatStateStore(Path(temp_directory) / "state.json")
+            context = make_group_context("message-2", content=".r 1d1")
+            state_store.set_enabled(context, True)
+            client.command_services = CommandServices(
+                message_recorder=client.message_recorder,
+                ai_config=AiConfig(enabled=True),
+                ai_chat_state_store=state_store,
+            )
+            client.ai_sensory_memory = Mock()
+            api = AsyncMock()
+
+            await client._handle_message(api, context)
 
         client.ai_sensory_memory.append_context.assert_called_once_with(
             context,
@@ -384,17 +402,25 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_help_result_is_not_recorded_as_ai_sensory_event(self):
         client = self.make_client()
-        client.ai_sensory_memory = Mock()
-        api = AsyncMock()
-        context = make_group_context("message-1", content=".help")
+        with tempfile.TemporaryDirectory() as temp_directory:
+            state_store = AiChatStateStore(Path(temp_directory) / "state.json")
+            context = make_group_context("message-1", content=".help")
+            state_store.set_enabled(context, True)
+            client.command_services = CommandServices(
+                message_recorder=client.message_recorder,
+                ai_config=AiConfig(enabled=True),
+                ai_chat_state_store=state_store,
+            )
+            client.ai_sensory_memory = Mock()
+            api = AsyncMock()
 
-        await client._handle_message(api, context)
+            await client._handle_message(api, context)
 
-        client.ai_sensory_memory.append_context.assert_called_once_with(
-            context,
-            identity=ANY,
-        )
-        client.ai_sensory_memory.append_event.assert_not_called()
+            client.ai_sensory_memory.append_context.assert_called_once_with(
+                context,
+                identity=ANY,
+            )
+            client.ai_sensory_memory.append_event.assert_not_called()
 
     async def test_image_upload_failure_replies_with_template(self):
         client = self.make_client()

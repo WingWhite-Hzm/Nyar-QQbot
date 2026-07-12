@@ -59,6 +59,7 @@ class AiConfig:
     sensory_memory_max_entries: int = 120
     sensory_memory_max_chars: int = 20000
     sensory_memory_prompt_entries: int = 30
+    memory_collect_only_when_chat_enabled: bool = True
     short_term_memory_path: str = "data/ai_memory/short_term_memory.json"
     short_term_memory_max_entries: int = 80
     short_term_memory_max_chars: int = 16000
@@ -70,10 +71,10 @@ class AiConfig:
     long_term_memory_backend: str = "json"
     long_term_memory_path: str = "data/ai_memory/long_term_memory.json"
     long_term_memory_prompt_entries: int = 6
-    long_term_memory_prompt_chars: int = 6000
+    long_term_memory_prompt_chars: int = 0
     long_term_memory_candidate_enabled: bool = True
     long_term_memory_candidate_path: str = "data/ai_memory/long_term_candidates.json"
-    long_term_memory_auto_review_enabled: bool = True
+    long_term_memory_auto_review_enabled: bool = False
     long_term_memory_review_batch_entries: int = 20
     long_term_memory_compaction_enabled: bool = False
     long_term_memory_compaction_max_entries_per_scope: int = 80
@@ -566,6 +567,12 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
             defaults.sensory_memory_prompt_entries,
             source,
         ),
+        memory_collect_only_when_chat_enabled=_optional_bool(
+            raw_ai_config,
+            "memory_collect_only_when_chat_enabled",
+            defaults.memory_collect_only_when_chat_enabled,
+            source,
+        ),
         short_term_memory_path=_optional_string(
             raw_ai_config,
             "short_term_memory_path",
@@ -634,7 +641,7 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
             defaults.long_term_memory_prompt_entries,
             source,
         ),
-        long_term_memory_prompt_chars=_optional_positive_int(
+        long_term_memory_prompt_chars=_optional_non_negative_int(
             raw_ai_config,
             "long_term_memory_prompt_chars",
             defaults.long_term_memory_prompt_chars,
