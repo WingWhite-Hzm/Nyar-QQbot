@@ -40,6 +40,8 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
         # 绕过 SDK 网络初始化，只测试项目自己的消息过滤链路。
         client = object.__new__(NyarClient)
         client.message_recorder = Mock()
+        client.message_recorder.replay_store = Mock()
+        client.message_recorder.replay_store.is_enabled.return_value = False
         client.message_recorder.get_character_card_display_name.return_value = "用户"
         client.message_recorder.get_display_name_info.return_value = {
             "display_name": "测试昵称",
@@ -71,27 +73,61 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
     async def test_same_message_is_recorded_only_once(self):
         client = self.make_client()
         api = AsyncMock()
-        context = make_group_context("message-1")
+        context = make_group_context("message-1", content=".help")
 
         await client._handle_message(api, context)
         await client._handle_message(api, context)
 
         client.message_recorder.record.assert_called_once_with(context)
 
-    async def test_message_is_recorded_to_ai_sensory_memory(self):
+    async def test_group_full_message_without_enabled_feature_is_ignored_before_writes(self):
         client = self.make_client()
         client.ai_sensory_memory = Mock()
-        client.ai_memory_maintenance = Mock()
         api = AsyncMock()
-        context = make_group_context("message-1")
+        context = make_group_context("message-1", content="只是路过聊天")
+
+        with patch("nyar_bot.bot.dispatch_message_async", new=AsyncMock()) as dispatch:
+            await client._handle_message(api, context)
+
+        client.message_recorder.record.assert_not_called()
+        client.ai_sensory_memory.append_context.assert_not_called()
+        dispatch.assert_not_awaited()
+        api.post_group_message.assert_not_awaited()
+
+    async def test_message_is_recorded_to_ai_sensory_memory(self):
+        client = self.make_client()
+        with tempfile.TemporaryDirectory() as temp_directory:
+            state_store = AiChatStateStore(Path(temp_directory) / "state.json")
+            context = make_group_context("message-1")
+            state_store.set_enabled(context, True)
+            client.command_services = CommandServices(
+                message_recorder=client.message_recorder,
+                ai_config=AiConfig(enabled=True),
+                ai_chat_state_store=state_store,
+            )
+            client.ai_sensory_memory = Mock()
+            client.ai_memory_maintenance = Mock()
+            api = AsyncMock()
+
+            await client._handle_message(api, context)
+
+            client.ai_memory_maintenance.mark_activity.assert_called_once_with()
+            client.ai_sensory_memory.append_context.assert_called_once_with(
+                context,
+                identity=ANY,
+            )
+
+    async def test_replay_enabled_group_full_message_records_without_ai_sensory_memory(self):
+        client = self.make_client()
+        client.message_recorder.replay_store.is_enabled.return_value = True
+        client.ai_sensory_memory = Mock()
+        api = AsyncMock()
+        context = make_group_context("message-1", content="回放需要记录")
 
         await client._handle_message(api, context)
 
-        client.ai_memory_maintenance.mark_activity.assert_called_once_with()
-        client.ai_sensory_memory.append_context.assert_called_once_with(
-            context,
-            identity=ANY,
-        )
+        client.message_recorder.record.assert_called_once_with(context)
+        client.ai_sensory_memory.append_context.assert_not_called()
 
     async def test_memory_maintenance_task_starts_once(self):
         client = self.make_client()
@@ -392,7 +428,7 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
         client.message_recorder.record.side_effect = RuntimeError("storage failed")
         api = AsyncMock()
 
-        await client._handle_message(api, make_group_context("message-1"))
+        await client._handle_message(api, make_group_context("message-1", content=".r 1d1"))
 
         self.assertEqual(
             api.post_group_message.await_args.kwargs["content"],
@@ -407,7 +443,7 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
             "nyar_bot.bot.dispatch_message_async",
             new=AsyncMock(side_effect=RuntimeError("dispatch failed")),
         ):
-            await client._handle_message(api, make_group_context("message-1"))
+            await client._handle_message(api, make_group_context("message-1", content=".r 1d1"))
 
         self.assertEqual(
             api.post_group_message.await_args.kwargs["content"],
@@ -426,7 +462,7 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
             "nyar_bot.bot.dispatch_message_async",
             new=AsyncMock(return_value=[Action.reply_text("正常回复")]),
         ):
-            await client._handle_message(api, make_group_context("message-1"))
+            await client._handle_message(api, make_group_context("message-1", content=".r 1d1"))
 
         self.assertEqual(api.post_group_message.await_count, 2)
         self.assertEqual(
@@ -443,7 +479,7 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
             "nyar_bot.bot.dispatch_message_async",
             new=AsyncMock(return_value=[Action.reply_text("正常回复")]),
         ):
-            await client._handle_message(api, make_group_context("message-1"))
+            await client._handle_message(api, make_group_context("message-1", content=".r 1d1"))
 
         self.assertEqual(api.post_group_message.await_count, 2)
 

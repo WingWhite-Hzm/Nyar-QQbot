@@ -22,7 +22,7 @@ from nyar_bot.ai.memory import (
     memory_identity_from_context,
 )
 from nyar_bot.ai.chat_service import build_ai_reply_action
-from nyar_bot.ai.chat_state import AiChatStateStore, AiChatTrigger
+from nyar_bot.ai.chat_state import AiChatStateStore, AiChatTrigger, is_command_message
 from nyar_bot.ai.long_term_memory import (
     LongTermMemoryCandidateReviewer,
     LongTermMemoryCompactor,
@@ -147,6 +147,10 @@ class NyarClient(botpy.Client):
         """统一执行消息过滤、记录、分发和回复。"""
         if context.is_from_bot:
             _log.debug("忽略机器人发送的消息：%s", context.message_id)
+            return
+
+        if self._should_skip_group_full_message(context):
+            _log.debug("忽略未启用功能的群全量普通消息：%s", context.message_id)
             return
 
         if self.deduplicator.is_duplicate(context.message_id):
@@ -499,6 +503,33 @@ class NyarClient(botpy.Client):
         if maintenance is not None:
             maintenance.mark_activity()
 
+    def _should_skip_group_full_message(self, context: MessageContext) -> bool:
+        """跳过无功能需求的群全量普通消息，避免高活跃群持续触发磁盘写入。"""
+        if not _is_group_full_message(context):
+            return False
+        if is_command_message(context.clean_content):
+            return False
+        if self._is_replay_enabled(context):
+            return False
+        return not self._is_ai_chat_enabled(context)
+
+    def _is_ai_chat_enabled(self, context: MessageContext) -> bool:
+        state_store = self.command_services.ai_chat_state_store
+        if state_store is None:
+            return False
+        try:
+            return state_store.is_enabled(context)
+        except Exception as error:
+            _log.warning("AI 聊天状态读取失败，跳过群全量普通消息：%s", error)
+            return False
+
+    def _is_replay_enabled(self, context: MessageContext) -> bool:
+        try:
+            return self.message_recorder.replay_store.is_enabled(context)
+        except Exception as error:
+            _log.warning("回放状态读取失败，按未启用处理：%s", error)
+            return False
+
     def _memory_identity(self, context: MessageContext) -> MemoryIdentity:
         display_info = self.message_recorder.get_display_name_info(context)
         return memory_identity_from_context(
@@ -517,6 +548,13 @@ class NyarClient(botpy.Client):
             return
         if _command_name(context.clean_content) == "ai":
             # .ai 的问答上下文由短时记忆保存，感觉记忆不重复记录命令文本。
+            return
+        if (
+            _is_group_full_message(context)
+            and not is_command_message(context.clean_content)
+            and not self._is_ai_chat_enabled(context)
+        ):
+            # 回放开启时群全量消息仍可能进入消息记录，但 AI 未开启的群不写感觉记忆。
             return
         try:
             self.ai_sensory_memory.append_context(context, identity=identity)
@@ -572,6 +610,14 @@ def _command_name(content: str) -> str:
     if not match:
         return ""
     return match.group(1).lower()
+
+
+def _is_group_full_message(context: MessageContext) -> bool:
+    return (
+        context.is_group_chat()
+        and context.event_type == "group_message_create"
+        and not context.is_at
+    )
 
 
 def _summarize_action_for_memory(action: Action) -> str:
