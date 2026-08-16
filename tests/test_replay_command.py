@@ -97,6 +97,10 @@ class ReplayCommandTest(unittest.TestCase):
 
         self.recorder.record(make_group_context("member-1", "第一条", "message-1"))
         self.recorder.record(make_group_context("member-2", "第二条", "message-2"))
+        self.recorder.record_replay_reply(
+            make_group_context("member-2", "", "message-2"),
+            "奈亚子的回答",
+        )
         self.recorder.record(make_group_context("member-1", "第三条", "message-3"))
 
         status = self.recorder.replay_status(
@@ -110,10 +114,11 @@ class ReplayCommandTest(unittest.TestCase):
             [
                 {"sender": "用户1", "text": "第一条"},
                 {"sender": "Alice", "text": "第二条"},
+                {"sender": "奈亚子", "text": "奈亚子的回答"},
                 {"sender": "用户1", "text": "第三条"},
             ],
         )
-        self.assertEqual(status.message_count, 3)
+        self.assertEqual(status.message_count, 4)
         self.assertNotIn("member-1", status.log_path.read_text(encoding="utf-8"))
 
     def test_replay_ignores_non_replay_commands(self):

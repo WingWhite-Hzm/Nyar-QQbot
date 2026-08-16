@@ -56,6 +56,14 @@ class MessageRecorder:
             display_name=str(display_info.get("display_name", "")),
         )
 
+    def record_replay_reply(
+        self,
+        context: MessageContext,
+        content: str,
+    ) -> ReplayStatus | None:
+        """记录奈亚子已成功发送到目标聊天域的文字内容。"""
+        return self.replay_store.append_reply(context, content)
+
     def list_targets(self, target_type: TargetType) -> list[str]:
         if target_type == "private":
             return self.user_store.list_user_ids()

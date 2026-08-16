@@ -26,7 +26,7 @@
     },
     "replay": {
       "summary": ".replay [on|off|status]：管理本地回放记录",
-      "detail": ".replay / .replay status：查看当前回放状态\n.replay on：开启当前聊天域的本地回放记录\n.replay off：关闭当前聊天域的本地回放记录\n简单说，就是让奈亚子的小本本开始或停止工作。放心，它只记该记的内容，不会拿去喂月兽的（大概"
+      "detail": ".replay / .replay status：查看当前回放状态\n.replay on：开启当前聊天域的本地回放记录\n.replay off：关闭当前聊天域的本地回放记录\n开启后会同时保留聊天消息和奈亚子发送成功的回复内容\n简单说，就是让奈亚子的小本本开始或停止工作。放心，它只记该记的内容，不会拿去喂月兽的（大概"
     },
     "r": {
       "summary": ".r 表达式 [原因]：进行普通骰点",

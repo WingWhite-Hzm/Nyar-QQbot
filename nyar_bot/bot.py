@@ -1,5 +1,6 @@
 import asyncio
 import re
+from dataclasses import replace
 from threading import RLock
 
 import botpy
@@ -41,7 +42,7 @@ from nyar_bot.ai.memory_repository import (
 from nyar_bot.ai.proactive import AiProactiveGroupTracker, build_proactive_context
 from nyar_bot.ai.runtime import AiRuntime
 from nyar_bot.ai.task_state import AiTaskManager
-from nyar_bot.core.action import Action
+from nyar_bot.core.action import Action, TargetType
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.deduplicator import MessageDeduplicator
 from nyar_bot.core.dispatcher import dispatch_message_async
@@ -189,7 +190,7 @@ class NyarClient(botpy.Client):
             return
 
         try:
-            await execute_actions(api, context, actions)
+            await self._execute_actions(api, context, actions)
         except ImageActionError as error:
             _log.exception("图片动作执行失败")
             await self._send_failure_reply(
@@ -236,7 +237,7 @@ class NyarClient(botpy.Client):
             content = DEFAULT_REPLY_TEMPLATES[template_key].format_map(template_values)
 
         try:
-            await execute_actions(
+            await self._execute_actions(
                 api,
                 context,
                 [Action.reply_text(content)],
@@ -378,7 +379,7 @@ class NyarClient(botpy.Client):
                 continue
 
             try:
-                await execute_actions(
+                await self._execute_actions(
                     api,
                     proactive_context,
                     [Action.send_text("group", snapshot.group_id, action.content)],
@@ -388,6 +389,59 @@ class NyarClient(botpy.Client):
                 continue
 
             tracker.mark_replied(snapshot.group_id, snapshot.last_message_id)
+
+    async def _execute_actions(
+        self,
+        api,
+        context: MessageContext,
+        actions: list[Action],
+    ) -> None:
+        """执行动作，并在每条消息确认发送后写入目标聊天域的回放。"""
+        await execute_actions(
+            api,
+            context,
+            actions,
+            on_sent=lambda action, target_type, target_id: self._record_replay_reply(
+                context,
+                action,
+                target_type,
+                target_id,
+            ),
+        )
+
+    def _record_replay_reply(
+        self,
+        source_context: MessageContext,
+        action: Action,
+        target_type: TargetType,
+        target_id: str,
+    ) -> None:
+        content = str(action.content).strip()
+        if not content:
+            return
+
+        if target_type == "group":
+            target_context = replace(
+                source_context,
+                chat_type="group",
+                chat_id=target_id,
+                group_id=target_id,
+                private_id="",
+            )
+        else:
+            target_context = replace(
+                source_context,
+                chat_type="private",
+                chat_id=target_id,
+                user_id=target_id,
+                group_id="",
+                private_id=target_id,
+            )
+
+        try:
+            self.message_recorder.record_replay_reply(target_context, content)
+        except Exception as error:
+            _log.warning("机器人回复写入回放失败：%s", error)
 
     def _build_memory_maintenance(self) -> MemoryMaintenanceService | None:
         if not self.ai_config.enabled or not self.ai_config.memory_maintenance_enabled:

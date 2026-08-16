@@ -59,7 +59,35 @@ class ReplayStore:
         context: MessageContext,
         display_name: str = "",
     ) -> ReplayStatus | None:
-        text = context.clean_content.strip()
+        return self._append_text(
+            context,
+            text=context.clean_content,
+            display_name=display_name,
+            use_user_fallback=True,
+        )
+
+    def append_reply(
+        self,
+        context: MessageContext,
+        text: str,
+        display_name: str = "奈亚子",
+    ) -> ReplayStatus | None:
+        """追加机器人已成功发送的回复，沿用当前聊天域的回放开关。"""
+        return self._append_text(
+            context,
+            text=text,
+            display_name=display_name,
+        )
+
+    def _append_text(
+        self,
+        context: MessageContext,
+        *,
+        text: str,
+        display_name: str,
+        use_user_fallback: bool = False,
+    ) -> ReplayStatus | None:
+        text = str(text).strip()
         if not text:
             return None
 
@@ -69,7 +97,11 @@ class ReplayStore:
             if not bool(record.get("enabled", False)):
                 return None
 
-            sender = display_name.strip() or self._fallback_sender(record, context)
+            sender = display_name.strip()
+            if not sender and use_user_fallback:
+                sender = self._fallback_sender(record, context)
+            if not sender:
+                sender = "奈亚子"
             log_path = Path(str(record["log_file"]))
             log_path.parent.mkdir(parents=True, exist_ok=True)
             line = json.dumps(

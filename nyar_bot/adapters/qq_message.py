@@ -1,4 +1,5 @@
 import base64
+from collections.abc import Callable
 from pathlib import Path
 
 from botpy.message import C2CMessage, GroupMessage
@@ -271,6 +272,7 @@ async def execute_actions(
     api,
     context: MessageContext,
     actions: list[Action],
+    on_sent: Callable[[Action, TargetType, str], None] | None = None,
 ) -> None:
     """按顺序将业务动作转换为 QQ API 调用。"""
     reply_sequence = 1
@@ -288,6 +290,8 @@ async def execute_actions(
                 reply_message_id=context.message_id,
                 reply_sequence=reply_sequence,
             )
+            if on_sent is not None:
+                on_sent(action, context.chat_type, context.chat_id)
             # 同一来源消息的多次回复必须使用不同序号，否则 QQ 会判定重复。
             reply_sequence += 1
             continue
@@ -302,6 +306,8 @@ async def execute_actions(
                 target_id=action.target_id,
                 content=action.content,
             )
+            if on_sent is not None:
+                on_sent(action, action.target_type, action.target_id)
             continue
 
         if action.type == "send_image":
@@ -318,6 +324,8 @@ async def execute_actions(
                 reply_message_id="" if is_active_send else context.message_id,
                 reply_sequence=reply_sequence,
             )
+            if on_sent is not None:
+                on_sent(action, target_type, target_id)
             if not is_active_send:
                 reply_sequence += 1
             continue

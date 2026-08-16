@@ -80,6 +80,25 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
 
         client.message_recorder.record.assert_called_once_with(context)
 
+    async def test_successful_bot_reply_is_recorded_in_current_replay_domain(self):
+        client = self.make_client()
+        api = AsyncMock()
+        context = make_group_context("message-1", content="你好", is_at=True)
+
+        with patch(
+            "nyar_bot.bot.dispatch_message_async",
+            new=AsyncMock(return_value=[Action.reply_text("奈亚子的回答")]),
+        ):
+            await client._handle_message(api, context)
+
+        reply_context, content = (
+            client.message_recorder.record_replay_reply.call_args.args
+        )
+        self.assertEqual(content, "奈亚子的回答")
+        self.assertEqual(reply_context.chat_type, "group")
+        self.assertEqual(reply_context.chat_id, "group-1")
+        self.assertEqual(reply_context.group_id, "group-1")
+
     async def test_group_full_message_without_enabled_feature_is_ignored_before_writes(self):
         client = self.make_client()
         client.ai_sensory_memory = Mock()
@@ -318,6 +337,11 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertNotIn("msg_id", api.post_group_message.await_args.kwargs)
             self.assertEqual(runtime.prompts, ["主动接话提示"])
+            reply_context, content = (
+                client.message_recorder.record_replay_reply.call_args.args
+            )
+            self.assertEqual(content, "主动回复")
+            self.assertEqual(reply_context.group_id, "group-1")
 
             await client._run_ai_proactive_reply_once()
 

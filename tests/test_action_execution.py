@@ -2,7 +2,7 @@ import base64
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock, call
 
 from nyar_bot.adapters.qq_message import (
     ActionExecutionError,
@@ -34,11 +34,15 @@ def make_context(chat_type="group") -> MessageContext:
 class ActionExecutionTest(unittest.IsolatedAsyncioTestCase):
     async def test_reply_text_uses_current_group_message(self):
         api = AsyncMock()
+        on_sent = Mock()
+        context = make_context("group")
+        actions = [Action.reply_text("第一条"), Action.reply_text("第二条")]
 
         await execute_actions(
             api,
-            make_context("group"),
-            [Action.reply_text("第一条"), Action.reply_text("第二条")],
+            context,
+            actions,
+            on_sent=on_sent,
         )
 
         self.assertEqual(api.post_group_message.await_count, 2)
@@ -48,6 +52,13 @@ class ActionExecutionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first_call["msg_id"], "message-1")
         self.assertEqual(first_call["msg_seq"], 1)
         self.assertEqual(second_call["msg_seq"], 2)
+        self.assertEqual(
+            on_sent.call_args_list,
+            [
+                call(actions[0], "group", "group-1"),
+                call(actions[1], "group", "group-1"),
+            ],
+        )
 
     async def test_reply_text_uses_current_private_message(self):
         api = AsyncMock()
@@ -84,13 +95,17 @@ class ActionExecutionTest(unittest.IsolatedAsyncioTestCase):
     async def test_text_send_without_response_is_reported(self):
         api = AsyncMock()
         api.post_group_message.return_value = None
+        on_sent = Mock()
 
         with self.assertRaisesRegex(TextSendError, "未返回响应"):
             await execute_actions(
                 api,
                 make_context("group"),
                 [Action.reply_text("回复内容")],
+                on_sent=on_sent,
             )
+
+        on_sent.assert_not_called()
 
     async def test_reply_image_uploads_group_url_then_sends_media(self):
         api = AsyncMock()
