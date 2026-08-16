@@ -82,7 +82,7 @@ class AttributeCommandTest(unittest.TestCase):
         self.assertIn("60 -> 65", actions[0].content)
         self.assertEqual(self.recorder.get_attributes(self.context)["侦查"], 65)
 
-    def test_add_uses_default_owned_card_when_role_name_is_empty(self):
+    def test_add_uses_first_card_in_current_chat_when_role_name_is_empty(self):
         other_context = make_context(
             ".st 别人的卡-侦查20",
             chat_type="group",
@@ -103,13 +103,13 @@ class AttributeCommandTest(unittest.TestCase):
             self.services,
         )
 
-        self.assertIn("自己的卡", actions[0].content)
-        self.assertIn("70 -> 60", actions[0].content)
+        self.assertIn("别人的卡", actions[0].content)
+        self.assertIn("20 -> 10", actions[0].content)
         cards = self.recorder.get_accessible_character_cards(own_context)
-        self.assertEqual(cards[0]["attributes"]["侦查"], 20)
-        self.assertEqual(cards[1]["attributes"]["侦查"], 60)
+        self.assertEqual(cards[0]["attributes"]["侦查"], 10)
+        self.assertEqual(cards[1]["attributes"]["侦查"], 70)
 
-    def test_add_rejects_other_users_card(self):
+    def test_group_member_can_add_to_other_users_card_in_current_group(self):
         owner_context = make_context(
             ".st 群卡-侦查70",
             chat_type="group",
@@ -126,7 +126,9 @@ class AttributeCommandTest(unittest.TestCase):
 
         actions = handle_attribute_command(other_context, self.services)
 
-        self.assertIn("不属于你", actions[0].content)
+        self.assertIn("70 -> 75", actions[0].content)
+        card = self.recorder.get_current_character_card(owner_context)
+        self.assertEqual(card["attributes"]["侦查"], 75)
 
     def test_add_reports_missing_attribute(self):
         handle_attribute_command(self.context, self.services)
@@ -293,7 +295,7 @@ class AttributeCommandTest(unittest.TestCase):
         cards = self.recorder.get_accessible_character_cards(make_context(".st show"))
         self.assertEqual([card["attributes"] for card in cards], [{"敏捷": 50}])
 
-    def test_group_member_cannot_delete_other_users_card(self):
+    def test_group_member_can_delete_other_users_card_in_current_group(self):
         owner_context = make_context(
             ".st 群卡-侦查70",
             chat_type="group",
@@ -310,9 +312,51 @@ class AttributeCommandTest(unittest.TestCase):
 
         actions = handle_attribute_command(other_context, self.services)
 
-        self.assertIn("不属于你", actions[0].content)
+        self.assertIn("已删除 1 张角色卡", actions[0].content)
         cards = self.recorder.get_accessible_character_cards(owner_context)
-        self.assertEqual([card["name"] for card in cards], ["群卡"])
+        self.assertEqual(cards, [])
+        self.assertEqual(
+            self.recorder.user_store.list_character_card_ids("user-1", "group-1"),
+            [],
+        )
+        self.assertEqual(
+            self.recorder.group_store.list_character_card_ids("group-1"),
+            [],
+        )
+
+    def test_other_group_cannot_add_or_delete_card_outside_current_chat(self):
+        owner_context = make_context(
+            ".st 群卡-侦查70",
+            chat_type="group",
+            user_id="user-1",
+            group_id="group-1",
+        )
+        other_group_context = make_context(
+            ".add 群卡 侦查 +5",
+            chat_type="group",
+            user_id="user-2",
+            group_id="group-2",
+        )
+        self.recorder.record(owner_context)
+        self.recorder.record(other_group_context)
+        handle_attribute_command(owner_context, self.services)
+
+        add_actions = handle_attribute_command(other_group_context, self.services)
+        del_actions = handle_attribute_command(
+            make_context(
+                ".st del 群卡",
+                chat_type="group",
+                user_id="user-2",
+                group_id="group-2",
+            ),
+            self.services,
+        )
+
+        self.assertIn("未找到角色卡", add_actions[0].content)
+        self.assertIn("已删除 0 张角色卡", del_actions[0].content)
+        self.assertIn("未找到", del_actions[0].content)
+        card = self.recorder.get_current_character_card(owner_context)
+        self.assertEqual(card["attributes"]["侦查"], 70)
 
     def test_group_card_is_accessible_in_group_and_owner_private_chat(self):
         owner_group_context = make_context(

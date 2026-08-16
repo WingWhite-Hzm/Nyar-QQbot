@@ -163,11 +163,10 @@ class MessageRecorder:
         context: MessageContext,
         selectors: list[str],
     ) -> dict[str, list[str] | int]:
-        """按序号、card_id 或唯一角色名删除当前窗口可访问且属于当前用户的角色卡。"""
+        """按序号、card_id 或唯一角色名删除当前聊天域可访问的角色卡。"""
         accessible_cards = self.get_accessible_character_cards(context)
         selected_cards: list[dict] = []
         ambiguous: list[str] = []
-        forbidden: list[str] = []
         not_found: list[str] = []
 
         for selector in selectors:
@@ -181,10 +180,6 @@ class MessageRecorder:
                 continue
             if card is None:
                 not_found.append(selector)
-                continue
-
-            if str(card.get("owner_openid", "")).strip() != context.user_id:
-                forbidden.append(_format_card_reference(card))
                 continue
 
             selected_cards.append(card)
@@ -209,7 +204,6 @@ class MessageRecorder:
         return {
             "deleted": deleted_count,
             "ambiguous": ambiguous,
-            "forbidden": forbidden,
             "not_found": not_found,
         }
 
@@ -317,9 +311,3 @@ class MessageRecorder:
                 "display_name_source": "global_nickname",
             }
         return {"display_name": "", "display_name_source": "fallback"}
-
-
-def _format_card_reference(card: dict) -> str:
-    name = str(card.get("name", "")).strip() or "未命名角色"
-    card_id = str(card.get("card_id", "")).strip()
-    return f"{name}({card_id})" if card_id else name

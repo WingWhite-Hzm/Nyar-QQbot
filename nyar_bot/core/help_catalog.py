@@ -107,7 +107,7 @@ DEFAULT_HELP_TOPICS: dict[str, dict[str, Any]] = {
             ".st 属性...：使用当前昵称作为角色名建卡。\n"
             ".st list：列出当前可访问角色卡。\n"
             ".st show <角色名|序号|card_id|@all> [属性]：查看角色卡或指定属性。\n"
-            ".st del <序号|card_id|角色名>：删除自己的角色卡。\n"
+            ".st del <序号|card_id|角色名>：删除当前聊天域内的角色卡。\n"
             ".st clr：清空当前作用域下自己拥有的角色卡。"
         ),
     },
@@ -117,7 +117,7 @@ DEFAULT_HELP_TOPICS: dict[str, dict[str, Any]] = {
             ".add [角色名] <属性> <变动值>\n"
             "修改已有角色卡的指定属性，变动值可以是整数或普通 D 表达式。\n"
             "示例：.add 调查员 侦查 +5、.add 体力 -2D3。\n"
-            "不能修改不属于自己的角色卡。"
+            "可以修改当前聊天域内可访问的角色卡。"
         ),
     },
     "pic": {

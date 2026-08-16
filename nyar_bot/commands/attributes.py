@@ -91,13 +91,6 @@ def handle_attribute_command(
                     names="，".join(result["ambiguous"]),
                 )
             )
-        if result["forbidden"]:
-            message_parts.append(
-                services.reply_templates.render(
-                    "attribute.delete_forbidden",
-                    names="，".join(result["forbidden"]),
-                )
-            )
         if result["not_found"]:
             message_parts.append(
                 services.reply_templates.render(
@@ -426,7 +419,7 @@ def _resolve_mutable_card(
     role_name: str,
     services: CommandServices,
 ) -> tuple[dict, str]:
-    """定位可修改的角色卡；省略角色名时沿用 .rd 的默认选卡规则。"""
+    """在当前聊天域可访问的角色卡中定位修改目标。"""
     if role_name:
         card = recorder.resolve_accessible_character_card(context, role_name)
         if card == "ambiguous":
@@ -437,16 +430,10 @@ def _resolve_mutable_card(
                 selector=role_name,
             )
     else:
-        owned_cards = recorder.get_owned_accessible_character_cards(context)
-        card = owned_cards[0] if len(owned_cards) == 1 else recorder.get_current_character_card(context)
+        card = recorder.get_current_character_card(context)
         if card is None:
             return {}, services.reply_templates.render("attribute.no_mutable_cards")
 
-    if str(card.get("owner_openid", "")).strip() != context.user_id:
-        return {}, services.reply_templates.render(
-            "attribute.card_forbidden",
-            card_name=_card_name(card, services),
-        )
     return card, ""
 
 
