@@ -989,6 +989,9 @@ def _entry_from_snapshot_payload(
     return LongTermMemoryEntry(
         scope_key=scope_key,
         content=content,
+        entry_id=str(payload.get("entry_id", "")).strip(),
+        content_hash=str(payload.get("content_hash", "")).strip(),
+        index_status=str(payload.get("index_status", "pending")).strip() or "pending",
         category=str(payload.get("category", "")).strip(),
         tags=tuple(_text_list(payload.get("tags", []))),
         visibility=str(payload.get("visibility", "local")).strip() or "local",

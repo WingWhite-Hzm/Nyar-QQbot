@@ -391,8 +391,11 @@ def _normalize_record_for_compare(record: MemoryRecord) -> dict[str, Any]:
 
 def _entry_signature(entry: LongTermMemoryEntry) -> tuple:
     return (
+        entry.entry_id,
         entry.scope_key,
         entry.content,
+        entry.content_hash,
+        entry.index_status,
         entry.category,
         tuple(entry.tags),
         entry.visibility,

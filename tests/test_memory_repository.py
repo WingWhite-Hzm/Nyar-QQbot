@@ -1,6 +1,8 @@
+import hashlib
+import json
 import tempfile
 import unittest
-import json
+import uuid
 from pathlib import Path
 
 from nyar_bot.ai.memory_repository import (
@@ -51,6 +53,63 @@ class MemoryRepositoryTest(unittest.TestCase):
 
         self.assertEqual(repository.get_memory("global"), "长期设定")
         self.assertEqual(repository.get_memory("missing"), "")
+
+    def test_json_long_term_entries_receive_stable_index_metadata(self):
+        repository = JsonLongTermMemoryRepository(self.directory / "long.json")
+        repository.append_memory_entry(
+            LongTermMemoryEntry(scope_key="global", content="长期稳定设定")
+        )
+
+        first_entry = repository.list_memory_entries("global")[0]
+        second_entry = repository.list_memory_entries("global")[0]
+        raw_entry = json.loads(
+            (self.directory / "long.json").read_text(encoding="utf-8")
+        )["global"]["entries"][0]
+
+        self.assertEqual(first_entry.entry_id, second_entry.entry_id)
+        self.assertEqual(str(uuid.UUID(first_entry.entry_id)), first_entry.entry_id)
+        self.assertEqual(
+            first_entry.content_hash,
+            hashlib.sha256("长期稳定设定".encode("utf-8")).hexdigest(),
+        )
+        self.assertEqual(first_entry.index_status, "pending")
+        self.assertEqual(raw_entry["entry_id"], first_entry.entry_id)
+        self.assertEqual(raw_entry["content_hash"], first_entry.content_hash)
+
+    def test_json_long_term_read_resets_stale_index_hash(self):
+        entry_id = str(uuid.uuid4())
+        memory_path = self.directory / "long.json"
+        memory_path.write_text(
+            json.dumps(
+                {
+                    "global": {
+                        "entries": [
+                            {
+                                "entry_id": entry_id,
+                                "content": "已修改正文",
+                                "content_hash": hashlib.sha256(
+                                    "旧正文".encode("utf-8")
+                                ).hexdigest(),
+                                "index_status": "indexed",
+                            }
+                        ]
+                    }
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        entry = JsonLongTermMemoryRepository(memory_path).list_memory_entries(
+            "global"
+        )[0]
+
+        self.assertEqual(entry.entry_id, entry_id)
+        self.assertEqual(
+            entry.content_hash,
+            hashlib.sha256("已修改正文".encode("utf-8")).hexdigest(),
+        )
+        self.assertEqual(entry.index_status, "pending")
 
     def test_json_long_term_repository_finds_allowed_scope_memories_by_relevance(self):
         memory_path = self.directory / "long.json"
@@ -312,6 +371,94 @@ class MemoryRepositoryTest(unittest.TestCase):
         self.assertIn("ai_memory_maintenance_state", tables)
         self.assertEqual(version, SQLITE_SCHEMA_VERSION)
 
+    def test_sqlite_schema_backfills_stable_long_term_entry_metadata(self):
+        factory = self._sqlite_factory()
+        connection = factory.connect()
+        try:
+            connection.execute(
+                """
+                CREATE TABLE ai_long_term_memory_entries (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    scope_key TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT '',
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    visibility TEXT NOT NULL DEFAULT 'local',
+                    importance REAL NOT NULL DEFAULT 1.0,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(scope_key, content, category)
+                )
+                """
+            )
+            connection.execute(
+                """
+                INSERT INTO ai_long_term_memory_entries(scope_key, content, category)
+                VALUES ('group:G-1', '旧版记忆', 'group_setting')
+                """
+            )
+            connection.commit()
+
+            initialize_sqlite_memory_schema(connection)
+            first_row = connection.execute(
+                """
+                SELECT entry_id, content_hash, index_status
+                FROM ai_long_term_memory_entries
+                """
+            ).fetchone()
+            initialize_sqlite_memory_schema(connection)
+            second_row = connection.execute(
+                """
+                SELECT entry_id, content_hash, index_status
+                FROM ai_long_term_memory_entries
+                """
+            ).fetchone()
+        finally:
+            connection.close()
+
+        self.assertEqual(first_row["entry_id"], second_row["entry_id"])
+        self.assertEqual(str(uuid.UUID(first_row["entry_id"])), first_row["entry_id"])
+        self.assertEqual(
+            first_row["content_hash"],
+            hashlib.sha256("旧版记忆".encode("utf-8")).hexdigest(),
+        )
+        self.assertEqual(first_row["index_status"], "pending")
+
+    def test_sqlite_schema_resets_index_status_when_content_hash_is_stale(self):
+        factory = self._sqlite_factory()
+        connection = factory.connect()
+        try:
+            initialize_sqlite_memory_schema(connection)
+            connection.execute(
+                """
+                INSERT INTO ai_long_term_memory_entries(
+                    entry_id, scope_key, content, content_hash, index_status
+                )
+                VALUES (?, 'global', '修改后的正文', ?, 'indexed')
+                """,
+                (
+                    str(uuid.uuid4()),
+                    hashlib.sha256("修改前的正文".encode("utf-8")).hexdigest(),
+                ),
+            )
+            connection.commit()
+
+            initialize_sqlite_memory_schema(connection)
+            row = connection.execute(
+                """
+                SELECT content_hash, index_status
+                FROM ai_long_term_memory_entries
+                """
+            ).fetchone()
+        finally:
+            connection.close()
+
+        self.assertEqual(
+            row["content_hash"],
+            hashlib.sha256("修改后的正文".encode("utf-8")).hexdigest(),
+        )
+        self.assertEqual(row["index_status"], "pending")
+
     def test_sqlite_rolling_repository_appends_trims_and_lists_records(self):
         repository = SqliteRollingMemoryRepository(
             self._sqlite_factory(),
@@ -404,6 +551,41 @@ class MemoryRepositoryTest(unittest.TestCase):
 
         self.assertEqual(repository.get_memory("global"), "更新后的长期设定")
         self.assertEqual(repository.get_memory("missing"), "")
+
+    def test_sqlite_long_term_entry_preserves_id_and_resets_stale_hash(self):
+        repository = SqliteLongTermMemoryRepository(self._sqlite_factory())
+        entry_id = str(uuid.uuid4())
+        old_hash = hashlib.sha256("原始内容".encode("utf-8")).hexdigest()
+        repository.append_memory_entry(
+            LongTermMemoryEntry(
+                scope_key="global",
+                content="原始内容",
+                entry_id=entry_id,
+                content_hash=old_hash,
+                index_status="indexed",
+            )
+        )
+
+        repository.replace_memory_entries(
+            "global",
+            [
+                LongTermMemoryEntry(
+                    scope_key="global",
+                    content="更新后的内容",
+                    entry_id=entry_id,
+                    content_hash=old_hash,
+                    index_status="indexed",
+                )
+            ],
+        )
+        entry = repository.list_memory_entries("global")[0]
+
+        self.assertEqual(entry.entry_id, entry_id)
+        self.assertEqual(
+            entry.content_hash,
+            hashlib.sha256("更新后的内容".encode("utf-8")).hexdigest(),
+        )
+        self.assertEqual(entry.index_status, "pending")
 
     def test_sqlite_long_term_repository_finds_allowed_scope_memories(self):
         repository = SqliteLongTermMemoryRepository(self._sqlite_factory())

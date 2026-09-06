@@ -1,7 +1,9 @@
+import hashlib
 import json
 import re
 import sqlite3
 import time
+import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,7 +14,7 @@ from nyar_bot.storage.json_store import JsonStore, StorageError
 
 
 MemoryRecord = dict[str, Any]
-SQLITE_SCHEMA_VERSION = 4
+SQLITE_SCHEMA_VERSION = 5
 SQLITE_ROLLING_MEMORY_TABLE = "ai_rolling_memory_entries"
 SQLITE_LONG_TERM_MEMORY_TABLE = "ai_long_term_memories"
 SQLITE_LONG_TERM_ENTRY_TABLE = "ai_long_term_memory_entries"
@@ -22,6 +24,15 @@ SQLITE_MAINTENANCE_STATE_TABLE = "ai_memory_maintenance_state"
 _SQLITE_JOURNAL_MODES = {"DELETE", "TRUNCATE", "PERSIST", "MEMORY", "WAL", "OFF"}
 _GLOBAL_SCOPE_KEY = "global"
 _PRIVATE_ONLY_VISIBILITY = "private_only"
+LONG_TERM_INDEX_STATUS_PENDING = "pending"
+LONG_TERM_INDEX_STATUS_INDEXED = "indexed"
+LONG_TERM_INDEX_STATUS_FAILED = "failed"
+_LONG_TERM_INDEX_STATUSES = {
+    LONG_TERM_INDEX_STATUS_PENDING,
+    LONG_TERM_INDEX_STATUS_INDEXED,
+    LONG_TERM_INDEX_STATUS_FAILED,
+}
+_LONG_TERM_ENTRY_ID_NAMESPACE = uuid.UUID("ce4e7daf-82d0-5a5a-972b-14dd1f561060")
 _LONG_TERM_QUERY_CATEGORY_WORDS: dict[str, tuple[str, ...]] = {
     "group_preference": ("偏好", "喜欢", "讨厌", "习惯", "口味", "倾向"),
     "user_preference": ("偏好", "喜欢", "讨厌", "习惯", "口味", "本人", "我的"),
@@ -189,6 +200,9 @@ class LongTermMemoryEntry:
 
     scope_key: str
     content: str
+    entry_id: str = ""
+    content_hash: str = ""
+    index_status: str = LONG_TERM_INDEX_STATUS_PENDING
     category: str = ""
     tags: tuple[str, ...] = ()
     visibility: str = "local"
@@ -283,9 +297,22 @@ class JsonLongTermMemoryRepository:
         return _long_term_content_from_json_value(memory_data)
 
     def set_memory(self, scope_key: str, content: str) -> None:
+        normalized_scope = str(scope_key).strip()
+        if not normalized_scope:
+            raise MemoryRepositoryError("JSON 长时记忆作用域不能为空")
+        normalized_entry = _normalize_long_term_entry(
+            LongTermMemoryEntry(scope_key=normalized_scope, content=content)
+        )
         with self.store.locked():
             data = self.store.load()
-            data[scope_key] = {"content": content.strip()}
+            data[normalized_scope] = {
+                "entries": (
+                    [_long_term_entry_to_record(normalized_entry)]
+                    if normalized_entry is not None
+                    else []
+                ),
+                "updated_at": _now_text(),
+            }
             self.store.save(data)
 
     def append_memory_entry(self, entry: LongTermMemoryEntry) -> None:
@@ -761,8 +788,11 @@ def initialize_sqlite_memory_schema(connection: sqlite3.Connection) -> None:
 
         CREATE TABLE IF NOT EXISTS {SQLITE_LONG_TERM_ENTRY_TABLE} (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            entry_id TEXT NOT NULL DEFAULT '',
             scope_key TEXT NOT NULL,
             content TEXT NOT NULL,
+            content_hash TEXT NOT NULL DEFAULT '',
+            index_status TEXT NOT NULL DEFAULT '{LONG_TERM_INDEX_STATUS_PENDING}',
             category TEXT NOT NULL DEFAULT '',
             tags_json TEXT NOT NULL DEFAULT '[]',
             visibility TEXT NOT NULL DEFAULT 'local',
@@ -843,6 +873,38 @@ def initialize_sqlite_memory_schema(connection: sqlite3.Connection) -> None:
         SQLITE_LONG_TERM_MEMORY_TABLE,
         "importance",
         "REAL NOT NULL DEFAULT 1.0",
+    )
+    _ensure_sqlite_column(
+        connection,
+        SQLITE_LONG_TERM_ENTRY_TABLE,
+        "entry_id",
+        "TEXT NOT NULL DEFAULT ''",
+    )
+    _ensure_sqlite_column(
+        connection,
+        SQLITE_LONG_TERM_ENTRY_TABLE,
+        "content_hash",
+        "TEXT NOT NULL DEFAULT ''",
+    )
+    _ensure_sqlite_column(
+        connection,
+        SQLITE_LONG_TERM_ENTRY_TABLE,
+        "index_status",
+        f"TEXT NOT NULL DEFAULT '{LONG_TERM_INDEX_STATUS_PENDING}'",
+    )
+    _backfill_long_term_entry_metadata(connection)
+    connection.execute(
+        f"""
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_long_term_entries_entry_id
+        ON {SQLITE_LONG_TERM_ENTRY_TABLE}(entry_id)
+        WHERE entry_id != ''
+        """
+    )
+    connection.execute(
+        f"""
+        CREATE INDEX IF NOT EXISTS idx_ai_long_term_entries_index_status
+        ON {SQLITE_LONG_TERM_ENTRY_TABLE}(index_status, scope_key)
+        """
     )
     connection.commit()
 
@@ -1051,6 +1113,9 @@ class SqliteLongTermMemoryRepository:
 
     def set_memory(self, scope_key: str, content: str) -> None:
         normalized_scope = _normalize_scope_key(scope_key)
+        normalized_entry = _normalize_long_term_entry(
+            LongTermMemoryEntry(scope_key=normalized_scope, content=content)
+        )
         connection = self._connect()
         try:
             with connection:
@@ -1059,18 +1124,9 @@ class SqliteLongTermMemoryRepository:
                     f"DELETE FROM {SQLITE_LONG_TERM_ENTRY_TABLE} WHERE scope_key = ?",
                     (normalized_scope,),
                 )
-                connection.execute(
-                    f"""
-                    INSERT INTO {SQLITE_LONG_TERM_MEMORY_TABLE} (
-                        scope_key, content, category, tags_json, visibility, importance
-                    )
-                    VALUES (?, ?, '', '[]', 'local', 1.0)
-                    ON CONFLICT(scope_key) DO UPDATE SET
-                        content = excluded.content,
-                        updated_at = CURRENT_TIMESTAMP
-                    """,
-                    (normalized_scope, content.strip()),
-                )
+                if normalized_entry is not None:
+                    self._insert_memory_entry(connection, normalized_entry)
+                self._refresh_legacy_scope_content(connection, normalized_scope)
         except sqlite3.Error as error:
             raise MemoryRepositoryError(
                 f"SQLite 长时记忆写入失败：{normalized_scope}"
@@ -1207,8 +1263,8 @@ class SqliteLongTermMemoryRepository:
             placeholders = ", ".join("?" for _ in allowed_scope_keys)
             structured_rows = connection.execute(
                 f"""
-                SELECT scope_key, content, category, tags_json, visibility,
-                       importance, updated_at
+                SELECT entry_id, scope_key, content, content_hash, index_status,
+                       category, tags_json, visibility, importance, updated_at
                 FROM {SQLITE_LONG_TERM_ENTRY_TABLE}
                 WHERE scope_key IN ({placeholders})
                 ORDER BY id ASC
@@ -1262,8 +1318,8 @@ class SqliteLongTermMemoryRepository:
     ) -> list[LongTermMemoryEntry]:
         rows = connection.execute(
             f"""
-            SELECT scope_key, content, category, tags_json, visibility,
-                   importance, updated_at
+            SELECT entry_id, scope_key, content, content_hash, index_status,
+                   category, tags_json, visibility, importance, updated_at
             FROM {SQLITE_LONG_TERM_ENTRY_TABLE}
             WHERE scope_key = ?
             ORDER BY id ASC
@@ -1312,13 +1368,17 @@ class SqliteLongTermMemoryRepository:
         connection.execute(
             f"""
             INSERT OR IGNORE INTO {SQLITE_LONG_TERM_ENTRY_TABLE} (
-                scope_key, content, category, tags_json, visibility, importance
+                entry_id, scope_key, content, content_hash, index_status,
+                category, tags_json, visibility, importance
             )
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                entry.entry_id,
                 entry.scope_key,
                 entry.content,
+                entry.content_hash,
+                entry.index_status,
                 entry.category,
                 _scope_keys_to_json(entry.tags),
                 entry.visibility,
@@ -1637,10 +1697,29 @@ def _row_to_memory_record(row: sqlite3.Row) -> MemoryRecord:
 
 
 def _row_to_long_term_entry(row: sqlite3.Row) -> LongTermMemoryEntry:
+    row_keys = set(row.keys())
+    scope_key = str(row["scope_key"])
+    content = str(row["content"]).strip()
+    category = str(row["category"]).strip()
     return LongTermMemoryEntry(
-        scope_key=str(row["scope_key"]),
-        content=str(row["content"]).strip(),
-        category=str(row["category"]).strip(),
+        scope_key=scope_key,
+        content=content,
+        entry_id=(
+            str(row["entry_id"]).strip()
+            if "entry_id" in row_keys and str(row["entry_id"]).strip()
+            else _stable_long_term_entry_id(scope_key, content, category)
+        ),
+        content_hash=(
+            str(row["content_hash"]).strip()
+            if "content_hash" in row_keys and str(row["content_hash"]).strip()
+            else _long_term_content_hash(content)
+        ),
+        index_status=(
+            _normalize_long_term_index_status(row["index_status"])
+            if "index_status" in row_keys
+            else LONG_TERM_INDEX_STATUS_PENDING
+        ),
+        category=category,
         tags=tuple(_scope_keys_from_json(str(row["tags_json"]))),
         visibility=str(row["visibility"]).strip() or "local",
         importance=_normalize_importance(row["importance"]),
@@ -1658,6 +1737,17 @@ def _normalize_long_term_entry(
     return LongTermMemoryEntry(
         scope_key=scope_key,
         content=content,
+        entry_id=(
+            _normalize_long_term_entry_id(entry.entry_id)
+            if str(entry.entry_id).strip()
+            else _stable_long_term_entry_id(
+                scope_key,
+                content,
+                str(entry.category).strip(),
+            )
+        ),
+        content_hash=_long_term_content_hash(content),
+        index_status=_normalized_index_status_for_content(entry, content),
         category=str(entry.category).strip(),
         tags=tuple(_normalize_tag_list(entry.tags)),
         visibility=str(entry.visibility).strip() or "local",
@@ -1672,9 +1762,17 @@ def _normalize_long_term_entries_for_scope(
 ) -> list[LongTermMemoryEntry]:
     normalized_entries: list[LongTermMemoryEntry] = []
     for entry in entries:
+        scope_changed = str(entry.scope_key).strip() != scope_key
         scoped_entry = LongTermMemoryEntry(
             scope_key=scope_key,
             content=entry.content,
+            entry_id=entry.entry_id,
+            content_hash=entry.content_hash,
+            index_status=(
+                LONG_TERM_INDEX_STATUS_PENDING
+                if scope_changed
+                else entry.index_status
+            ),
             category=entry.category,
             tags=entry.tags,
             visibility=entry.visibility,
@@ -1689,7 +1787,10 @@ def _normalize_long_term_entries_for_scope(
 
 def _long_term_entry_to_record(entry: LongTermMemoryEntry) -> dict[str, Any]:
     return {
+        "entry_id": entry.entry_id,
         "content": entry.content,
+        "content_hash": entry.content_hash,
+        "index_status": entry.index_status,
         "category": entry.category,
         "tags": list(entry.tags),
         "visibility": entry.visibility,
@@ -1940,9 +2041,26 @@ def _long_term_entry_from_mapping(
         return None
     if not isinstance(value, dict):
         return LongTermMemoryEntry(scope_key=scope_key, content=content)
+    computed_hash = _long_term_content_hash(content)
+    stored_hash = str(value.get("content_hash", "")).strip()
+    index_status = _normalize_long_term_index_status(
+        value.get("index_status", LONG_TERM_INDEX_STATUS_PENDING)
+    )
+    if stored_hash != computed_hash:
+        index_status = LONG_TERM_INDEX_STATUS_PENDING
     return LongTermMemoryEntry(
         scope_key=scope_key,
         content=content,
+        entry_id=(
+            str(value.get("entry_id", "")).strip()
+            or _stable_long_term_entry_id(
+                scope_key,
+                content,
+                str(value.get("category", "")).strip(),
+            )
+        ),
+        content_hash=computed_hash,
+        index_status=index_status,
         category=str(value.get("category", "")).strip(),
         tags=tuple(_normalize_tag_list(value.get("tags", []))),
         visibility=str(value.get("visibility", "local")).strip() or "local",
@@ -2105,6 +2223,104 @@ def _normalize_importance(value: Any) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return 1.0
     return max(0.0, float(value))
+
+
+def _stable_long_term_entry_id(scope_key: str, content: str, category: str) -> str:
+    """为旧数据生成可重复 UUID；一旦写入仓库后便作为持久主键保存。"""
+    payload = "\0".join(
+        [
+            str(scope_key).strip(),
+            re.sub(r"\s+", " ", str(content).strip()).casefold(),
+            str(category).strip(),
+        ]
+    )
+    return str(uuid.uuid5(_LONG_TERM_ENTRY_ID_NAMESPACE, payload))
+
+
+def _normalize_long_term_entry_id(value: Any) -> str:
+    try:
+        return str(uuid.UUID(str(value).strip()))
+    except (ValueError, AttributeError, TypeError) as error:
+        raise MemoryRepositoryError("长时记忆 entry_id 必须是有效 UUID") from error
+
+
+def _long_term_content_hash(content: str) -> str:
+    return hashlib.sha256(str(content).strip().encode("utf-8")).hexdigest()
+
+
+def _normalize_long_term_index_status(value: Any) -> str:
+    normalized_status = str(value).strip().lower()
+    if normalized_status not in _LONG_TERM_INDEX_STATUSES:
+        return LONG_TERM_INDEX_STATUS_PENDING
+    return normalized_status
+
+
+def _normalized_index_status_for_content(
+    entry: LongTermMemoryEntry,
+    normalized_content: str,
+) -> str:
+    computed_hash = _long_term_content_hash(normalized_content)
+    stored_hash = str(entry.content_hash).strip()
+    if stored_hash != computed_hash:
+        return LONG_TERM_INDEX_STATUS_PENDING
+    return _normalize_long_term_index_status(entry.index_status)
+
+
+def _backfill_long_term_entry_metadata(connection: sqlite3.Connection) -> None:
+    """为 v5 之前的结构化长时记忆补齐稳定主键和派生索引状态。"""
+    rows = connection.execute(
+        f"""
+        SELECT id, entry_id, scope_key, content, content_hash, index_status, category
+        FROM {SQLITE_LONG_TERM_ENTRY_TABLE}
+        ORDER BY id ASC
+        """
+    ).fetchall()
+    used_entry_ids: set[str] = set()
+    for row in rows:
+        row_id = int(row["id"])
+        stored_entry_id = str(row["entry_id"]).strip()
+        stored_hash = str(row["content_hash"]).strip()
+        stored_index_status = str(row["index_status"]).strip()
+        entry_id = stored_entry_id
+        if entry_id:
+            try:
+                entry_id = _normalize_long_term_entry_id(entry_id)
+            except MemoryRepositoryError:
+                entry_id = ""
+        if not entry_id or entry_id in used_entry_ids:
+            entry_id = _stable_long_term_entry_id(
+                str(row["scope_key"]),
+                str(row["content"]),
+                str(row["category"]),
+            )
+            if entry_id in used_entry_ids:
+                entry_id = str(
+                    uuid.uuid5(_LONG_TERM_ENTRY_ID_NAMESPACE, f"{entry_id}\0{row_id}")
+                )
+        used_entry_ids.add(entry_id)
+        content_hash = _long_term_content_hash(str(row["content"]))
+        index_status = _normalize_long_term_index_status(stored_index_status)
+        if stored_hash != content_hash:
+            index_status = LONG_TERM_INDEX_STATUS_PENDING
+        if (
+            stored_entry_id == entry_id
+            and stored_hash == content_hash
+            and stored_index_status == index_status
+        ):
+            continue
+        connection.execute(
+            f"""
+            UPDATE {SQLITE_LONG_TERM_ENTRY_TABLE}
+            SET entry_id = ?, content_hash = ?, index_status = ?
+            WHERE id = ?
+            """,
+            (
+                entry_id,
+                content_hash,
+                index_status,
+                row_id,
+            ),
+        )
 
 
 def _ensure_sqlite_column(

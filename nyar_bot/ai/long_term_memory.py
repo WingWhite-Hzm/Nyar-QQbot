@@ -427,6 +427,9 @@ def _merge_duplicate_entry_metadata(
     return LongTermMemoryEntry(
         scope_key=first_entry.scope_key,
         content=_longer_text(first_entry.content, second_entry.content),
+        entry_id=first_entry.entry_id,
+        # 合并后正文可能变化，交给仓储重新计算哈希并标记待索引。
+        index_status="pending",
         category=first_entry.category or second_entry.category,
         tags=tuple(_unique_texts([*first_entry.tags, *second_entry.tags])),
         visibility=(
