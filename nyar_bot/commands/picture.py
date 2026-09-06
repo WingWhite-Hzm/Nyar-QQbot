@@ -39,7 +39,7 @@ def handle_picture_command(
 
     name = services.reply_templates.render("common.user_name")
     if services.message_recorder is not None:
-        name = services.message_recorder.get_display_name(context)
+        name = services.message_recorder.get_reply_display_name(context)
 
     text = services.reply_templates.render(
         "picture.random",

@@ -43,6 +43,7 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
         client.message_recorder.replay_store = Mock()
         client.message_recorder.replay_store.is_enabled.return_value = False
         client.message_recorder.get_character_card_display_name.return_value = "用户"
+        client.message_recorder.get_reply_display_name.return_value = "用户"
         client.message_recorder.get_display_name_info.return_value = {
             "display_name": "测试昵称",
             "display_name_source": "group_nickname",

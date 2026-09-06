@@ -186,7 +186,7 @@ def _format_jrrp_reply(
 def _display_name(context: MessageContext, services: CommandServices) -> str:
     if services.message_recorder is None:
         return services.reply_templates.render("common.user_name")
-    return services.message_recorder.get_display_name(context)
+    return services.message_recorder.get_reply_display_name(context)
 
 
 def _today() -> str:

@@ -273,12 +273,38 @@ class MessageRecorder:
         return cards[0] if cards else None
 
     def get_character_card_display_name(self, context: MessageContext) -> str:
-        card = self.get_current_character_card(context)
-        if card is not None:
-            card_name = str(card.get("name", "")).strip()
-            if card_name:
-                return card_name
-        return self.get_display_name(context)
+        """兼容旧调用；回复称呼不再直接采用当前域第一张可访问角色卡。"""
+        return self.get_reply_display_name(context)
+
+    def get_reply_display_name(self, context: MessageContext) -> str:
+        """返回回复称呼：昵称优先，否则取当前作用域内用户首张角色卡。"""
+        info = self.get_display_name_info(context)
+        nickname = str(info.get("display_name", "")).strip()
+        if nickname:
+            return nickname
+
+        card_name = self._get_first_owned_scope_card_name(context)
+        if card_name:
+            return card_name
+        return "用户" if context.is_private_chat() else "调查员"
+
+    def _get_first_owned_scope_card_name(self, context: MessageContext) -> str:
+        """按 character_cards.json 字典顺序取当前用户在当前作用域的第 0 张卡。"""
+        if context.is_group_chat():
+            cards = self.character_card_store.list_cards_by_owner_scope(
+                owner_openid=context.user_id,
+                scope="group",
+                group_openid=context.group_id or context.chat_id,
+            )
+        else:
+            cards = self.character_card_store.list_cards_by_owner_scope(
+                owner_openid=context.user_id,
+                scope="private",
+            )
+
+        if not cards:
+            return ""
+        return str(cards[0].get("name", "")).strip()
 
     def get_display_name(self, context: MessageContext) -> str:
         info = self.get_display_name_info(context)

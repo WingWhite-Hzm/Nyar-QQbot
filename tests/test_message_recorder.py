@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 from nyar_bot.core.context import MessageContext
+from nyar_bot.storage.character_card_store import CharacterCardStore
 from nyar_bot.storage.group_store import GroupStore
 from nyar_bot.storage.message_recorder import MessageRecorder
 from nyar_bot.storage.user_store import UserStore
@@ -14,7 +15,14 @@ class MessageRecorderTest(unittest.TestCase):
         directory = Path(self.temp_directory.name)
         self.user_store = UserStore(directory / "users.json")
         self.group_store = GroupStore(directory / "groups.json")
-        self.recorder = MessageRecorder(self.user_store, self.group_store)
+        self.character_card_store = CharacterCardStore(
+            directory / "character_cards.json"
+        )
+        self.recorder = MessageRecorder(
+            self.user_store,
+            self.group_store,
+            self.character_card_store,
+        )
 
     def tearDown(self):
         self.temp_directory.cleanup()
@@ -138,6 +146,71 @@ class MessageRecorderTest(unittest.TestCase):
         self.assertEqual(
             self.recorder.get_display_name_info(context),
             {"display_name": "本群调查员", "display_name_source": "group_nickname"},
+        )
+
+    def test_reply_name_prefers_nickname_then_first_owned_card_in_group_scope(self):
+        own_context = MessageContext(
+            chat_type="group",
+            event_type="test",
+            chat_id="group-1",
+            group_id="group-1",
+            user_id="member-1",
+            content=".r d1",
+            clean_content=".r d1",
+            message_id="message-1",
+        )
+        other_context = MessageContext(
+            chat_type="group",
+            event_type="test",
+            chat_id="group-1",
+            group_id="group-1",
+            user_id="member-2",
+            content=".st",
+            clean_content=".st",
+            message_id="message-2",
+        )
+        self.recorder.create_character_card(other_context, "别人的卡", {})
+        self.recorder.create_character_card(own_context, "自己的第零张卡", {})
+        self.recorder.create_character_card(own_context, "自己的第二张卡", {})
+
+        self.assertEqual(
+            self.recorder.get_reply_display_name(own_context),
+            "自己的第零张卡",
+        )
+
+        self.user_store.set_nickname("member-1", "全局昵称")
+        self.assertEqual(self.recorder.get_reply_display_name(own_context), "全局昵称")
+
+        self.group_store.set_member_nickname("group-1", "member-1", "本群昵称")
+        self.assertEqual(self.recorder.get_reply_display_name(own_context), "本群昵称")
+
+    def test_private_reply_name_uses_only_private_scope_card(self):
+        group_context = MessageContext(
+            chat_type="group",
+            event_type="test",
+            chat_id="group-1",
+            group_id="group-1",
+            user_id="user-1",
+            content=".st",
+            clean_content=".st",
+            message_id="message-1",
+        )
+        private_context = MessageContext(
+            chat_type="private",
+            event_type="test",
+            chat_id="user-1",
+            private_id="user-1",
+            user_id="user-1",
+            content=".r d1",
+            clean_content=".r d1",
+            message_id="message-2",
+        )
+        self.recorder.create_character_card(group_context, "群聊卡", {})
+        self.recorder.create_character_card(private_context, "私聊卡", {})
+
+        self.assertEqual(
+            self.recorder.get_reply_display_name(private_context),
+            "私聊卡",
         )
 
     def test_user_sign_result_stores_luck_and_image_url(self):

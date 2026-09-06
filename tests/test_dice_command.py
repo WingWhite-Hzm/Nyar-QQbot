@@ -94,6 +94,40 @@ class DiceCommandTest(unittest.TestCase):
 
         self.assertIn("骰子表达式错误", actions[0].content)
 
+    def test_plain_roll_name_prefers_nickname_then_first_owned_scope_card(self):
+        other_context = make_context(".r d1", "group", user_id="member-2")
+        own_context = make_context(".r d1", "group", user_id="member-1")
+        self.recorder.save_attributes(
+            other_context,
+            {"侦查": 20},
+            card_name="别人的卡",
+        )
+        self.recorder.save_attributes(
+            own_context,
+            {"侦查": 70},
+            card_name="自己的第零张卡",
+        )
+        self.recorder.save_attributes(
+            own_context,
+            {"力量": 50},
+            card_name="自己的第二张卡",
+        )
+
+        card_actions = handle_dice(own_context, self.services)
+
+        self.assertIn("<自己的第零张卡>", card_actions[0].content)
+        self.assertNotIn("别人的卡", card_actions[0].content)
+
+        self.recorder.group_store.set_member_nickname(
+            "group-1",
+            "member-1",
+            "本群昵称",
+        )
+        nickname_actions = handle_dice(own_context, self.services)
+
+        self.assertIn("<本群昵称>", nickname_actions[0].content)
+        self.assertNotIn("自己的第零张卡", nickname_actions[0].content)
+
     def test_rd_uses_current_character_card_attributes(self):
         context = make_context(".rd 侦查+20")
         self.recorder.record(context)

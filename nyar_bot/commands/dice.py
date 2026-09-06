@@ -70,7 +70,7 @@ def handle_dice(
 
     recorder = services.message_recorder
     name = (
-        recorder.get_character_card_display_name(context)
+        recorder.get_reply_display_name(context)
         if recorder
         else services.reply_templates.render("common.user_name")
     )
