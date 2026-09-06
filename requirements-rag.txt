@@ -1,0 +1,7 @@
+# P0 可选检索依赖基线：Windows x86-64 + CPython 3.13
+-r requirements.txt
+
+# sqlite-vec 仍为 pre-v1，必须锁定版本并通过 tools/check_rag_compatibility.py。
+sqlite-vec==0.1.9
+fastembed==0.8.0
+pypdf==6.17.0
