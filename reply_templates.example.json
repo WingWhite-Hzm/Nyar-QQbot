@@ -85,7 +85,7 @@
   "attribute.updated": "<{name}>已更新 {count} 项属性：{attributes}\n记录完成，数值没有趁机逃跑",
   "attribute.show": "<{name}>的属性：{attributes}",
   "attribute.changed": "<{name}>的 {attribute}：{old_value} -> {new_value}（变动 {change}）\n{details}",
-  "picture.random": "今日份的图图~",
+  "picture.random": "<{name}>今日份的图图~",
   "jrrp.draw": "<{name}>今日运势：{luck}/100\n命运波形已经固定，接受现实吧，人类\n{image_status}",
   "jrrp.repeat": "<{name}>今天已经抽过啦：{luck}/100\n不准偷偷刷新。命运看过你一次，就不会假装失忆\n{image_status}",
   "nickname.usage": "设置昵称：.nn <昵称>（最多 {max_length} 个字符，不能包含空格）",
