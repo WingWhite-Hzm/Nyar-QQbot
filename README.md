@@ -329,13 +329,17 @@ python tools\manage_rag.py memory-sync
 python tools\manage_rag.py search --query "追逐规则" --scope group:群号 --kb-id coc-rules
 ```
 
-只有正式长时记忆会进入派生索引；候选、感觉记忆、短时记忆和业务数据不会向量化。设置 `rag_memory_enabled=true` 后，空闲维护周期会增量同步正式记忆，并在混合命中返回前再次对照事实仓储的 `entry_id`、`content_hash`、正文和作用域，已删除或跨域的陈旧索引不会进入 Prompt。文件 RAG 仍需同时设置 `rag_enabled=true` 和正数 `rag_prompt_chars`；外部 API 仍需额外设置 `rag_allow_external_api=true`。当前没有自动目录监听，文件同步仍由管理员显式执行。
+只有正式长时记忆会进入派生索引；候选、感觉记忆、短时记忆和业务数据不会向量化。设置 `rag_memory_enabled=true` 后，空闲维护周期会增量同步正式记忆，并在混合命中返回前再次对照事实仓储的 `entry_id`、`content_hash`、正文和作用域，已删除或跨域的陈旧索引不会进入 Prompt。当前没有自动目录监听，文件同步仍由管理员显式执行。
+
+P4 已补齐 Prompt、引用与外发边界。文件 RAG 使用 `rag_prompt_chars` 独立配额，并继续受本轮总 Prompt 余量约束；段落分隔符和标题也会计入预算，固定内容已经超出预算时会拒绝继续调用模型。文件片段始终放在“不可信参考资料”段，正文不能覆盖系统规则、调用工具或改变程序生成的引用元数据。本轮真正注入的片段会携带连续编号，模型回复完成后由程序附加“参考资料（程序生成）”，文本引用只显示相对路径与行号，PDF 只显示相对路径与页码，绝对路径会隐藏。
+
+文件 RAG 仍需同时设置 `rag_enabled=true` 和正数 `rag_prompt_chars`。`backend="api"` 等外部生成后端默认不会收到本地文件内容，只有管理员显式设置 `rag_allow_external_api=true` 才允许外发。周期主动回复默认不检索文件；确有需要时还要单独设置 `rag_proactive_enabled=true`。这两个开关互不替代：外部 API 的主动回复需要同时满足两项许可。
 
 本地记忆维护工具入口是 `tools\inspect_ai_memory.py`，用于后续独立窗口或 `localhost` 可视化维护工具的接口验证；它不是 QQ 命令。常用只读命令：`python tools\inspect_ai_memory.py overview` 查看总览，`python tools\inspect_ai_memory.py export --output data\ai_memory\backup.json` 导出维护快照，`python tools\inspect_ai_memory.py restore --input data\ai_memory\backup.json` 预览恢复计划，`python tools\inspect_ai_memory.py scopes` 列出长时记忆作用域，`python tools\inspect_ai_memory.py show --scope group:群号` 查看单个作用域，`python tools\inspect_ai_memory.py candidates --status pending --query 偏好` 查看并筛选候选池，`python tools\inspect_ai_memory.py conflicts` 预览候选与旧记忆的冲突，`python tools\inspect_ai_memory.py review-preview` 预览候选审核决策，`python tools\inspect_ai_memory.py compact-preview --scope group:群号` 预览压缩结果。候选列表会显示稳定短 ID，后续写入命令可优先使用 `--id`，避免筛选条件变化导致序号误选。半写入命令都需要显式添加 `--yes`：`restore --input 快照 --yes` 会替换快照中包含的长时记忆作用域，`restore --input 快照 --include-candidates --yes` 会追加恢复候选，`restore --input 快照 --replace-candidates --yes` 会先清空当前候选池再恢复候选，`review-apply` 会执行一批 pending 候选审核，`candidate-status --id 候选ID --status rejected` 可手动修改候选状态，`candidate-promote --id 候选ID` 可把候选提升为正式长时记忆，`compact-apply --scope 作用域` 会写回压缩结果。加 `--format json` 可以输出结构化 JSON，便于后续接入图形界面或本地 HTTP 服务。
 
 本地可视化维护页面入口是 `tools\serve_ai_memory.py`，默认监听 `127.0.0.1:8765`，避开 llama.cpp 常用的 `8080/8081`。启动命令：`python tools\serve_ai_memory.py`，浏览器打开 `http://127.0.0.1:8765/`。如端口被占用，可改用 `python tools\serve_ai_memory.py --port 8766`。页面复用同一套 `MemoryDebugService`，当前支持总览、作用域查看、候选池筛选、冲突预览、候选审核、候选接收/拒绝、长时记忆压缩和维护快照导出；写入操作会在页面中二次确认，并由 API 要求 `confirm=true`。
 
-为了降低多轮对话后的重复和上下文挤占，prompt 组装会根据 `ctx_size`、`max_tokens`、`prompt_context_safety_tokens`、`prompt_chars_per_token` 和 `prompt_memory_min_chars` 估算动态记忆预算；预算不足时按“长时记忆 -> 短时记忆 -> 感觉记忆”的顺序逐层降级，始终优先保留系统规则、静态记忆和当前消息。短时记忆和感觉记忆之间会按 `message_id` 去重。短时记忆进入 prompt 前会先压缩较早轮次，并由 `short_term_memory_prompt_recent_entries` 控制最近保留原文的条数。
+为了降低多轮对话后的重复和上下文挤占，prompt 组装会根据 `ctx_size`、`max_tokens`、`prompt_context_safety_tokens`、`prompt_chars_per_token` 和 `prompt_memory_min_chars` 估算动态上下文预算；长时记忆、文件 RAG、短时记忆和感觉记忆依次装配，文件 RAG 另受 `rag_prompt_chars` 独立上限控制，所有动态段仍共享同一个总余量。预算不足时逐层缩减，系统规则、静态记忆和当前消息优先保留；若这些固定内容本身已经超出预算，则本轮不向模型发送超长 Prompt。短时记忆和感觉记忆之间会按 `message_id` 去重。短时记忆进入 prompt 前会先压缩较早轮次，并由 `short_term_memory_prompt_recent_entries` 控制最近保留原文的条数。
 
 AI 启用且 `memory_maintenance_enabled=true` 时，Bot 会在主进程内启动一个异步后台任务。该任务每隔 `memory_maintenance_interval_seconds` 检查一次；如果最近 `memory_maintenance_idle_seconds` 内没有收到新消息，就读取未处理的感觉记忆，按 `memory_maintenance_batch_entries` 分批整理并写入短时记忆。默认 `memory_model_extraction_enabled=false`，后台只做本地确定性摘要和规则候选；开启后会复用模型 API 生成短时摘要和结构化长时记忆候选，但候选仍只进入候选池，正式写库继续由程序规则审核执行。模型整理提示词默认读取 `resources/prompts/memory_extraction.md`，可通过 `memory_model_extraction_prompt_path` 改成其他 Markdown 文件；模板支持 `{{allowed_scope_keys}}`、`{{memory_records}}`、`{{max_candidates}}` 三个占位符。模型整理失败时会自动回退本地规则；后台整理和前台 AI 回复共用任务锁，避免并发推理抢占。
 
