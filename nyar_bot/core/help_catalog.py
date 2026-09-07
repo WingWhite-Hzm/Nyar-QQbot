@@ -9,6 +9,7 @@ from nyar_bot.core.reply_templates import ReplyTemplates
 DEFAULT_HELP_ORDER = [
     "help",
     "ai",
+    "rag",
     "replay",
     "r",
     "rh",
@@ -42,6 +43,16 @@ DEFAULT_HELP_TOPICS: dict[str, dict[str, Any]] = {
             "使用前需要在 config.json 中设置 ai.enabled=true。\n"
             "单聊开启后会回复所有非命令消息；群聊开启后会在 @ 机器人或消息包含触发词时回复，"
             "并可按配置主动参与群聊。"
+        ),
+    },
+    "rag": {
+        "summary": ".rag <问题>：显式使用当前聊天域允许的本地资料。",
+        "detail": (
+            ".rag <问题>\n"
+            "只在 RAG 发布模式为 explicit 或 auto 时可用。\n"
+            "检索范围严格限制为 global 和当前聊天域绑定的知识库；"
+            "回复末尾的路径、行号或页码引用由程序生成。\n"
+            "外部 API 还需要管理员显式允许本地资料外发。"
         ),
     },
     "replay": {

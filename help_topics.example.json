@@ -2,6 +2,7 @@
   "order": [
     "help",
     "ai",
+    "rag",
     "replay",
     "r",
     "rh",
@@ -23,6 +24,10 @@
     "ai": {
       "summary": ".ai [on|off]：开启或关闭聊天功能",
       "detail": ".ai / .ai status：查看当前聊天状态\n.ai on：开启当前单聊或群聊的聊天功能\n.ai off：关闭当前单聊或群聊的聊天功能\n单聊开启后，奈亚子会回复非命令消息\n群聊开启后，奈亚子会在被 @、命中触发词或满足主动参与配置时回复\n开关一开，混沌聊天探头就会从消息缝隙里伸出来"
+    },
+    "rag": {
+      "summary": ".rag <问题>：显式检索当前聊天域允许的本地资料",
+      "detail": ".rag <问题>\n仅在 RAG 发布模式为 explicit 或 auto 时可用\n只检索 global 与当前聊天域明确绑定的知识库\n回复末尾的相对路径、行号或 PDF 页码由程序生成\n外部模型还需要管理员单独允许资料外发"
     },
     "replay": {
       "summary": ".replay [on|off|status]：管理本地回放记录",

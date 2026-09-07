@@ -6,6 +6,7 @@ from nyar_bot.commands.help import handle_help_command
 from nyar_bot.commands.jrrp import handle_jrrp_command
 from nyar_bot.commands.nickname import handle_nickname_command
 from nyar_bot.commands.picture import handle_picture_command
+from nyar_bot.commands.rag import handle_rag_command
 from nyar_bot.commands.replay import handle_replay_command
 from nyar_bot.core.action import Action
 from nyar_bot.core.command_registry import CommandRegistry, RegisteredCommand
@@ -19,6 +20,7 @@ def _build_command_registry() -> CommandRegistry:
             RegisteredCommand("help", handle_help_command),
             RegisteredCommand("admin", handle_admin_command),
             RegisteredCommand("ai", handle_ai_command),
+            RegisteredCommand("rag", handle_rag_command),
             RegisteredCommand("replay", handle_replay_command),
             RegisteredCommand("nickname", handle_nickname_command),
             RegisteredCommand("attributes", handle_attribute_command),
