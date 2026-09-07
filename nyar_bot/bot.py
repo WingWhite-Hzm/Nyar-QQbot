@@ -42,6 +42,7 @@ from nyar_bot.ai.memory_repository import (
     SqliteMemoryConnectionSettings,
 )
 from nyar_bot.ai.proactive import AiProactiveGroupTracker, build_proactive_context
+from nyar_bot.ai.rag_rollout import RAG_REQUEST_PROACTIVE
 from nyar_bot.ai.runtime import AiRuntime
 from nyar_bot.ai.task_state import AiTaskManager
 from nyar_bot.core.action import Action, TargetType
@@ -377,6 +378,7 @@ class NyarClient(botpy.Client):
                 suppress_busy=True,
                 suppress_errors=True,
                 allow_file_rag=self.ai_config.rag_proactive_enabled,
+                rag_request_kind=RAG_REQUEST_PROACTIVE,
             )
             if action.type == "none" or not action.content:
                 continue

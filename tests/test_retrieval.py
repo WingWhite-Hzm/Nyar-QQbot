@@ -800,6 +800,32 @@ class RetrievalTest(unittest.TestCase):
         self.assertEqual(hits[0].lexical_rank, 1)
         self.assertIsNone(hits[0].vector_rank)
 
+    def test_vector_distance_gate_filters_unrelated_nearest_neighbor(self):
+        self.index.rebuild(
+            [
+                RetrievalRecord(
+                    "memory-apple",
+                    CORPUS_TYPE_MEMORY,
+                    "global",
+                    "苹果档案",
+                )
+            ]
+        )
+
+        gated = ReciprocalRankHybridRetriever(
+            self.index,
+            self.provider,
+            max_vector_distance=0.5,
+        ).retrieve(RetrievalQuery("香蕉", ("global",), limit=3))
+        permissive = ReciprocalRankHybridRetriever(
+            self.index,
+            self.provider,
+            max_vector_distance=2.0,
+        ).retrieve(RetrievalQuery("香蕉", ("global",), limit=3))
+
+        self.assertEqual(gated, [])
+        self.assertEqual([hit.record.record_id for hit in permissive], ["memory-apple"])
+
 
 if __name__ == "__main__":
     unittest.main()

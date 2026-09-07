@@ -263,6 +263,7 @@ class KnowledgeRagTest(unittest.TestCase):
         knowledge_store = _FixedKnowledgeStore([hit])
         enabled_config = AiConfig(
             rag_enabled=True,
+            rag_activation_mode="auto",
             rag_prompt_entries=4,
             rag_prompt_chars=600,
             long_term_memory_prompt_chars=0,
@@ -316,7 +317,11 @@ class KnowledgeRagTest(unittest.TestCase):
                 raise RuntimeError("index unavailable")
 
         builder = PromptBuilder(
-            AiConfig(rag_enabled=True, rag_prompt_chars=600),
+            AiConfig(
+                rag_enabled=True,
+                rag_activation_mode="auto",
+                rag_prompt_chars=600,
+            ),
             static_store=_EmptyStaticStore(),
             dynamic_store=_EmptyDynamicStore(),
             sensory_store=_EmptySensoryStore(),
@@ -345,6 +350,7 @@ class KnowledgeRagTest(unittest.TestCase):
         common = {
             "backend": "api",
             "rag_enabled": True,
+            "rag_activation_mode": "auto",
             "rag_prompt_chars": 600,
         }
 
@@ -383,7 +389,11 @@ class KnowledgeRagTest(unittest.TestCase):
         )
         knowledge_store = _FixedKnowledgeStore([hit])
         builder = PromptBuilder(
-            AiConfig(rag_enabled=True, rag_prompt_chars=600),
+            AiConfig(
+                rag_enabled=True,
+                rag_activation_mode="auto",
+                rag_prompt_chars=600,
+            ),
             static_store=_EmptyStaticStore(),
             dynamic_store=_EmptyDynamicStore(),
             sensory_store=_EmptySensoryStore(),
@@ -400,6 +410,44 @@ class KnowledgeRagTest(unittest.TestCase):
         self.assertNotIn("主动回复不应读取", result.messages[0].content)
         self.assertEqual(result.knowledge_citations, ())
         self.assertEqual(knowledge_store.calls, [])
+
+    def test_shadow_mode_retrieves_and_records_without_prompt_injection(self):
+        hit = RetrievalHit(
+            RetrievalRecord(
+                record_id="shadow-chunk",
+                corpus_type=CORPUS_TYPE_KNOWLEDGE,
+                scope_key="group:g1",
+                kb_id="kb",
+                content="shadow 命中内容",
+                source_ref="shadow.md:L1",
+            ),
+            score=1.0,
+        )
+        knowledge_store = _FixedKnowledgeStore([hit])
+        shadow_path = self.directory / "shadow.jsonl"
+        builder = PromptBuilder(
+            AiConfig(
+                rag_enabled=True,
+                rag_activation_mode="shadow",
+                rag_prompt_chars=0,
+                rag_shadow_log_path=str(shadow_path),
+            ),
+            static_store=_EmptyStaticStore(),
+            dynamic_store=_EmptyDynamicStore(),
+            sensory_store=_EmptySensoryStore(),
+            short_term_store=_EmptyShortTermStore(),
+            knowledge_store=knowledge_store,
+        )
+
+        result = builder.build(
+            "shadow 问题",
+            allowed_scope_keys=("group:g1",),
+        )
+
+        self.assertNotIn("shadow 命中内容", result.messages[0].content)
+        self.assertEqual(result.knowledge_citations, ())
+        self.assertEqual(len(knowledge_store.calls), 1)
+        self.assertTrue(shadow_path.exists())
 
 
 if __name__ == "__main__":

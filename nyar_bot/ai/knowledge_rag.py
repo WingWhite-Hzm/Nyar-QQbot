@@ -175,6 +175,7 @@ def build_knowledge_retrieval_components(
             retrieval_index,
             embedding_provider,
             rrf_k=config.rag_rrf_k,
+            max_vector_distance=config.rag_vector_max_distance,
             on_vector_error=_log_vector_fallback,
         )
         if embedding_provider is not None

@@ -78,10 +78,19 @@ class FakeAiRuntime:
         self.error = error
         self.chat_async_called = False
         self.allow_file_rag = None
+        self.rag_request_kind = None
 
-    async def chat_async(self, context, prompt, *, allow_file_rag=True):
+    async def chat_async(
+        self,
+        context,
+        prompt,
+        *,
+        allow_file_rag=True,
+        rag_request_kind="automatic",
+    ):
         self.chat_async_called = True
         self.allow_file_rag = allow_file_rag
+        self.rag_request_kind = rag_request_kind
         if self.error is not None:
             raise self.error
         return type("AiRuntimeResult", (), {"reply": self.reply})()
@@ -308,6 +317,10 @@ class AiChatServiceTest(unittest.TestCase):
         self.assertIn("[1] rules.md:L10-L12", result.reply)
         self.assertEqual(result.knowledge_citations[0].number, 1)
         self.assertFalse(prompt_builder.build.call_args.kwargs["allow_file_rag"])
+        self.assertEqual(
+            prompt_builder.build.call_args.kwargs["rag_request_kind"],
+            "automatic",
+        )
         short_term_contents = [
             entry["content"]
             for entry in ShortTermMemoryStore(

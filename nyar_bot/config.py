@@ -85,6 +85,8 @@ class AiConfig:
     rag_enabled: bool = False
     rag_allow_external_api: bool = False
     rag_proactive_enabled: bool = False
+    rag_activation_mode: str = "off"
+    rag_shadow_log_path: str = "data/logs/rag-shadow.jsonl"
     rag_retrieval_mode: str = "lexical"
     rag_memory_enabled: bool = False
     rag_index_path: str = "data/ai_retrieval/index.sqlite3"
@@ -96,6 +98,7 @@ class AiConfig:
     rag_embedding_threads: int = 2
     rag_embedding_batch_size: int = 32
     rag_rrf_k: int = 60
+    rag_vector_max_distance: float = 0.55
     rag_prompt_entries: int = 4
     rag_prompt_chars: int = 0
     rag_max_file_bytes: int = 20 * 1024 * 1024
@@ -267,6 +270,23 @@ def _optional_temperature(
     if temperature < 0 or temperature > 2:
         raise ConfigError(f"AI temperature 建议在 0 到 2 之间：{source} -> {field_name}")
     return temperature
+
+
+def _optional_cosine_distance(
+    data: dict[str, Any],
+    field_name: str,
+    default: float,
+    source: str | Path,
+) -> float:
+    value = data.get(field_name, default)
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ConfigError(f"配置字段必须是数字：{source} -> {field_name}")
+    distance = float(value)
+    if distance <= 0 or distance > 2:
+        raise ConfigError(
+            f"余弦距离阈值必须大于 0 且不超过 2：{source} -> {field_name}"
+        )
+    return distance
 
 
 def _optional_nullable_probability(
@@ -747,6 +767,19 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
             defaults.rag_proactive_enabled,
             source,
         ),
+        rag_activation_mode=_optional_choice(
+            raw_ai_config,
+            "rag_activation_mode",
+            defaults.rag_activation_mode,
+            {"off", "shadow", "explicit", "auto"},
+            source,
+        ),
+        rag_shadow_log_path=_optional_string(
+            raw_ai_config,
+            "rag_shadow_log_path",
+            defaults.rag_shadow_log_path,
+            source,
+        ),
         rag_retrieval_mode=_optional_choice(
             raw_ai_config,
             "rag_retrieval_mode",
@@ -812,6 +845,12 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
             raw_ai_config,
             "rag_rrf_k",
             defaults.rag_rrf_k,
+            source,
+        ),
+        rag_vector_max_distance=_optional_cosine_distance(
+            raw_ai_config,
+            "rag_vector_max_distance",
+            defaults.rag_vector_max_distance,
             source,
         ),
         rag_prompt_entries=_optional_positive_int(

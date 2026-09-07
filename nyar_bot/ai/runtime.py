@@ -19,6 +19,7 @@ from nyar_bot.ai.memory import (
 )
 from nyar_bot.ai.knowledge_rag import KnowledgeCitation, append_knowledge_citations
 from nyar_bot.ai.prompt_builder import PromptBuildError, PromptBuildResult, PromptBuilder
+from nyar_bot.ai.rag_rollout import RAG_REQUEST_AUTOMATIC
 from nyar_bot.config import AiConfig
 from nyar_bot.core.context import MessageContext
 from nyar_bot.storage.json_store import StorageError
@@ -90,6 +91,7 @@ class AiRuntime:
         prompt: str,
         *,
         allow_file_rag: bool = True,
+        rag_request_kind: str = RAG_REQUEST_AUTOMATIC,
     ) -> AiRuntimeResult:
         """同步执行一次 AI 回复。"""
         client = self.client or ModelApiClient(
@@ -103,6 +105,7 @@ class AiRuntime:
                 prompt,
                 memory_identity,
                 allow_file_rag=allow_file_rag,
+                rag_request_kind=rag_request_kind,
             )
             raw_reply = self._chat(client, prompt_result.messages)
             reply = append_knowledge_citations(
@@ -134,6 +137,7 @@ class AiRuntime:
         prompt: str,
         *,
         allow_file_rag: bool = True,
+        rag_request_kind: str = RAG_REQUEST_AUTOMATIC,
     ) -> AiRuntimeResult:
         """在线程中执行阻塞 HTTP 调用，避免卡住 botpy 事件循环。"""
         return await asyncio.to_thread(
@@ -141,6 +145,7 @@ class AiRuntime:
             context,
             prompt,
             allow_file_rag=allow_file_rag,
+            rag_request_kind=rag_request_kind,
         )
 
     def _check_models(self, client) -> None:
@@ -160,6 +165,7 @@ class AiRuntime:
         memory_identity: MemoryIdentity,
         *,
         allow_file_rag: bool,
+        rag_request_kind: str,
     ) -> PromptBuildResult:
         try:
             prompt_builder = PromptBuilder(
@@ -173,6 +179,7 @@ class AiRuntime:
                 current_identity=memory_identity,
                 allowed_scope_keys=allowed_memory_scope_keys_from_context(context),
                 allow_file_rag=allow_file_rag,
+                rag_request_kind=rag_request_kind,
             )
         except (
             OSError,

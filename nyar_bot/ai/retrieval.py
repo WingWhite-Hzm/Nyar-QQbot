@@ -1268,14 +1268,18 @@ class ReciprocalRankHybridRetriever:
         embedding_provider: EmbeddingProvider,
         *,
         rrf_k: int = 60,
+        max_vector_distance: float = 0.55,
         fallback_to_lexical: bool = True,
         on_vector_error: Callable[[Exception], None] | None = None,
     ):
         if rrf_k <= 0:
             raise RetrievalError("rrf_k 必须大于 0")
+        if max_vector_distance <= 0 or max_vector_distance > 2:
+            raise RetrievalError("max_vector_distance 必须大于 0 且不超过 2")
         self.index = index
         self.embedding_provider = embedding_provider
         self.rrf_k = int(rrf_k)
+        self.max_vector_distance = float(max_vector_distance)
         self.fallback_to_lexical = bool(fallback_to_lexical)
         self.on_vector_error = on_vector_error
 
@@ -1303,6 +1307,12 @@ class ReciprocalRankHybridRetriever:
                     normalized_query,
                     query_embedding,
                 )
+                vector_hits = [
+                    hit
+                    for hit in vector_hits
+                    if hit.vector_distance is not None
+                    and hit.vector_distance <= self.max_vector_distance
+                ]
         except Exception as error:
             if not self.fallback_to_lexical:
                 raise

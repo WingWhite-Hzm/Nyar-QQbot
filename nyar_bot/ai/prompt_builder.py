@@ -1,4 +1,5 @@
 import logging
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,6 +32,11 @@ from nyar_bot.ai.memory_repository import (
     SqliteMemoryConnectionSettings,
 )
 from nyar_bot.ai.retrieval import HybridRetriever
+from nyar_bot.ai.rag_rollout import (
+    RAG_REQUEST_AUTOMATIC,
+    RagShadowLog,
+    decide_rag_activation,
+)
 from nyar_bot.ai.prompt_budget import PromptBudgetPlanner
 from nyar_bot.config import AiConfig
 
@@ -182,6 +188,7 @@ class PromptBuilder:
         short_term_store: ShortTermMemoryStore | None = None,
         budget_planner: PromptBudgetPlanner | None = None,
         knowledge_store: KnowledgeStore | None = None,
+        rag_shadow_log: RagShadowLog | None = None,
     ):
         self.config = config
         self.static_store = static_store or StaticPromptStore(config)
@@ -190,8 +197,15 @@ class PromptBuilder:
         self.sensory_store = sensory_store or build_sensory_memory_store(config)
         self.short_term_store = short_term_store or build_short_term_memory_store(config)
         self.knowledge_store = knowledge_store
-        if self.knowledge_store is None and config.rag_enabled:
+        if (
+            self.knowledge_store is None
+            and config.rag_enabled
+            and config.rag_activation_mode != "off"
+        ):
             self.knowledge_store = build_knowledge_store(config)
+        self.rag_shadow_log = rag_shadow_log
+        if self.rag_shadow_log is None and config.rag_activation_mode == "shadow":
+            self.rag_shadow_log = RagShadowLog(config.rag_shadow_log_path)
 
     def build_messages(
         self,
@@ -201,6 +215,7 @@ class PromptBuilder:
         current_identity: MemoryIdentity | None = None,
         allowed_scope_keys: tuple[str, ...] | None = None,
         allow_file_rag: bool = True,
+        rag_request_kind: str = RAG_REQUEST_AUTOMATIC,
     ) -> list[ChatMessage]:
         """兼容入口：只返回 messages；需要引用元数据时使用 build。"""
         return self.build(
@@ -209,6 +224,7 @@ class PromptBuilder:
             current_identity=current_identity,
             allowed_scope_keys=allowed_scope_keys,
             allow_file_rag=allow_file_rag,
+            rag_request_kind=rag_request_kind,
         ).messages
 
     def build(
@@ -219,6 +235,7 @@ class PromptBuilder:
         current_identity: MemoryIdentity | None = None,
         allowed_scope_keys: tuple[str, ...] | None = None,
         allow_file_rag: bool = True,
+        rag_request_kind: str = RAG_REQUEST_AUTOMATIC,
     ) -> PromptBuildResult:
         """生成 Prompt，并保留本轮真实注入的程序引用。"""
         current_user_message = self._format_current_user_message(
@@ -265,6 +282,7 @@ class PromptBuilder:
             allowed_scope_keys=allowed_scope_keys,
             max_chars=_section_body_limit(rag_limit, "不可信参考资料："),
             allow_file_rag=allow_file_rag,
+            rag_request_kind=rag_request_kind,
         )
         knowledge = rendered_knowledge.content
         knowledge_section = ""
@@ -356,18 +374,18 @@ class PromptBuilder:
         allowed_scope_keys: tuple[str, ...] | None,
         max_chars: int,
         allow_file_rag: bool,
+        rag_request_kind: str,
     ) -> RenderedKnowledge:
-        if (
-            not self.config.rag_enabled
-            or self.knowledge_store is None
-            or max_chars <= 0
-            or not allow_file_rag
-            or (
-                self.config.backend != "llama_cpp"
-                and not self.config.rag_allow_external_api
-            )
-        ):
+        decision = decide_rag_activation(
+            self.config,
+            request_kind=rag_request_kind,
+            allow_file_rag=allow_file_rag,
+        )
+        if not decision.retrieve or self.knowledge_store is None:
             return RenderedKnowledge()
+        if decision.inject and max_chars <= 0:
+            return RenderedKnowledge()
+        started_at = time.perf_counter()
         try:
             hits = self.knowledge_store.find_knowledge(
                 query=user_content,
@@ -375,10 +393,53 @@ class PromptBuilder:
                 limit=self.config.rag_prompt_entries,
             )
         except Exception as error:
+            self._record_shadow_result(
+                query=user_content,
+                allowed_scope_keys=allowed_scope_keys or (),
+                request_kind=rag_request_kind,
+                hits=(),
+                started_at=started_at,
+                error=error,
+            )
             # RAG 是可删除的派生能力，索引异常时不应阻断基础聊天。
             _log.warning("本地知识检索失败，已跳过本轮 RAG：%s", error)
             return RenderedKnowledge()
+        self._record_shadow_result(
+            query=user_content,
+            allowed_scope_keys=allowed_scope_keys or (),
+            request_kind=rag_request_kind,
+            hits=hits,
+            started_at=started_at,
+        )
+        if not decision.inject:
+            return RenderedKnowledge()
         return render_knowledge_hits_with_citations(hits, max_chars=max_chars)
+
+    def _record_shadow_result(
+        self,
+        *,
+        query: str,
+        allowed_scope_keys: tuple[str, ...],
+        request_kind: str,
+        hits,
+        started_at: float,
+        error: Exception | None = None,
+    ) -> None:
+        if self.config.rag_activation_mode != "shadow" or self.rag_shadow_log is None:
+            return
+        try:
+            self.rag_shadow_log.append(
+                query=query,
+                allowed_scope_keys=allowed_scope_keys,
+                request_kind=request_kind,
+                retrieval_mode=self.config.rag_retrieval_mode,
+                hits=hits,
+                latency_ms=(time.perf_counter() - started_at) * 1000,
+                error=error,
+            )
+        except Exception as log_error:
+            # shadow 指标属于诊断数据，写入失败不能影响正常回复。
+            _log.warning("RAG shadow 指标写入失败：%s", log_error)
 
     @staticmethod
     def _format_current_user_message(

@@ -11,6 +11,7 @@ from nyar_bot.ai.runtime import (
     AiServerUnavailableError,
 )
 from nyar_bot.ai.task_state import AiTaskBusyError
+from nyar_bot.ai.rag_rollout import RAG_REQUEST_AUTOMATIC
 from nyar_bot.core.action import Action
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.services import CommandServices
@@ -26,6 +27,7 @@ async def build_ai_reply_action(
     suppress_busy: bool = False,
     suppress_errors: bool = False,
     allow_file_rag: bool = True,
+    rag_request_kind: str = RAG_REQUEST_AUTOMATIC,
 ) -> Action:
     """为被动触发的聊天消息生成 AI 回复动作。"""
     if not services.ai_config.enabled:
@@ -45,6 +47,7 @@ async def build_ai_reply_action(
             prompt,
             services,
             allow_file_rag=allow_file_rag,
+            rag_request_kind=rag_request_kind,
         )
     except AiTaskBusyError as error:
         if suppress_busy:
@@ -79,6 +82,7 @@ async def _chat_with_task_status_async(
     services: CommandServices,
     *,
     allow_file_rag: bool,
+    rag_request_kind: str,
 ):
     task_manager = services.ai_task_manager
     if task_manager is None:
@@ -86,6 +90,7 @@ async def _chat_with_task_status_async(
             context,
             prompt,
             allow_file_rag=allow_file_rag,
+            rag_request_kind=rag_request_kind,
         )
 
     ticket = task_manager.begin(
@@ -97,6 +102,7 @@ async def _chat_with_task_status_async(
             context,
             prompt,
             allow_file_rag=allow_file_rag,
+            rag_request_kind=rag_request_kind,
         )
     finally:
         task_manager.finish(ticket)
