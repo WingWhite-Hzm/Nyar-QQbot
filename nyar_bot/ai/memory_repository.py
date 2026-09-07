@@ -5,7 +5,7 @@ import sqlite3
 import time
 import uuid
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -113,6 +113,9 @@ class LongTermMemoryRepository(Protocol):
         limit: int | None = None,
     ) -> list["LongTermMemoryEntry"]:
         """在允许的作用域内检索长时记忆。"""
+
+    def set_memory_index_status(self, entry_id: str, status: str) -> bool:
+        """只更新正式长时记忆的派生索引状态。"""
 
 
 class LongTermMemoryCandidateRepository(Protocol):
@@ -406,6 +409,35 @@ class JsonLongTermMemoryRepository:
             query=query,
             limit=limit,
         )
+
+    def set_memory_index_status(self, entry_id: str, status: str) -> bool:
+        normalized_id = _normalize_long_term_entry_id(entry_id)
+        normalized_status = _normalize_long_term_index_status(status)
+        with self.store.locked():
+            data = self.store.load()
+            for raw_scope_key, raw_value in list(data.items()):
+                scope_key = str(raw_scope_key).strip()
+                entries = _long_term_entries_from_json_value(scope_key, raw_value)
+                for index, entry in enumerate(entries):
+                    if entry.entry_id != normalized_id:
+                        continue
+                    if entry.index_status == normalized_status:
+                        return True
+                    entries[index] = replace(entry, index_status=normalized_status)
+                    updated_at = (
+                        str(raw_value.get("updated_at", "")).strip()
+                        if isinstance(raw_value, dict)
+                        else ""
+                    )
+                    data[scope_key] = {
+                        "entries": [
+                            _long_term_entry_to_record(current) for current in entries
+                        ],
+                        "updated_at": updated_at or _now_text(),
+                    }
+                    self.store.save(data)
+                    return True
+        return False
 
 
 class JsonLongTermMemoryCandidateRepository:
@@ -1303,6 +1335,48 @@ class SqliteLongTermMemoryRepository:
             )
         except sqlite3.Error as error:
             raise MemoryRepositoryError("SQLite 长时记忆检索失败") from error
+        finally:
+            connection.close()
+
+    def set_memory_index_status(self, entry_id: str, status: str) -> bool:
+        normalized_id = _normalize_long_term_entry_id(entry_id)
+        normalized_status = _normalize_long_term_index_status(status)
+        connection = self._connect()
+        try:
+            with connection:
+                cursor = connection.execute(
+                    f"""
+                    UPDATE {SQLITE_LONG_TERM_ENTRY_TABLE}
+                    SET index_status = ?
+                    WHERE entry_id = ?
+                    """,
+                    (normalized_status, normalized_id),
+                )
+                if cursor.rowcount:
+                    return True
+
+                # 旧版整段记忆尚未结构化时，先物化为正式条目再记录状态。
+                rows = connection.execute(
+                    f"""
+                    SELECT scope_key, content, category, tags_json, visibility,
+                           importance, updated_at
+                    FROM {SQLITE_LONG_TERM_MEMORY_TABLE}
+                    WHERE TRIM(content) != ''
+                    """
+                ).fetchall()
+                for row in rows:
+                    entry = _row_to_long_term_entry(row)
+                    if entry.entry_id != normalized_id:
+                        continue
+                    self._insert_memory_entry(
+                        connection,
+                        replace(entry, index_status=normalized_status),
+                    )
+                    self._refresh_legacy_scope_content(connection, entry.scope_key)
+                    return True
+                return False
+        except sqlite3.Error as error:
+            raise MemoryRepositoryError("SQLite 长时记忆索引状态更新失败") from error
         finally:
             connection.close()
 

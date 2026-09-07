@@ -76,6 +76,21 @@ class MemoryRepositoryTest(unittest.TestCase):
         self.assertEqual(raw_entry["entry_id"], first_entry.entry_id)
         self.assertEqual(raw_entry["content_hash"], first_entry.content_hash)
 
+    def test_json_long_term_repository_updates_index_status_by_stable_id(self):
+        repository = JsonLongTermMemoryRepository(self.directory / "long.json")
+        repository.append_memory_entry(
+            LongTermMemoryEntry(scope_key="global", content="待索引内容")
+        )
+        entry_id = repository.list_memory_entries("global")[0].entry_id
+
+        updated = repository.set_memory_index_status(entry_id, "indexed")
+
+        self.assertTrue(updated)
+        self.assertEqual(
+            repository.list_memory_entries("global")[0].index_status,
+            "indexed",
+        )
+
     def test_json_long_term_read_resets_stale_index_hash(self):
         entry_id = str(uuid.uuid4())
         memory_path = self.directory / "long.json"
@@ -586,6 +601,18 @@ class MemoryRepositoryTest(unittest.TestCase):
             hashlib.sha256("更新后的内容".encode("utf-8")).hexdigest(),
         )
         self.assertEqual(entry.index_status, "pending")
+
+    def test_sqlite_long_term_repository_updates_legacy_entry_index_status(self):
+        repository = SqliteLongTermMemoryRepository(self._sqlite_factory())
+        repository.set_memory("global", "旧版整段正式记忆")
+        entry_id = repository.list_memory_entries("global")[0].entry_id
+
+        updated = repository.set_memory_index_status(entry_id, "indexed")
+
+        self.assertTrue(updated)
+        entry = repository.list_memory_entries("global")[0]
+        self.assertEqual(entry.entry_id, entry_id)
+        self.assertEqual(entry.index_status, "indexed")
 
     def test_sqlite_long_term_repository_finds_allowed_scope_memories(self):
         repository = SqliteLongTermMemoryRepository(self._sqlite_factory())
