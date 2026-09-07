@@ -11,7 +11,9 @@ from nyar_bot.ai.knowledge_rag import (
     HybridKnowledgeStore,
     LexicalKnowledgeStore,
     UNTRUSTED_KNOWLEDGE_NOTICE,
+    append_knowledge_citations,
     render_knowledge_hits,
+    render_knowledge_hits_with_citations,
 )
 from nyar_bot.ai.prompt_builder import PromptBuilder
 from nyar_bot.ai.retrieval import (
@@ -159,12 +161,27 @@ class KnowledgeRagTest(unittest.TestCase):
         ]
 
         rendered = render_knowledge_hits(hits, max_chars=1000)
+        rendered_with_citations = render_knowledge_hits_with_citations(
+            hits,
+            max_chars=1000,
+        )
 
         self.assertIn(UNTRUSTED_KNOWLEDGE_NOTICE, rendered)
         self.assertIn("guide/rules.md:L2-L4", rendered)
         self.assertIn("来源路径已隐藏", rendered)
         self.assertNotIn("C:/private", rendered)
         self.assertNotIn("C:\\private", rendered)
+        self.assertEqual(
+            [citation.source_ref for citation in rendered_with_citations.citations],
+            ["guide/rules.md:L2-L4", "来源路径已隐藏"],
+        )
+        reply = append_knowledge_citations(
+            "模型没有主动写引用",
+            rendered_with_citations.citations,
+        )
+        self.assertIn("参考资料（程序生成）", reply)
+        self.assertIn("[1] guide/rules.md:L2-L4", reply)
+        self.assertNotIn("C:\\private", reply)
 
     def test_hybrid_store_finds_semantic_hit_inside_allowed_partitions(self):
         provider = _SemanticFakeProvider()
@@ -259,10 +276,11 @@ class KnowledgeRagTest(unittest.TestCase):
             knowledge_store=knowledge_store,
         )
 
-        messages = builder.build_messages(
+        build_result = builder.build(
             "调查规则是什么",
             allowed_scope_keys=("group:g1",),
         )
+        messages = build_result.messages
 
         system_prompt = messages[0].content
         self.assertIn("不可信参考资料", system_prompt)
@@ -271,6 +289,14 @@ class KnowledgeRagTest(unittest.TestCase):
         self.assertEqual(
             knowledge_store.calls[0]["allowed_scope_keys"],
             ("group:g1",),
+        )
+        self.assertEqual(
+            [citation.source_ref for citation in build_result.knowledge_citations],
+            ["rules.md:L10-L12"],
+        )
+        self.assertLessEqual(
+            sum(len(message.content) for message in messages),
+            builder.budget_planner.estimate_prompt_char_budget(),
         )
 
         disabled_builder = PromptBuilder(
@@ -341,6 +367,39 @@ class KnowledgeRagTest(unittest.TestCase):
 
         self.assertNotIn("不应默认外发", blocked)
         self.assertIn("不应默认外发", allowed)
+        self.assertEqual(len(knowledge_store.calls), 1)
+
+    def test_prompt_builder_can_explicitly_disable_file_rag_for_one_request(self):
+        hit = RetrievalHit(
+            RetrievalRecord(
+                record_id="chunk",
+                corpus_type=CORPUS_TYPE_KNOWLEDGE,
+                scope_key="group:g1",
+                kb_id="kb",
+                content="主动回复不应读取的文件资料",
+                source_ref="notes.md:L1",
+            ),
+            score=1.0,
+        )
+        knowledge_store = _FixedKnowledgeStore([hit])
+        builder = PromptBuilder(
+            AiConfig(rag_enabled=True, rag_prompt_chars=600),
+            static_store=_EmptyStaticStore(),
+            dynamic_store=_EmptyDynamicStore(),
+            sensory_store=_EmptySensoryStore(),
+            short_term_store=_EmptyShortTermStore(),
+            knowledge_store=knowledge_store,
+        )
+
+        result = builder.build(
+            "主动接话",
+            allowed_scope_keys=("group:g1",),
+            allow_file_rag=False,
+        )
+
+        self.assertNotIn("主动回复不应读取", result.messages[0].content)
+        self.assertEqual(result.knowledge_citations, ())
+        self.assertEqual(knowledge_store.calls, [])
 
 
 if __name__ == "__main__":

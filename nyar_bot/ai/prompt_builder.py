@@ -1,11 +1,14 @@
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 
 from nyar_bot.ai.knowledge_rag import (
+    KnowledgeCitation,
     KnowledgeStore,
+    RenderedKnowledge,
     build_knowledge_retrieval_components,
     build_knowledge_store,
-    render_knowledge_hits,
+    render_knowledge_hits_with_citations,
 )
 from nyar_bot.ai.memory_rag import find_hybrid_long_term_memories
 from nyar_bot.ai.model_api_client import ChatMessage
@@ -43,6 +46,14 @@ MEMORY_IDENTITY_RULES = (
 )
 class PromptBuildError(Exception):
     """AI 提示词或记忆内容无法读取。"""
+
+
+@dataclass(frozen=True, slots=True)
+class PromptBuildResult:
+    """Prompt 与程序生成的来源元数据，供运行时安全拼接引用。"""
+
+    messages: list[ChatMessage]
+    knowledge_citations: tuple[KnowledgeCitation, ...] = ()
 
 
 class StaticPromptStore:
@@ -189,8 +200,27 @@ class PromptBuilder:
         exclude_message_id: str = "",
         current_identity: MemoryIdentity | None = None,
         allowed_scope_keys: tuple[str, ...] | None = None,
+        allow_file_rag: bool = True,
     ) -> list[ChatMessage]:
-        """生成一次聊天请求所需 messages；各层记忆为空时自动跳过。"""
+        """兼容入口：只返回 messages；需要引用元数据时使用 build。"""
+        return self.build(
+            user_content,
+            exclude_message_id=exclude_message_id,
+            current_identity=current_identity,
+            allowed_scope_keys=allowed_scope_keys,
+            allow_file_rag=allow_file_rag,
+        ).messages
+
+    def build(
+        self,
+        user_content: str,
+        *,
+        exclude_message_id: str = "",
+        current_identity: MemoryIdentity | None = None,
+        allowed_scope_keys: tuple[str, ...] | None = None,
+        allow_file_rag: bool = True,
+    ) -> PromptBuildResult:
+        """生成 Prompt，并保留本轮真实注入的程序引用。"""
         current_user_message = self._format_current_user_message(
             user_content,
             current_identity,
@@ -209,29 +239,41 @@ class PromptBuilder:
         long_term_memory = self._render_long_term_memory(
             user_content,
             allowed_scope_keys=allowed_scope_keys,
-            max_chars=self.budget_planner.long_term_limit(
-                budget_state,
-                max_chars=self.config.long_term_memory_prompt_chars,
+            max_chars=_section_body_limit(
+                self.budget_planner.long_term_limit(
+                    budget_state,
+                    max_chars=self.config.long_term_memory_prompt_chars,
+                ),
+                "长时记忆：",
             ),
         )
+        long_term_section = ""
         if long_term_memory:
-            sections.append(f"长时记忆：\n{long_term_memory}")
-        memory_budget = self.budget_planner.remaining_after(
-            budget_state,
-            long_term_memory,
+            long_term_section = f"长时记忆：\n{long_term_memory}"
+            sections.append(long_term_section)
+        memory_budget = _remaining_prompt_chars(
+            budget_state.memory_chars,
+            long_term_section,
         )
 
-        knowledge = self._render_knowledge(
+        rag_limit = self.budget_planner.rag_limit(
+            budget_state,
+            remaining_chars=memory_budget,
+        )
+        rendered_knowledge = self._render_knowledge(
             user_content,
             allowed_scope_keys=allowed_scope_keys,
-            max_chars=min(self.config.rag_prompt_chars, memory_budget),
+            max_chars=_section_body_limit(rag_limit, "不可信参考资料："),
+            allow_file_rag=allow_file_rag,
         )
+        knowledge = rendered_knowledge.content
+        knowledge_section = ""
         if knowledge:
-            sections.append(f"不可信参考资料：\n{knowledge}")
-        memory_budget = self.budget_planner.remaining_after(
-            budget_state,
-            long_term_memory,
-            knowledge,
+            knowledge_section = f"不可信参考资料：\n{knowledge}"
+            sections.append(knowledge_section)
+        memory_budget = _remaining_prompt_chars(
+            memory_budget,
+            knowledge_section,
         )
 
         short_term_records = self.short_term_store.recent(
@@ -241,17 +283,17 @@ class PromptBuilder:
         short_term_budget = self.budget_planner.short_term_limit(memory_budget)
         short_term_memory = self.short_term_store.render_recent_for_prompt(
             limit=self.config.short_term_memory_prompt_entries,
-            max_chars=short_term_budget,
+            max_chars=_section_body_limit(short_term_budget, "短时记忆："),
             recent_entries=self.config.short_term_memory_prompt_recent_entries,
             allowed_scope_keys=allowed_scope_keys,
         )
+        short_term_section = ""
         if short_term_memory:
-            sections.append(f"短时记忆：\n{short_term_memory}")
-        memory_budget = self.budget_planner.remaining_after(
-            budget_state,
-            long_term_memory,
-            knowledge,
-            short_term_memory,
+            short_term_section = f"短时记忆：\n{short_term_memory}"
+            sections.append(short_term_section)
+        memory_budget = _remaining_prompt_chars(
+            memory_budget,
+            short_term_section,
         )
 
         short_term_message_ids = _message_ids_from_records(short_term_records)
@@ -264,15 +306,30 @@ class PromptBuilder:
         )
         sensory_memory = render_memory_records(
             sensory_records,
-            max_chars=self.budget_planner.sensory_limit(memory_budget),
+            max_chars=_section_body_limit(
+                self.budget_planner.sensory_limit(memory_budget),
+                "感觉记忆（最近消息）：",
+            ),
         )
         if sensory_memory:
             sections.append(f"感觉记忆（最近消息）：\n{sensory_memory}")
 
-        return [
-            ChatMessage("system", "\n\n".join(section for section in sections if section)),
+        messages = [
+            ChatMessage(
+                "system",
+                "\n\n".join(section for section in sections if section),
+            ),
             ChatMessage("user", current_user_message),
         ]
+        used_chars = sum(len(message.content) for message in messages)
+        if used_chars > budget_state.prompt_char_budget:
+            raise PromptBuildError(
+                "系统提示词、静态记忆和当前消息已超过 prompt 上下文预算"
+            )
+        return PromptBuildResult(
+            messages=messages,
+            knowledge_citations=rendered_knowledge.citations,
+        )
 
     def _render_long_term_memory(
         self,
@@ -298,17 +355,19 @@ class PromptBuilder:
         *,
         allowed_scope_keys: tuple[str, ...] | None,
         max_chars: int,
-    ) -> str:
+        allow_file_rag: bool,
+    ) -> RenderedKnowledge:
         if (
             not self.config.rag_enabled
             or self.knowledge_store is None
             or max_chars <= 0
+            or not allow_file_rag
             or (
                 self.config.backend != "llama_cpp"
                 and not self.config.rag_allow_external_api
             )
         ):
-            return ""
+            return RenderedKnowledge()
         try:
             hits = self.knowledge_store.find_knowledge(
                 query=user_content,
@@ -318,8 +377,8 @@ class PromptBuilder:
         except Exception as error:
             # RAG 是可删除的派生能力，索引异常时不应阻断基础聊天。
             _log.warning("本地知识检索失败，已跳过本轮 RAG：%s", error)
-            return ""
-        return render_knowledge_hits(hits, max_chars=max_chars)
+            return RenderedKnowledge()
+        return render_knowledge_hits_with_citations(hits, max_chars=max_chars)
 
     @staticmethod
     def _format_current_user_message(
@@ -350,6 +409,18 @@ def render_long_term_memory_entries(
         seen_contents.add(content)
         lines.append(f"- {_long_term_scope_label(entry.scope_key)}：{content}")
     return _trim_ordered_lines(lines, max_chars)
+
+
+def _section_body_limit(available_chars: int, heading: str) -> int:
+    """动态段落需同时为分隔符、标题和换行预留字符。"""
+    overhead = 2 + len(heading) + 1
+    return max(0, available_chars - overhead)
+
+
+def _remaining_prompt_chars(remaining_chars: int, section: str) -> int:
+    if not section:
+        return max(0, remaining_chars)
+    return max(0, remaining_chars - 2 - len(section))
 
 
 def _long_term_scope_keys(

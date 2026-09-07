@@ -11,6 +11,7 @@ from nyar_bot.ai.memory import (
 )
 from nyar_bot.ai.prompt_builder import (
     DynamicMemoryStore,
+    PromptBuildError,
     PromptBuilder,
     StaticPromptStore,
 )
@@ -353,6 +354,24 @@ class PromptBuilderTest(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "scope_key"):
             store.set_memory("", "内容")
+
+    def test_fixed_prompt_over_budget_is_rejected_before_model_call(self):
+        config = AiConfig(
+            ctx_size=128,
+            max_tokens=64,
+            prompt_context_safety_tokens=32,
+            prompt_chars_per_token=1,
+            prompt_memory_min_chars=1200,
+            system_prompt_path="",
+            system_prompt="过长系统提示" * 20,
+            static_memory_path="",
+            long_term_memory_path=str(self.long_term_memory_path),
+            sensory_memory_path=str(self.sensory_memory_path),
+            short_term_memory_path=str(self.short_term_memory_path),
+        )
+
+        with self.assertRaisesRegex(PromptBuildError, "超过 prompt 上下文预算"):
+            PromptBuilder(config).build_messages("当前问题")
 
 
 if __name__ == "__main__":

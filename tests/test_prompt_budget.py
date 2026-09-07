@@ -63,6 +63,31 @@ class PromptBudgetPlannerTest(unittest.TestCase):
 
         self.assertEqual(planner.long_term_limit(state, max_chars=120), 120)
 
+    def test_rag_uses_an_independent_cap_but_never_exceeds_total_remaining(self):
+        planner = PromptBudgetPlanner.from_config(AiConfig(rag_prompt_chars=900))
+        state = planner.build_state(
+            fixed_sections=["system"],
+            current_user_message="question",
+        )
+
+        self.assertEqual(state.rag_chars, 900)
+        self.assertEqual(planner.rag_limit(state), 900)
+        self.assertEqual(
+            planner.rag_limit(state, remaining_chars=240),
+            240,
+        )
+
+    def test_prompt_budget_never_expands_past_context_for_minimum_memory(self):
+        planner = PromptBudgetPlanner(
+            ctx_size=32,
+            max_tokens=16,
+            safety_tokens=8,
+            chars_per_token=2,
+            min_memory_chars=200,
+        )
+
+        self.assertEqual(planner.estimate_prompt_char_budget(), 16)
+
 
 if __name__ == "__main__":
     unittest.main()
