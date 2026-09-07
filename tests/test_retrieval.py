@@ -62,6 +62,11 @@ class ThreeDimensionFakeEmbeddingProvider:
         return (1.0, 0.0, 0.0)
 
 
+class TimeoutQueryEmbeddingProvider(DeterministicFakeEmbeddingProvider):
+    def embed_query(self, text):
+        raise TimeoutError("embedding timeout")
+
+
 class RetrievalTest(unittest.TestCase):
     def setUp(self):
         self.temp_directory = tempfile.TemporaryDirectory()
@@ -127,7 +132,7 @@ class RetrievalTest(unittest.TestCase):
         self.assertIsInstance(retriever, ReciprocalRankHybridRetriever)
 
     def test_schema_is_independent_and_creates_dimensioned_vector_table(self):
-        self.index.active_generation()
+        self.index.rebuild([])
 
         connection = sqlite3.connect(self.database_path)
         try:
@@ -714,6 +719,86 @@ class RetrievalTest(unittest.TestCase):
             ),
             [],
         )
+
+    def test_hybrid_retriever_falls_back_to_lexical_on_embedding_timeout(self):
+        self.index.rebuild(
+            [
+                RetrievalRecord(
+                    "memory-timeout",
+                    CORPUS_TYPE_MEMORY,
+                    "private:user:u1",
+                    "苹果是重要线索",
+                )
+            ]
+        )
+        errors = []
+        retriever = ReciprocalRankHybridRetriever(
+            self.index,
+            TimeoutQueryEmbeddingProvider(),
+            on_vector_error=errors.append,
+        )
+
+        with patch(
+            "nyar_bot.ai.retrieval._load_sqlite_vec",
+            side_effect=AssertionError("词法降级不应加载 sqlite-vec"),
+        ):
+            hits = retriever.retrieve(
+                RetrievalQuery("苹果", ("private:user:u1",), limit=3)
+            )
+
+        self.assertEqual([hit.record.record_id for hit in hits], ["memory-timeout"])
+        self.assertIsInstance(errors[0], TimeoutError)
+        self.assertEqual(hits[0].lexical_rank, 1)
+        self.assertIsNone(hits[0].vector_rank)
+
+    def test_model_or_dimension_change_falls_back_until_atomic_rebuild(self):
+        self.index.rebuild(
+            [
+                RetrievalRecord(
+                    "memory-old-generation",
+                    CORPUS_TYPE_MEMORY,
+                    "global",
+                    "香蕉档案",
+                )
+            ]
+        )
+        changed_provider = ThreeDimensionFakeEmbeddingProvider()
+        changed_index = SqliteRetrievalIndex(self.factory, changed_provider)
+        retriever = ReciprocalRankHybridRetriever(changed_index, changed_provider)
+
+        hits = retriever.retrieve(RetrievalQuery("香蕉", ("global",), limit=3))
+
+        self.assertEqual(
+            [hit.record.record_id for hit in hits],
+            ["memory-old-generation"],
+        )
+        self.assertIsNone(hits[0].vector_rank)
+
+    def test_missing_or_damaged_vector_extension_keeps_lexical_results(self):
+        self.index.rebuild(
+            [
+                RetrievalRecord(
+                    "memory-vector-damaged",
+                    CORPUS_TYPE_MEMORY,
+                    "global",
+                    "苹果应急档案",
+                )
+            ]
+        )
+        retriever = ReciprocalRankHybridRetriever(self.index, self.provider)
+
+        with patch(
+            "nyar_bot.ai.retrieval._load_sqlite_vec",
+            side_effect=RuntimeError("damaged extension"),
+        ):
+            hits = retriever.retrieve(RetrievalQuery("苹果", ("global",), limit=3))
+
+        self.assertEqual(
+            [hit.record.record_id for hit in hits],
+            ["memory-vector-damaged"],
+        )
+        self.assertEqual(hits[0].lexical_rank, 1)
+        self.assertIsNone(hits[0].vector_rank)
 
 
 if __name__ == "__main__":

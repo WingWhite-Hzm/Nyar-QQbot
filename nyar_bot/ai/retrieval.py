@@ -4,7 +4,7 @@ import math
 import re
 import sqlite3
 import uuid
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
@@ -80,6 +80,9 @@ class RetrievalIndex(Protocol):
 
     def get_record(self, record_id: str) -> "RetrievalRecord | None":
         """从当前 generation 读取一条记录。"""
+
+    def list_records(self) -> list["RetrievalRecord"]:
+        """读取当前 generation 的全部派生记录，用于可回滚重建。"""
 
     def rebuild(self, records: Iterable["RetrievalRecord"]) -> "IndexGeneration":
         """在事务中构建并原子切换新的 generation。"""
@@ -510,7 +513,7 @@ class SqliteRetrievalIndex:
         self.embedding_batch_size = int(embedding_batch_size)
 
     def active_generation(self) -> IndexGeneration | None:
-        connection = self._connect()
+        connection = self._connect(require_vector=False)
         try:
             row = connection.execute(
                 f"""
@@ -529,7 +532,7 @@ class SqliteRetrievalIndex:
             connection.close()
 
     def list_generations(self) -> list[IndexGeneration]:
-        connection = self._connect()
+        connection = self._connect(require_vector=False)
         try:
             rows = connection.execute(
                 f"""
@@ -609,7 +612,7 @@ class SqliteRetrievalIndex:
 
     def get_record(self, record_id: str) -> RetrievalRecord | None:
         normalized_id = _normalize_required_text(record_id, "record_id")
-        connection = self._connect()
+        connection = self._connect(require_vector=False)
         try:
             row = connection.execute(
                 f"""
@@ -726,7 +729,7 @@ class SqliteRetrievalIndex:
             connection.close()
 
     def list_records(self) -> list[RetrievalRecord]:
-        connection = self._connect()
+        connection = self._connect(require_vector=False)
         try:
             rows = connection.execute(
                 f"""
@@ -846,7 +849,7 @@ class SqliteRetrievalIndex:
         match_query = _build_fts_match_query(normalized_query.text)
         if not match_query:
             return []
-        connection = self._connect()
+        connection = self._connect(require_vector=False)
         try:
             generation = self._active_generation_in(connection)
             if generation is None:
@@ -977,12 +980,13 @@ class SqliteRetrievalIndex:
         finally:
             connection.close()
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self, *, require_vector: bool | None = None) -> sqlite3.Connection:
+        load_vector = self.vector_enabled if require_vector is None else require_vector
         connection = self.connection_factory.connect(
-            load_vector_extension=self.vector_enabled
+            load_vector_extension=load_vector
         )
         initialize_sqlite_retrieval_schema(connection)
-        if self.vector_enabled:
+        if load_vector:
             _ensure_vector_table(connection, self.embedding_dimension)
         return connection
 
@@ -1256,7 +1260,7 @@ class SqliteRetrievalIndex:
 
 
 class ReciprocalRankHybridRetriever:
-    """轻量 RRF 融合器；P1 只负责领域行为，不接聊天 Prompt。"""
+    """RRF 融合器；向量通道异常时保留词法结果。"""
 
     def __init__(
         self,
@@ -1264,18 +1268,51 @@ class ReciprocalRankHybridRetriever:
         embedding_provider: EmbeddingProvider,
         *,
         rrf_k: int = 60,
+        fallback_to_lexical: bool = True,
+        on_vector_error: Callable[[Exception], None] | None = None,
     ):
         if rrf_k <= 0:
             raise RetrievalError("rrf_k 必须大于 0")
         self.index = index
         self.embedding_provider = embedding_provider
         self.rrf_k = int(rrf_k)
+        self.fallback_to_lexical = bool(fallback_to_lexical)
+        self.on_vector_error = on_vector_error
 
     def retrieve(self, query: RetrievalQuery) -> list[RetrievalHit]:
         normalized_query = _normalize_retrieval_query(query)
         lexical_hits = self.index.search_lexical(normalized_query)
-        query_embedding = self.embedding_provider.embed_query(normalized_query.text)
-        vector_hits = self.index.search_vector(normalized_query, query_embedding)
+        try:
+            generation = self.index.active_generation()
+            if generation is None or not generation.vector_enabled:
+                vector_hits = []
+            else:
+                if (
+                    generation.embedding_dimension != self.embedding_provider.dimension
+                    or generation.embedding_model_fingerprint
+                    != self.embedding_provider.model_fingerprint
+                ):
+                    raise RetrievalError(
+                        "active generation 与 query embedding 模型不一致，"
+                        "请先原子重建索引"
+                    )
+                query_embedding = self.embedding_provider.embed_query(
+                    normalized_query.text
+                )
+                vector_hits = self.index.search_vector(
+                    normalized_query,
+                    query_embedding,
+                )
+        except Exception as error:
+            if not self.fallback_to_lexical:
+                raise
+            if self.on_vector_error is not None:
+                try:
+                    self.on_vector_error(error)
+                except Exception:
+                    # 诊断回调不能反过来阻断安全降级。
+                    pass
+            vector_hits = []
 
         merged: dict[str, RetrievalHit] = {}
         for rank, hit in enumerate(lexical_hits, start=1):

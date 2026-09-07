@@ -26,6 +26,22 @@ from nyar_bot.ai.retrieval import (
 )
 
 
+class _CountingEmbeddingProvider:
+    dimension = 3
+    model_fingerprint = "counting-passage-v1-d3"
+
+    def __init__(self):
+        self.document_texts = []
+
+    def embed_documents(self, texts):
+        batch = list(texts)
+        self.document_texts.extend(batch)
+        return [(1.0, 0.0, 0.0) for _text in batch]
+
+    def embed_query(self, text):
+        return (1.0, 0.0, 0.0)
+
+
 class KnowledgeIngestionTest(unittest.TestCase):
     def setUp(self):
         self.temp_directory = tempfile.TemporaryDirectory()
@@ -174,6 +190,46 @@ class KnowledgeIngestionTest(unittest.TestCase):
         self.assertEqual(changed.indexed_files, 1)
         self.assertEqual(changed.unchanged_files, 1)
         self.assertEqual(changed.failed_files, 0)
+
+    def test_vector_ingestion_batches_passages_without_reembedding_unchanged_file(self):
+        self.register_source()
+        (self.knowledge_root / "vector.md").write_text(
+            "追逐规则要求比较移动率。\n失败的一方会逐步拉开距离。",
+            encoding="utf-8",
+        )
+        provider = _CountingEmbeddingProvider()
+        vector_index = SqliteRetrievalIndex(
+            self.factory,
+            provider,
+            embedding_batch_size=2,
+        )
+        service = KnowledgeIngestionService(
+            self.registry,
+            self.document_repository,
+            vector_index,
+            settings=self.settings,
+        )
+
+        first = service.sync_source("kb-main")
+        embedded_after_first = len(provider.document_texts)
+        second = service.sync_source("kb-main")
+        hits = vector_index.search_vector(
+            RetrievalQuery(
+                "追逐速度",
+                ("group:g1",),
+                corpus_types=(CORPUS_TYPE_KNOWLEDGE,),
+                kb_ids=("kb-main",),
+            ),
+            provider.embed_query("追逐速度"),
+        )
+
+        self.assertEqual(first.indexed_files, 1)
+        self.assertGreater(embedded_after_first, 0)
+        self.assertEqual(second.indexed_files, 0)
+        self.assertEqual(second.unchanged_files, 1)
+        self.assertEqual(len(provider.document_texts), embedded_after_first)
+        self.assertTrue(hits)
+        self.assertEqual(hits[0].record.kb_id, "kb-main")
 
     def test_delete_and_rename_remove_every_old_chunk(self):
         self.register_source()

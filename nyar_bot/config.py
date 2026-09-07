@@ -84,8 +84,17 @@ class AiConfig:
     memory_sqlite_timeout_seconds: float = 5.0
     rag_enabled: bool = False
     rag_allow_external_api: bool = False
+    rag_retrieval_mode: str = "lexical"
+    rag_memory_enabled: bool = False
     rag_index_path: str = "data/ai_retrieval/index.sqlite3"
     rag_sqlite_timeout_seconds: float = 5.0
+    rag_embedding_model: str = "BAAI/bge-small-zh-v1.5"
+    rag_embedding_dimension: int = 512
+    rag_embedding_cache_path: str = "data/ai_retrieval/model_cache"
+    rag_embedding_local_files_only: bool = True
+    rag_embedding_threads: int = 2
+    rag_embedding_batch_size: int = 32
+    rag_rrf_k: int = 60
     rag_prompt_entries: int = 4
     rag_prompt_chars: int = 0
     rag_max_file_bytes: int = 20 * 1024 * 1024
@@ -731,6 +740,19 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
             defaults.rag_allow_external_api,
             source,
         ),
+        rag_retrieval_mode=_optional_choice(
+            raw_ai_config,
+            "rag_retrieval_mode",
+            defaults.rag_retrieval_mode,
+            {"lexical", "hybrid"},
+            source,
+        ),
+        rag_memory_enabled=_optional_bool(
+            raw_ai_config,
+            "rag_memory_enabled",
+            defaults.rag_memory_enabled,
+            source,
+        ),
         rag_index_path=_optional_string(
             raw_ai_config,
             "rag_index_path",
@@ -741,6 +763,48 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
             raw_ai_config,
             "rag_sqlite_timeout_seconds",
             defaults.rag_sqlite_timeout_seconds,
+            source,
+        ),
+        rag_embedding_model=_optional_string(
+            raw_ai_config,
+            "rag_embedding_model",
+            defaults.rag_embedding_model,
+            source,
+        ),
+        rag_embedding_dimension=_optional_positive_int(
+            raw_ai_config,
+            "rag_embedding_dimension",
+            defaults.rag_embedding_dimension,
+            source,
+        ),
+        rag_embedding_cache_path=_optional_string(
+            raw_ai_config,
+            "rag_embedding_cache_path",
+            defaults.rag_embedding_cache_path,
+            source,
+        ),
+        rag_embedding_local_files_only=_optional_bool(
+            raw_ai_config,
+            "rag_embedding_local_files_only",
+            defaults.rag_embedding_local_files_only,
+            source,
+        ),
+        rag_embedding_threads=_optional_positive_int(
+            raw_ai_config,
+            "rag_embedding_threads",
+            defaults.rag_embedding_threads,
+            source,
+        ),
+        rag_embedding_batch_size=_optional_positive_int(
+            raw_ai_config,
+            "rag_embedding_batch_size",
+            defaults.rag_embedding_batch_size,
+            source,
+        ),
+        rag_rrf_k=_optional_positive_int(
+            raw_ai_config,
+            "rag_rrf_k",
+            defaults.rag_rrf_k,
             source,
         ),
         rag_prompt_entries=_optional_positive_int(

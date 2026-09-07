@@ -8,6 +8,7 @@ from nyar_bot.ai.knowledge_ingestion import (
     SqliteKnowledgeDocumentRepository,
 )
 from nyar_bot.ai.knowledge_rag import (
+    HybridKnowledgeStore,
     LexicalKnowledgeStore,
     UNTRUSTED_KNOWLEDGE_NOTICE,
     render_knowledge_hits,
@@ -20,6 +21,7 @@ from nyar_bot.ai.retrieval import (
     RetrievalConnectionSettings,
     RetrievalHit,
     RetrievalRecord,
+    ReciprocalRankHybridRetriever,
     SqliteKnowledgeSourceRegistry,
     SqliteRetrievalIndex,
 )
@@ -60,6 +62,23 @@ class _FixedKnowledgeStore:
     def find_knowledge(self, **kwargs):
         self.calls.append(kwargs)
         return self.hits
+
+
+class _SemanticFakeProvider:
+    dimension = 2
+    model_fingerprint = "semantic-fake-v1-d2"
+
+    def embed_documents(self, texts):
+        return [self._embed(text) for text in texts]
+
+    def embed_query(self, text):
+        return self._embed(text)
+
+    @staticmethod
+    def _embed(text):
+        if "雨伞" in str(text) or "出门要带什么" in str(text):
+            return (1.0, 0.0)
+        return (0.0, 1.0)
 
 
 class KnowledgeRagTest(unittest.TestCase):
@@ -146,6 +165,71 @@ class KnowledgeRagTest(unittest.TestCase):
         self.assertIn("来源路径已隐藏", rendered)
         self.assertNotIn("C:/private", rendered)
         self.assertNotIn("C:\\private", rendered)
+
+    def test_hybrid_store_finds_semantic_hit_inside_allowed_partitions(self):
+        provider = _SemanticFakeProvider()
+        vector_index = SqliteRetrievalIndex(self.factory, provider)
+        for kb_id, scope_key in (
+            ("global-kb", "global"),
+            ("private-kb", "private:user:u1"),
+            ("group-kb", "group:g1"),
+        ):
+            self.registry.upsert_source(
+                KnowledgeSource(kb_id, str(self.directory / kb_id), scope_key)
+            )
+        vector_index.rebuild(
+            [
+                RetrievalRecord(
+                    "global-rain",
+                    CORPUS_TYPE_KNOWLEDGE,
+                    "global",
+                    "今天记得携带雨伞",
+                    kb_id="global-kb",
+                ),
+                RetrievalRecord(
+                    "private-rain",
+                    CORPUS_TYPE_KNOWLEDGE,
+                    "private:user:u1",
+                    "旅行包中备有雨伞",
+                    kb_id="private-kb",
+                ),
+                RetrievalRecord(
+                    "group-rain",
+                    CORPUS_TYPE_KNOWLEDGE,
+                    "group:g1",
+                    "群内秘密雨伞",
+                    kb_id="group-kb",
+                ),
+            ]
+        )
+        store = HybridKnowledgeStore(
+            self.registry,
+            ReciprocalRankHybridRetriever(vector_index, provider),
+        )
+
+        hits = store.find_knowledge(
+            query="出门要带什么",
+            allowed_scope_keys=("private:user:u1",),
+            limit=5,
+        )
+
+        self.assertEqual(
+            {hit.record.record_id for hit in hits},
+            {"global-rain", "private-rain"},
+        )
+        self.assertTrue(all(hit.vector_rank is not None for hit in hits))
+        self.assertFalse(any(hit.record.scope_key.startswith("group") for hit in hits))
+
+        selected_kb_hits = store.find_knowledge(
+            query="出门要带什么",
+            allowed_scope_keys=("private:user:u1",),
+            limit=5,
+            kb_ids=("private-kb",),
+        )
+        self.assertEqual(
+            [hit.record.record_id for hit in selected_kb_hits],
+            ["private-rain"],
+        )
 
     def test_prompt_builder_injects_lexical_references_only_when_enabled(self):
         hit = RetrievalHit(
