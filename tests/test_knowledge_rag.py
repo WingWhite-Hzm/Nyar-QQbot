@@ -1,0 +1,263 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from nyar_bot.ai.knowledge_ingestion import (
+    KnowledgeIngestionService,
+    KnowledgeIngestionSettings,
+    SqliteKnowledgeDocumentRepository,
+)
+from nyar_bot.ai.knowledge_rag import (
+    LexicalKnowledgeStore,
+    UNTRUSTED_KNOWLEDGE_NOTICE,
+    render_knowledge_hits,
+)
+from nyar_bot.ai.prompt_builder import PromptBuilder
+from nyar_bot.ai.retrieval import (
+    CORPUS_TYPE_KNOWLEDGE,
+    KnowledgeSource,
+    LazySqliteRetrievalConnectionFactory,
+    RetrievalConnectionSettings,
+    RetrievalHit,
+    RetrievalRecord,
+    SqliteKnowledgeSourceRegistry,
+    SqliteRetrievalIndex,
+)
+from nyar_bot.config import AiConfig
+
+
+class _EmptyStaticStore:
+    def load_system_prompt(self):
+        return "system"
+
+    def load_static_memory(self):
+        return ""
+
+
+class _EmptyDynamicStore:
+    def find_memories(self, **_kwargs):
+        return []
+
+
+class _EmptySensoryStore:
+    def recent(self, **_kwargs):
+        return []
+
+
+class _EmptyShortTermStore:
+    def recent(self, **_kwargs):
+        return []
+
+    def render_recent_for_prompt(self, **_kwargs):
+        return ""
+
+
+class _FixedKnowledgeStore:
+    def __init__(self, hits):
+        self.hits = hits
+        self.calls = []
+
+    def find_knowledge(self, **kwargs):
+        self.calls.append(kwargs)
+        return self.hits
+
+
+class KnowledgeRagTest(unittest.TestCase):
+    def setUp(self):
+        self.temp_directory = tempfile.TemporaryDirectory()
+        self.directory = Path(self.temp_directory.name)
+        self.factory = LazySqliteRetrievalConnectionFactory(
+            RetrievalConnectionSettings(
+                database_path=self.directory / "index.sqlite3"
+            )
+        )
+        self.registry = SqliteKnowledgeSourceRegistry(self.factory)
+        self.documents = SqliteKnowledgeDocumentRepository(self.factory)
+        self.index = SqliteRetrievalIndex(self.factory)
+
+    def tearDown(self):
+        self.temp_directory.cleanup()
+
+    def test_lexical_store_adds_global_but_never_other_chat_scopes(self):
+        for kb_id, scope_key in (
+            ("global-kb", "global"),
+            ("group-kb", "group:g1"),
+            ("private-kb", "private:user:u1"),
+        ):
+            root = self.directory / kb_id
+            root.mkdir()
+            (root / "clue.txt").write_text(
+                f"共同线索来自 {scope_key}",
+                encoding="utf-8",
+            )
+            self.registry.upsert_source(KnowledgeSource(kb_id, str(root), scope_key))
+            KnowledgeIngestionService(
+                self.registry,
+                self.documents,
+                self.index,
+                settings=KnowledgeIngestionSettings(
+                    chunk_chars=100,
+                    chunk_overlap_chars=10,
+                ),
+            ).sync_source(kb_id)
+
+        hits = LexicalKnowledgeStore(self.registry, self.index).find_knowledge(
+            query="共同线索",
+            allowed_scope_keys=("private:user:u1",),
+            limit=10,
+        )
+
+        self.assertEqual(
+            {hit.record.scope_key for hit in hits},
+            {"global", "private:user:u1"},
+        )
+        self.assertNotIn("group:g1", {hit.record.scope_key for hit in hits})
+
+    def test_render_adds_untrusted_notice_and_never_exposes_absolute_path(self):
+        hits = [
+            RetrievalHit(
+                RetrievalRecord(
+                    record_id="relative",
+                    corpus_type=CORPUS_TYPE_KNOWLEDGE,
+                    scope_key="global",
+                    kb_id="kb",
+                    content="可引用内容",
+                    source_ref="guide/rules.md:L2-L4",
+                ),
+                score=1.0,
+            ),
+            RetrievalHit(
+                RetrievalRecord(
+                    record_id="absolute",
+                    corpus_type=CORPUS_TYPE_KNOWLEDGE,
+                    scope_key="global",
+                    kb_id="kb",
+                    content="路径应隐藏",
+                    source_ref=r"C:\private\secret.md:L1",
+                ),
+                score=0.5,
+            ),
+        ]
+
+        rendered = render_knowledge_hits(hits, max_chars=1000)
+
+        self.assertIn(UNTRUSTED_KNOWLEDGE_NOTICE, rendered)
+        self.assertIn("guide/rules.md:L2-L4", rendered)
+        self.assertIn("来源路径已隐藏", rendered)
+        self.assertNotIn("C:/private", rendered)
+        self.assertNotIn("C:\\private", rendered)
+
+    def test_prompt_builder_injects_lexical_references_only_when_enabled(self):
+        hit = RetrievalHit(
+            RetrievalRecord(
+                record_id="chunk-1",
+                corpus_type=CORPUS_TYPE_KNOWLEDGE,
+                scope_key="group:g1",
+                kb_id="kb",
+                content="调查规则要求先进行侦查检定。",
+                source_ref="rules.md:L10-L12",
+            ),
+            score=1.0,
+        )
+        knowledge_store = _FixedKnowledgeStore([hit])
+        enabled_config = AiConfig(
+            rag_enabled=True,
+            rag_prompt_entries=4,
+            rag_prompt_chars=600,
+            long_term_memory_prompt_chars=0,
+        )
+        builder = PromptBuilder(
+            enabled_config,
+            static_store=_EmptyStaticStore(),
+            dynamic_store=_EmptyDynamicStore(),
+            sensory_store=_EmptySensoryStore(),
+            short_term_store=_EmptyShortTermStore(),
+            knowledge_store=knowledge_store,
+        )
+
+        messages = builder.build_messages(
+            "调查规则是什么",
+            allowed_scope_keys=("group:g1",),
+        )
+
+        system_prompt = messages[0].content
+        self.assertIn("不可信参考资料", system_prompt)
+        self.assertIn("rules.md:L10-L12", system_prompt)
+        self.assertIn("调查规则要求", system_prompt)
+        self.assertEqual(
+            knowledge_store.calls[0]["allowed_scope_keys"],
+            ("group:g1",),
+        )
+
+        disabled_builder = PromptBuilder(
+            AiConfig(rag_enabled=False, rag_prompt_chars=600),
+            static_store=_EmptyStaticStore(),
+            dynamic_store=_EmptyDynamicStore(),
+            sensory_store=_EmptySensoryStore(),
+            short_term_store=_EmptyShortTermStore(),
+            knowledge_store=knowledge_store,
+        )
+        disabled_prompt = disabled_builder.build_messages("调查规则")[0].content
+        self.assertNotIn("rules.md", disabled_prompt)
+
+    def test_prompt_builder_degrades_when_retrieval_fails(self):
+        class BrokenKnowledgeStore:
+            def find_knowledge(self, **_kwargs):
+                raise RuntimeError("index unavailable")
+
+        builder = PromptBuilder(
+            AiConfig(rag_enabled=True, rag_prompt_chars=600),
+            static_store=_EmptyStaticStore(),
+            dynamic_store=_EmptyDynamicStore(),
+            sensory_store=_EmptySensoryStore(),
+            short_term_store=_EmptyShortTermStore(),
+            knowledge_store=BrokenKnowledgeStore(),
+        )
+
+        messages = builder.build_messages("仍应正常回答")
+
+        self.assertEqual(messages[-1].content, "仍应正常回答")
+        self.assertNotIn("不可信参考资料", messages[0].content)
+
+    def test_external_api_needs_separate_rag_consent(self):
+        hit = RetrievalHit(
+            RetrievalRecord(
+                record_id="private-chunk",
+                corpus_type=CORPUS_TYPE_KNOWLEDGE,
+                scope_key="private:user:u1",
+                kb_id="private-kb",
+                content="不应默认外发的本地资料",
+                source_ref="private.md:L1",
+            ),
+            score=1.0,
+        )
+        knowledge_store = _FixedKnowledgeStore([hit])
+        common = {
+            "backend": "api",
+            "rag_enabled": True,
+            "rag_prompt_chars": 600,
+        }
+
+        blocked = PromptBuilder(
+            AiConfig(**common),
+            static_store=_EmptyStaticStore(),
+            dynamic_store=_EmptyDynamicStore(),
+            sensory_store=_EmptySensoryStore(),
+            short_term_store=_EmptyShortTermStore(),
+            knowledge_store=knowledge_store,
+        ).build_messages("查询本地资料")[0].content
+        allowed = PromptBuilder(
+            AiConfig(**common, rag_allow_external_api=True),
+            static_store=_EmptyStaticStore(),
+            dynamic_store=_EmptyDynamicStore(),
+            sensory_store=_EmptySensoryStore(),
+            short_term_store=_EmptyShortTermStore(),
+            knowledge_store=knowledge_store,
+        ).build_messages("查询本地资料")[0].content
+
+        self.assertNotIn("不应默认外发", blocked)
+        self.assertIn("不应默认外发", allowed)
+
+
+if __name__ == "__main__":
+    unittest.main()

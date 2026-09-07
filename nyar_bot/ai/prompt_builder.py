@@ -1,5 +1,7 @@
+import logging
 from pathlib import Path
 
+from nyar_bot.ai.knowledge_rag import LexicalKnowledgeStore, render_knowledge_hits
 from nyar_bot.ai.model_api_client import ChatMessage
 from nyar_bot.ai.memory import (
     GLOBAL_MEMORY_KEY,
@@ -23,6 +25,7 @@ from nyar_bot.ai.prompt_budget import PromptBudgetPlanner
 from nyar_bot.config import AiConfig
 
 
+_log = logging.getLogger(__name__)
 DEFAULT_SYSTEM_PROMPT = (
     "你是 QQ 跑团骰娘的 AI 助手。请用简洁中文回答，不要展示思考过程。"
 )
@@ -135,6 +138,7 @@ class PromptBuilder:
         sensory_store: SensoryMemoryStore | None = None,
         short_term_store: ShortTermMemoryStore | None = None,
         budget_planner: PromptBudgetPlanner | None = None,
+        knowledge_store: LexicalKnowledgeStore | None = None,
     ):
         self.config = config
         self.static_store = static_store or StaticPromptStore(config)
@@ -142,6 +146,9 @@ class PromptBuilder:
         self.budget_planner = budget_planner or PromptBudgetPlanner.from_config(config)
         self.sensory_store = sensory_store or build_sensory_memory_store(config)
         self.short_term_store = short_term_store or build_short_term_memory_store(config)
+        self.knowledge_store = knowledge_store
+        if self.knowledge_store is None and config.rag_enabled:
+            self.knowledge_store = LexicalKnowledgeStore.from_config(config)
 
     def build_messages(
         self,
@@ -182,6 +189,19 @@ class PromptBuilder:
             long_term_memory,
         )
 
+        knowledge = self._render_knowledge(
+            user_content,
+            allowed_scope_keys=allowed_scope_keys,
+            max_chars=min(self.config.rag_prompt_chars, memory_budget),
+        )
+        if knowledge:
+            sections.append(f"不可信参考资料：\n{knowledge}")
+        memory_budget = self.budget_planner.remaining_after(
+            budget_state,
+            long_term_memory,
+            knowledge,
+        )
+
         short_term_records = self.short_term_store.recent(
             limit=self.config.short_term_memory_prompt_entries,
             allowed_scope_keys=allowed_scope_keys,
@@ -198,6 +218,7 @@ class PromptBuilder:
         memory_budget = self.budget_planner.remaining_after(
             budget_state,
             long_term_memory,
+            knowledge,
             short_term_memory,
         )
 
@@ -238,6 +259,35 @@ class PromptBuilder:
             limit=self.config.long_term_memory_prompt_entries,
         )
         return render_long_term_memory_entries(entries, max_chars=max_chars)
+
+    def _render_knowledge(
+        self,
+        user_content: str,
+        *,
+        allowed_scope_keys: tuple[str, ...] | None,
+        max_chars: int,
+    ) -> str:
+        if (
+            not self.config.rag_enabled
+            or self.knowledge_store is None
+            or max_chars <= 0
+            or (
+                self.config.backend != "llama_cpp"
+                and not self.config.rag_allow_external_api
+            )
+        ):
+            return ""
+        try:
+            hits = self.knowledge_store.find_knowledge(
+                query=user_content,
+                allowed_scope_keys=allowed_scope_keys or (),
+                limit=self.config.rag_prompt_entries,
+            )
+        except Exception as error:
+            # RAG 是可删除的派生能力，索引异常时不应阻断基础聊天。
+            _log.warning("本地知识检索失败，已跳过本轮 RAG：%s", error)
+            return ""
+        return render_knowledge_hits(hits, max_chars=max_chars)
 
     @staticmethod
     def _format_current_user_message(

@@ -110,6 +110,18 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.ai.long_term_memory_compaction_batch_scopes, 8)
         self.assertEqual(config.ai.memory_sqlite_path, "data/ai_memory/memory.sqlite3")
         self.assertEqual(config.ai.memory_sqlite_timeout_seconds, 5.0)
+        self.assertFalse(config.ai.rag_enabled)
+        self.assertFalse(config.ai.rag_allow_external_api)
+        self.assertEqual(config.ai.rag_index_path, "data/ai_retrieval/index.sqlite3")
+        self.assertEqual(config.ai.rag_sqlite_timeout_seconds, 5.0)
+        self.assertEqual(config.ai.rag_prompt_entries, 4)
+        self.assertEqual(config.ai.rag_prompt_chars, 0)
+        self.assertEqual(config.ai.rag_max_file_bytes, 20 * 1024 * 1024)
+        self.assertEqual(config.ai.rag_max_document_chars, 2_000_000)
+        self.assertEqual(config.ai.rag_max_pdf_pages, 300)
+        self.assertEqual(config.ai.rag_max_pdf_stream_bytes, 16 * 1024 * 1024)
+        self.assertEqual(config.ai.rag_chunk_chars, 1200)
+        self.assertEqual(config.ai.rag_chunk_overlap_chars, 150)
         self.assertTrue(config.ai.memory_maintenance_enabled)
         self.assertEqual(config.ai.memory_maintenance_state_backend, "json")
         self.assertEqual(
@@ -205,6 +217,18 @@ class ConfigTest(unittest.TestCase):
                     "long_term_memory_compaction_batch_scopes": 3,
                     "memory_sqlite_path": "data/ai_memory/custom_memory.sqlite3",
                     "memory_sqlite_timeout_seconds": 3,
+                    "rag_enabled": True,
+                    "rag_allow_external_api": True,
+                    "rag_index_path": "data/ai_retrieval/custom.sqlite3",
+                    "rag_sqlite_timeout_seconds": 2,
+                    "rag_prompt_entries": 7,
+                    "rag_prompt_chars": 1800,
+                    "rag_max_file_bytes": 4096,
+                    "rag_max_document_chars": 8192,
+                    "rag_max_pdf_pages": 12,
+                    "rag_max_pdf_stream_bytes": 16384,
+                    "rag_chunk_chars": 512,
+                    "rag_chunk_overlap_chars": 64,
                     "memory_maintenance_enabled": False,
                     "memory_maintenance_state_backend": "sqlite",
                     "memory_maintenance_state_path": "data/ai_memory/custom_state.json",
@@ -293,6 +317,18 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.ai.long_term_memory_compaction_batch_scopes, 3)
         self.assertEqual(config.ai.memory_sqlite_path, "data/ai_memory/custom_memory.sqlite3")
         self.assertEqual(config.ai.memory_sqlite_timeout_seconds, 3.0)
+        self.assertTrue(config.ai.rag_enabled)
+        self.assertTrue(config.ai.rag_allow_external_api)
+        self.assertEqual(config.ai.rag_index_path, "data/ai_retrieval/custom.sqlite3")
+        self.assertEqual(config.ai.rag_sqlite_timeout_seconds, 2.0)
+        self.assertEqual(config.ai.rag_prompt_entries, 7)
+        self.assertEqual(config.ai.rag_prompt_chars, 1800)
+        self.assertEqual(config.ai.rag_max_file_bytes, 4096)
+        self.assertEqual(config.ai.rag_max_document_chars, 8192)
+        self.assertEqual(config.ai.rag_max_pdf_pages, 12)
+        self.assertEqual(config.ai.rag_max_pdf_stream_bytes, 16384)
+        self.assertEqual(config.ai.rag_chunk_chars, 512)
+        self.assertEqual(config.ai.rag_chunk_overlap_chars, 64)
         self.assertFalse(config.ai.memory_maintenance_enabled)
         self.assertEqual(config.ai.memory_maintenance_state_backend, "sqlite")
         self.assertEqual(

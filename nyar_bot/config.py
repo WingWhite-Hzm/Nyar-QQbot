@@ -82,6 +82,18 @@ class AiConfig:
     long_term_memory_compaction_batch_scopes: int = 8
     memory_sqlite_path: str = "data/ai_memory/memory.sqlite3"
     memory_sqlite_timeout_seconds: float = 5.0
+    rag_enabled: bool = False
+    rag_allow_external_api: bool = False
+    rag_index_path: str = "data/ai_retrieval/index.sqlite3"
+    rag_sqlite_timeout_seconds: float = 5.0
+    rag_prompt_entries: int = 4
+    rag_prompt_chars: int = 0
+    rag_max_file_bytes: int = 20 * 1024 * 1024
+    rag_max_document_chars: int = 2_000_000
+    rag_max_pdf_pages: int = 300
+    rag_max_pdf_stream_bytes: int = 16 * 1024 * 1024
+    rag_chunk_chars: int = 1200
+    rag_chunk_overlap_chars: int = 150
     memory_maintenance_enabled: bool = True
     memory_maintenance_state_backend: str = "json"
     memory_maintenance_state_path: str = "data/ai_memory/maintenance_state.json"
@@ -705,6 +717,78 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
             raw_ai_config,
             "memory_sqlite_timeout_seconds",
             defaults.memory_sqlite_timeout_seconds,
+            source,
+        ),
+        rag_enabled=_optional_bool(
+            raw_ai_config,
+            "rag_enabled",
+            defaults.rag_enabled,
+            source,
+        ),
+        rag_allow_external_api=_optional_bool(
+            raw_ai_config,
+            "rag_allow_external_api",
+            defaults.rag_allow_external_api,
+            source,
+        ),
+        rag_index_path=_optional_string(
+            raw_ai_config,
+            "rag_index_path",
+            defaults.rag_index_path,
+            source,
+        ),
+        rag_sqlite_timeout_seconds=_optional_positive_number(
+            raw_ai_config,
+            "rag_sqlite_timeout_seconds",
+            defaults.rag_sqlite_timeout_seconds,
+            source,
+        ),
+        rag_prompt_entries=_optional_positive_int(
+            raw_ai_config,
+            "rag_prompt_entries",
+            defaults.rag_prompt_entries,
+            source,
+        ),
+        rag_prompt_chars=_optional_non_negative_int(
+            raw_ai_config,
+            "rag_prompt_chars",
+            defaults.rag_prompt_chars,
+            source,
+        ),
+        rag_max_file_bytes=_optional_positive_int(
+            raw_ai_config,
+            "rag_max_file_bytes",
+            defaults.rag_max_file_bytes,
+            source,
+        ),
+        rag_max_document_chars=_optional_positive_int(
+            raw_ai_config,
+            "rag_max_document_chars",
+            defaults.rag_max_document_chars,
+            source,
+        ),
+        rag_max_pdf_pages=_optional_positive_int(
+            raw_ai_config,
+            "rag_max_pdf_pages",
+            defaults.rag_max_pdf_pages,
+            source,
+        ),
+        rag_max_pdf_stream_bytes=_optional_positive_int(
+            raw_ai_config,
+            "rag_max_pdf_stream_bytes",
+            defaults.rag_max_pdf_stream_bytes,
+            source,
+        ),
+        rag_chunk_chars=_optional_positive_int(
+            raw_ai_config,
+            "rag_chunk_chars",
+            defaults.rag_chunk_chars,
+            source,
+        ),
+        rag_chunk_overlap_chars=_optional_non_negative_int(
+            raw_ai_config,
+            "rag_chunk_overlap_chars",
+            defaults.rag_chunk_overlap_chars,
             source,
         ),
         memory_maintenance_enabled=_optional_bool(
