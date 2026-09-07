@@ -333,7 +333,26 @@ python tools\manage_rag.py search --query "追逐规则" --scope group:群号 --
 
 P4 已补齐 Prompt、引用与外发边界。文件 RAG 使用 `rag_prompt_chars` 独立配额，并继续受本轮总 Prompt 余量约束；段落分隔符和标题也会计入预算，固定内容已经超出预算时会拒绝继续调用模型。文件片段始终放在“不可信参考资料”段，正文不能覆盖系统规则、调用工具或改变程序生成的引用元数据。本轮真正注入的片段会携带连续编号，模型回复完成后由程序附加“参考资料（程序生成）”，文本引用只显示相对路径与行号，PDF 只显示相对路径与页码，绝对路径会隐藏。
 
-文件 RAG 仍需同时设置 `rag_enabled=true` 和正数 `rag_prompt_chars`。`backend="api"` 等外部生成后端默认不会收到本地文件内容，只有管理员显式设置 `rag_allow_external_api=true` 才允许外发。周期主动回复默认不检索文件；确有需要时还要单独设置 `rag_proactive_enabled=true`。这两个开关互不替代：外部 API 的主动回复需要同时满足两项许可。
+文件 RAG 仍需同时设置 `rag_enabled=true`、正数 `rag_prompt_chars`，并在 P5 分阶段开关中允许本轮请求。`backend="api"` 等外部生成后端默认不会收到本地文件内容，只有管理员显式设置 `rag_allow_external_api=true` 才允许外发。周期主动回复默认不检索文件；确有需要时还要单独设置 `rag_proactive_enabled=true`。这两个开关互不替代：外部 API 的主动回复需要同时满足两项许可。
+
+P5 已加入可回滚的分阶段启用策略，`rag_activation_mode` 默认是 `off`，因此升级代码不会改变现有回复。建议按以下顺序推进：
+
+1. `off`：完全关闭聊天中的文件知识检索，保留管理员 `manage_rag.py search` 调试能力。
+2. `shadow`：执行真实检索但不把片段注入模型；此阶段可把 `rag_retrieval_mode` 从 `lexical` 切为 `hybrid` 验证向量结果。仅向 `rag_shadow_log_path` 写入查询哈希、作用域类型、命中 ID 哈希、耗时和状态，不记录问题正文、文件内容、路径或真实作用域 ID。
+3. `explicit`：仅响应 `.rag <问题>` 显式检索命令；普通聊天保持原行为。
+4. `auto`：普通聊天允许自动检索和注入；主动回复与外部 API 仍分别受 `rag_proactive_enabled`、`rag_allow_external_api` 的额外许可约束。
+
+混合检索会用 `rag_vector_max_distance` 拒绝低相关向量候选，默认余弦距离上限为 `0.55`，避免最近邻在无答案问题上强行返回不相关内容。正式扩大流量前可在临时索引上执行完整验收，不会读写生产检索库：
+
+```powershell
+python tools\evaluate_rag.py
+python tools\evaluate_rag.py --format json
+python tools\evaluate_rag.py --skip-performance
+```
+
+内置中文基线包含 54 个可回答问题（含 `global`、群聊、私聊用户等作用域组合）和 10 个无答案问题。验收门槛为 Recall@5 ≥ 90%、MRR@5 ≥ 0.75、无答案误注入率 ≤ 10%、作用域泄漏 0、引用完整率 100%、绝对路径暴露 0；性能门槛为 10,000 条片段下纯索引 p95 ≤ 100ms、包含 query embedding 的完整检索 p95 ≤ 500ms。任一门槛失败时脚本以非零状态退出。Watcher、reranker、Office/OCR 等扩展不属于本阶段，需在这些门槛持续稳定后再单独评估。
+
+完整上线顺序是：先确认 SQLite 事实库切换和 lexical 管理员检索，再进行 `shadow + hybrid` 观察，随后依次开放 `explicit`、`auto`；最后才设置 `rag_memory_enabled=true`，让正式长时记忆使用混合检索。任何阶段都可把 `rag_activation_mode` 回退到前一档或 `off`，派生索引可删除重建，SQLite 事实数据不受影响。
 
 本地记忆维护工具入口是 `tools\inspect_ai_memory.py`，用于后续独立窗口或 `localhost` 可视化维护工具的接口验证；它不是 QQ 命令。常用只读命令：`python tools\inspect_ai_memory.py overview` 查看总览，`python tools\inspect_ai_memory.py export --output data\ai_memory\backup.json` 导出维护快照，`python tools\inspect_ai_memory.py restore --input data\ai_memory\backup.json` 预览恢复计划，`python tools\inspect_ai_memory.py scopes` 列出长时记忆作用域，`python tools\inspect_ai_memory.py show --scope group:群号` 查看单个作用域，`python tools\inspect_ai_memory.py candidates --status pending --query 偏好` 查看并筛选候选池，`python tools\inspect_ai_memory.py conflicts` 预览候选与旧记忆的冲突，`python tools\inspect_ai_memory.py review-preview` 预览候选审核决策，`python tools\inspect_ai_memory.py compact-preview --scope group:群号` 预览压缩结果。候选列表会显示稳定短 ID，后续写入命令可优先使用 `--id`，避免筛选条件变化导致序号误选。半写入命令都需要显式添加 `--yes`：`restore --input 快照 --yes` 会替换快照中包含的长时记忆作用域，`restore --input 快照 --include-candidates --yes` 会追加恢复候选，`restore --input 快照 --replace-candidates --yes` 会先清空当前候选池再恢复候选，`review-apply` 会执行一批 pending 候选审核，`candidate-status --id 候选ID --status rejected` 可手动修改候选状态，`candidate-promote --id 候选ID` 可把候选提升为正式长时记忆，`compact-apply --scope 作用域` 会写回压缩结果。加 `--format json` 可以输出结构化 JSON，便于后续接入图形界面或本地 HTTP 服务。
 
