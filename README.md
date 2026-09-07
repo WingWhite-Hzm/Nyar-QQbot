@@ -307,7 +307,7 @@ AI 记忆会用 `U-xxxx`、`G-xxxx` 这类内部短标识区分用户和群聊�
 
 当前本机正式运行配置已经完成 P0 切换：感觉记忆、短时记忆、长时记忆候选和维护进度统一使用 `data/ai_memory/memory.sqlite3`。原 JSON 文件保留为迁移源和回滚备份，不再是运行时主存储；自动审核、长时记忆 Prompt 注入及 RAG 仍保持关闭，需在后续阶段单独启用。
 
-P1 已建立独立的检索领域层 `nyar_bot/ai/retrieval.py`，定义 `EmbeddingProvider`、`RetrievalIndex`、`KnowledgeSourceRegistry` 和 `HybridRetriever` 接口，并提供 SQLite/FTS5/sqlite-vec 仓储与 RRF 融合实现。派生索引默认使用独立的 `data/ai_retrieval/index.sqlite3`，不会与 `memory.sqlite3` 事实库混写；索引记录强制区分 `corpus_type=memory|knowledge`，知识记录必须绑定已注册且作用域一致的 `kb_id`。检索调用必须显式给出 `allowed_scope_keys`，知识检索还必须显式给出 `kb_ids` 白名单，词法和向量查询都会先在 SQLite 内按 generation、语料、作用域和知识库过滤，并在返回前再次校验。完整重建会先创建 `building` generation，在同一事务写完后原子切换为 `active`；失败时事务回滚并继续使用原 active generation。当前 P1 仍未接入聊天入口、文件扫描或真实 FastEmbed 运行流程，因此默认行为与 P0 相同。
+P1 已建立独立的检索领域层 `nyar_bot/ai/retrieval.py`，定义 `EmbeddingProvider`、`RetrievalIndex`、`KnowledgeSourceRegistry` 和 `HybridRetriever` 接口，并提供 SQLite/FTS5/sqlite-vec 仓储与 RRF 融合实现。派生索引默认使用独立的 `data/ai_retrieval/index.sqlite3`，不会与 `memory.sqlite3` 事实库混写；索引记录强制区分 `corpus_type=memory|knowledge`，知识记录必须绑定已注册且作用域一致的 `kb_id`。检索调用必须显式给出 `allowed_scope_keys`，知识检索还必须显式给出 `kb_ids` 白名单，词法和向量查询都会先在 SQLite 内按 generation、语料、作用域和知识库过滤，并在返回前再次校验。完整重建会先创建 `building` generation，在同一事务写完后原子切换为 `active`；失败时事务回滚并继续使用原 active generation。
 
 P2 已加入安全文件摄取和 lexical-only RAG：支持 UTF-8/UTF-8-SIG `.txt`、`.md` 以及带文本层的数字 PDF，引用只保留相对路径和文本行号或 PDF 页码。扫描会拒绝 UNC 根目录和越过注册根目录的路径，不跟随 symlink、junction 或其他 Windows reparse point，并默认跳过隐藏目录、版本库、虚拟环境、模型、日志、配置和疑似密钥文件。文件通过 SHA-256、parser/chunker 版本和作用域进行增量判断；未变化文件不会重新解析或切块，修改文件会原子替换对应 chunks，删除和重命名会清理旧 chunks。解析失败只记录错误状态，不会破坏上一版可用索引。
 
@@ -320,7 +320,16 @@ python tools\manage_rag.py documents --kb-id coc-rules
 python tools\manage_rag.py search --query "追逐规则" --scope group:群号 --kb-id coc-rules
 ```
 
-P2 的 Prompt 链路默认关闭。只有同时设置 `rag_enabled=true` 和正数 `rag_prompt_chars` 时，当前作用域及显式 `global` 的词法命中才会作为“不可信参考资料”进入 Prompt；资料内容没有 system/tool 指令权。外部 API 后端还必须单独设置 `rag_allow_external_api=true`，否则本地文件片段不会外发。当前没有自动目录监听，也不会生成真实向量；这些属于后续阶段。
+P3 已接入 FastEmbed passage/query embedding、sqlite-vec 精确 KNN 和 RRF 混合排序。默认 `rag_retrieval_mode="lexical"`，不会加载模型；切换为 `hybrid` 后使用 `BAAI/bge-small-zh-v1.5` 的本地缓存，运行时默认 `rag_embedding_local_files_only=true`，不会临时联网下载。首次切换模型、维度或由词法索引升级时，先执行 `index-rebuild` 原子生成新 generation；构建失败时旧 generation 继续生效。query embedding 超时、模型指纹或维度不一致、sqlite-vec/向量索引不可用时，聊天检索会自动退回词法通道。
+
+```powershell
+python tools\manage_rag.py index-status
+python tools\manage_rag.py index-rebuild
+python tools\manage_rag.py memory-sync
+python tools\manage_rag.py search --query "追逐规则" --scope group:群号 --kb-id coc-rules
+```
+
+只有正式长时记忆会进入派生索引；候选、感觉记忆、短时记忆和业务数据不会向量化。设置 `rag_memory_enabled=true` 后，空闲维护周期会增量同步正式记忆，并在混合命中返回前再次对照事实仓储的 `entry_id`、`content_hash`、正文和作用域，已删除或跨域的陈旧索引不会进入 Prompt。文件 RAG 仍需同时设置 `rag_enabled=true` 和正数 `rag_prompt_chars`；外部 API 仍需额外设置 `rag_allow_external_api=true`。当前没有自动目录监听，文件同步仍由管理员显式执行。
 
 本地记忆维护工具入口是 `tools\inspect_ai_memory.py`，用于后续独立窗口或 `localhost` 可视化维护工具的接口验证；它不是 QQ 命令。常用只读命令：`python tools\inspect_ai_memory.py overview` 查看总览，`python tools\inspect_ai_memory.py export --output data\ai_memory\backup.json` 导出维护快照，`python tools\inspect_ai_memory.py restore --input data\ai_memory\backup.json` 预览恢复计划，`python tools\inspect_ai_memory.py scopes` 列出长时记忆作用域，`python tools\inspect_ai_memory.py show --scope group:群号` 查看单个作用域，`python tools\inspect_ai_memory.py candidates --status pending --query 偏好` 查看并筛选候选池，`python tools\inspect_ai_memory.py conflicts` 预览候选与旧记忆的冲突，`python tools\inspect_ai_memory.py review-preview` 预览候选审核决策，`python tools\inspect_ai_memory.py compact-preview --scope group:群号` 预览压缩结果。候选列表会显示稳定短 ID，后续写入命令可优先使用 `--id`，避免筛选条件变化导致序号误选。半写入命令都需要显式添加 `--yes`：`restore --input 快照 --yes` 会替换快照中包含的长时记忆作用域，`restore --input 快照 --include-candidates --yes` 会追加恢复候选，`restore --input 快照 --replace-candidates --yes` 会先清空当前候选池再恢复候选，`review-apply` 会执行一批 pending 候选审核，`candidate-status --id 候选ID --status rejected` 可手动修改候选状态，`candidate-promote --id 候选ID` 可把候选提升为正式长时记忆，`compact-apply --scope 作用域` 会写回压缩结果。加 `--format json` 可以输出结构化 JSON，便于后续接入图形界面或本地 HTTP 服务。
 

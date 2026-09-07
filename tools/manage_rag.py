@@ -12,12 +12,16 @@ from nyar_bot.ai.knowledge_ingestion import resolve_knowledge_root
 from nyar_bot.ai.knowledge_rag import (
     build_knowledge_ingestion_service,
     build_knowledge_retrieval_components,
+    build_knowledge_store,
     render_knowledge_hits,
 )
+from nyar_bot.ai.memory_rag import (
+    LongTermMemoryIndexSyncService,
+    build_long_term_memory_repository,
+    rebuild_retrieval_index,
+)
 from nyar_bot.ai.retrieval import (
-    CORPUS_TYPE_KNOWLEDGE,
     KnowledgeSource,
-    RetrievalQuery,
 )
 from nyar_bot.config import load_ai_config
 
@@ -42,7 +46,7 @@ def main() -> int:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="管理 P2 本地知识目录与词法索引。")
+    parser = argparse.ArgumentParser(description="管理本地知识与长时记忆混合索引。")
     parser.add_argument("--config", default="config.json", help="项目配置文件路径。")
     parser.add_argument("--format", choices=("text", "json"), default="text")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -73,7 +77,14 @@ def parse_args() -> argparse.Namespace:
     documents = subparsers.add_parser("documents", help="查看一个知识库的文件状态。")
     documents.add_argument("--kb-id", required=True)
 
-    search = subparsers.add_parser("search", help="执行仅词法的安全检索。")
+    subparsers.add_parser("memory-sync", help="增量同步正式长时记忆。")
+    subparsers.add_parser(
+        "index-rebuild",
+        help="按当前 embedding 模型原子重建完整索引。",
+    )
+    subparsers.add_parser("index-status", help="查看当前 generation 与检索模式。")
+
+    search = subparsers.add_parser("search", help="执行当前配置模式的安全检索。")
     search.add_argument("--query", required=True)
     search.add_argument("--scope", action="append", required=True)
     search.add_argument("--kb-id", action="append", required=True)
@@ -122,18 +133,46 @@ def run_command(args: argparse.Namespace, config) -> object:
             asdict(document)
             for document in components.document_repository.list_documents(args.kb_id)
         ]
-    if args.command == "search":
-        hits = components.retrieval_index.search_lexical(
-            RetrievalQuery(
-                text=args.query,
-                allowed_scope_keys=tuple(args.scope),
-                corpus_types=(CORPUS_TYPE_KNOWLEDGE,),
-                kb_ids=tuple(args.kb_id),
-                limit=args.limit,
-                candidate_limit=max(args.limit, args.limit * 4),
+    if args.command == "memory-sync":
+        memory_repository = build_long_term_memory_repository(config)
+        return asdict(
+            LongTermMemoryIndexSyncService(
+                memory_repository,
+                components.retrieval_index,
+            ).sync()
+        )
+    if args.command == "index-rebuild":
+        if components.embedding_provider is None:
+            raise ValueError(
+                "index-rebuild 需要 rag_retrieval_mode=hybrid；"
+                "词法模式不需要生成向量"
             )
-        )[: args.limit]
+        return asdict(
+            rebuild_retrieval_index(
+                components.retrieval_index,
+                build_long_term_memory_repository(config),
+            )
+        )
+    if args.command == "index-status":
+        generation = components.retrieval_index.active_generation()
         return {
+            "retrieval_mode": config.rag_retrieval_mode,
+            "embedding_model": (
+                components.embedding_provider.model_fingerprint
+                if components.embedding_provider is not None
+                else None
+            ),
+            "generation": asdict(generation) if generation is not None else None,
+        }
+    if args.command == "search":
+        hits = build_knowledge_store(config).find_knowledge(
+            query=args.query,
+            allowed_scope_keys=tuple(args.scope),
+            limit=args.limit,
+            kb_ids=tuple(args.kb_id),
+        )
+        return {
+            "retrieval_mode": config.rag_retrieval_mode,
             "references": [
                 {
                     "record_id": hit.record.record_id,
@@ -142,6 +181,9 @@ def run_command(args: argparse.Namespace, config) -> object:
                     "source_ref": hit.record.source_ref,
                     "content": hit.record.content,
                     "score": hit.score,
+                    "lexical_rank": hit.lexical_rank,
+                    "vector_rank": hit.vector_rank,
+                    "vector_distance": hit.vector_distance,
                 }
                 for hit in hits
             ],
