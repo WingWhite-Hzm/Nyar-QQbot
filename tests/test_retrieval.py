@@ -104,6 +104,14 @@ class RetrievalTest(unittest.TestCase):
         with self.assertRaises(sqlite3.ProgrammingError):
             opened_connections[0].execute("SELECT 1")
 
+    def test_lexical_only_index_does_not_load_vector_extension(self):
+        with patch(
+            "nyar_bot.ai.retrieval._load_sqlite_vec",
+            side_effect=AssertionError("lexical-only index loaded sqlite-vec"),
+        ):
+            lexical_index = SqliteRetrievalIndex(self.factory)
+            self.assertIsNone(lexical_index.active_generation())
+
     def test_protocols_accept_sqlite_implementations(self):
         index: RetrievalIndex = self.index
         registry: KnowledgeSourceRegistry = self.registry
@@ -135,13 +143,79 @@ class RetrievalTest(unittest.TestCase):
         finally:
             connection.close()
 
-        self.assertEqual(schema_version, 1)
+        self.assertEqual(schema_version, 2)
         self.assertIn("rag_sources", table_names)
+        self.assertIn("rag_documents", table_names)
         self.assertIn("rag_index_generations", table_names)
         self.assertIn("rag_index_records", table_names)
         self.assertIn("rag_fts", table_names)
         self.assertIn("rag_embeddings_d4", table_names)
         self.assertNotIn("ai_long_term_memory_entries", table_names)
+
+    def test_schema_v2_migrates_existing_p1_tables_before_creating_indexes(self):
+        connection = sqlite3.connect(self.database_path)
+        connection.row_factory = sqlite3.Row
+        try:
+            connection.executescript(
+                """
+                CREATE TABLE rag_sources (
+                    kb_id TEXT PRIMARY KEY,
+                    root_path TEXT NOT NULL,
+                    scope_key TEXT NOT NULL,
+                    allowed_extensions_json TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE rag_index_generations (
+                    generation_id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    embedding_model_fingerprint TEXT NOT NULL,
+                    embedding_dimension INTEGER NOT NULL,
+                    record_count INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    activated_at TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE rag_index_records (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    generation_id TEXT NOT NULL,
+                    record_id TEXT NOT NULL,
+                    corpus_type TEXT NOT NULL,
+                    scope_key TEXT NOT NULL,
+                    kb_id TEXT NOT NULL DEFAULT '',
+                    content TEXT NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    lexical_text TEXT NOT NULL,
+                    source_ref TEXT NOT NULL DEFAULT '',
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    updated_at TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(generation_id, record_id)
+                );
+                """
+            )
+            initialize_sqlite_retrieval_schema(connection)
+            generation_columns = {
+                str(row["name"])
+                for row in connection.execute(
+                    "PRAGMA table_info(rag_index_generations)"
+                ).fetchall()
+            }
+            record_columns = {
+                str(row["name"])
+                for row in connection.execute(
+                    "PRAGMA table_info(rag_index_records)"
+                ).fetchall()
+            }
+            version = connection.execute(
+                "SELECT version FROM rag_schema_version WHERE id = 1"
+            ).fetchone()[0]
+        finally:
+            connection.close()
+
+        self.assertIn("vector_enabled", generation_columns)
+        self.assertIn("document_id", record_columns)
+        self.assertEqual(version, 2)
 
     def test_knowledge_source_registry_crud_and_reference_guard(self):
         stored = self.registry.upsert_source(
@@ -381,6 +455,121 @@ class RetrievalTest(unittest.TestCase):
         self.assertEqual(generation.embedding_dimension, 3)
         self.assertEqual(generation.embedding_model_fingerprint, "fake-embedding-v2-d3")
         self.assertEqual([record.record_id for record in changed_index.list_records()], ["new"])
+
+    def test_lexical_only_generation_replaces_document_without_vectors(self):
+        lexical_index = SqliteRetrievalIndex(self.factory)
+        self.registry.upsert_source(
+            KnowledgeSource("rules", "knowledge/rules", "group:g1")
+        )
+        document_id = "document-1"
+
+        lexical_index.replace_document_records(
+            document_id,
+            [
+                RetrievalRecord(
+                    "chunk-old",
+                    CORPUS_TYPE_KNOWLEDGE,
+                    "group:g1",
+                    "苹果旧资料",
+                    kb_id="rules",
+                    document_id=document_id,
+                )
+            ],
+        )
+        lexical_index.replace_document_records(
+            document_id,
+            [
+                RetrievalRecord(
+                    "chunk-new",
+                    CORPUS_TYPE_KNOWLEDGE,
+                    "group:g1",
+                    "香蕉新资料",
+                    kb_id="rules",
+                    document_id=document_id,
+                )
+            ],
+        )
+
+        generation = lexical_index.active_generation()
+        self.assertFalse(generation.vector_enabled)
+        self.assertEqual(generation.embedding_model_fingerprint, "lexical-only-v1")
+        self.assertIsNone(lexical_index.get_record("chunk-old"))
+        self.assertIsNotNone(lexical_index.get_record("chunk-new"))
+        self.assertEqual(
+            lexical_index.search_vector(
+                RetrievalQuery(
+                    "香蕉",
+                    ("group:g1",),
+                    corpus_types=(CORPUS_TYPE_KNOWLEDGE,),
+                    kb_ids=("rules",),
+                ),
+                (1.0,),
+            ),
+            [],
+        )
+
+    def test_document_replace_failure_restores_previous_chunks(self):
+        lexical_index = SqliteRetrievalIndex(self.factory)
+        self.registry.upsert_source(
+            KnowledgeSource("rules", "knowledge/rules", "group:g1")
+        )
+        document_id = "document-rollback"
+        lexical_index.replace_document_records(
+            document_id,
+            [
+                RetrievalRecord(
+                    "old-chunk",
+                    CORPUS_TYPE_KNOWLEDGE,
+                    "group:g1",
+                    "旧资料仍应保留",
+                    kb_id="rules",
+                    document_id=document_id,
+                )
+            ],
+        )
+        connection = self.factory.connect()
+        try:
+            initialize_sqlite_retrieval_schema(connection)
+            connection.execute(
+                """
+                CREATE TRIGGER fail_document_replace
+                BEFORE INSERT ON rag_index_records
+                WHEN NEW.record_id = 'explode-document'
+                BEGIN
+                    SELECT RAISE(ABORT, 'forced document failure');
+                END
+                """
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        with self.assertRaisesRegex(RetrievalError, "旧 chunks 已保留"):
+            lexical_index.replace_document_records(
+                document_id,
+                [
+                    RetrievalRecord(
+                        "partial-document",
+                        CORPUS_TYPE_KNOWLEDGE,
+                        "group:g1",
+                        "这条写入应回滚",
+                        kb_id="rules",
+                        document_id=document_id,
+                    ),
+                    RetrievalRecord(
+                        "explode-document",
+                        CORPUS_TYPE_KNOWLEDGE,
+                        "group:g1",
+                        "触发失败",
+                        kb_id="rules",
+                        document_id=document_id,
+                    ),
+                ],
+            )
+
+        self.assertIsNotNone(lexical_index.get_record("old-chunk"))
+        self.assertIsNone(lexical_index.get_record("partial-document"))
+        self.assertIsNone(lexical_index.get_record("explode-document"))
 
     def test_invalid_corpus_partition_and_query_are_rejected(self):
         self.registry.upsert_source(

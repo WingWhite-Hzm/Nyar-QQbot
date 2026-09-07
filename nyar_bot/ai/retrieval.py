@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 
-RETRIEVAL_SCHEMA_VERSION = 1
+RETRIEVAL_SCHEMA_VERSION = 2
 CORPUS_TYPE_MEMORY = "memory"
 CORPUS_TYPE_KNOWLEDGE = "knowledge"
 CORPUS_TYPES = frozenset({CORPUS_TYPE_MEMORY, CORPUS_TYPE_KNOWLEDGE})
@@ -18,6 +18,7 @@ GENERATION_STATUS_BUILDING = "building"
 GENERATION_STATUS_ACTIVE = "active"
 GENERATION_STATUS_SUPERSEDED = "superseded"
 RAG_SOURCE_TABLE = "rag_sources"
+RAG_DOCUMENT_TABLE = "rag_documents"
 RAG_GENERATION_TABLE = "rag_index_generations"
 RAG_RECORD_TABLE = "rag_index_records"
 RAG_FTS_TABLE = "rag_fts"
@@ -30,6 +31,7 @@ _SQLITE_JOURNAL_MODES = {
     "OFF",
 }
 _DEFAULT_ALLOWED_EXTENSIONS = (".txt", ".md", ".pdf")
+_LEXICAL_ONLY_FINGERPRINT = "lexical-only-v1"
 
 
 class RetrievalError(Exception):
@@ -65,6 +67,16 @@ class RetrievalIndex(Protocol):
 
     def delete_records(self, record_ids: Iterable[str]) -> int:
         """从当前 generation 删除记录。"""
+
+    def replace_document_records(
+        self,
+        document_id: str,
+        records: Iterable["RetrievalRecord"],
+    ) -> int:
+        """原子替换一个知识文档对应的全部索引记录。"""
+
+    def delete_document_records(self, kb_id: str, document_id: str) -> int:
+        """删除一个知识文档对应的全部索引记录。"""
 
     def get_record(self, record_id: str) -> "RetrievalRecord | None":
         """从当前 generation 读取一条记录。"""
@@ -128,6 +140,7 @@ class RetrievalRecord:
     scope_key: str
     content: str
     kb_id: str = ""
+    document_id: str = ""
     content_hash: str = ""
     lexical_text: str = ""
     source_ref: str = ""
@@ -169,6 +182,7 @@ class IndexGeneration:
     record_count: int
     created_at: str
     activated_at: str = ""
+    vector_enabled: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,6 +250,29 @@ def initialize_sqlite_retrieval_schema(connection: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_rag_sources_scope
             ON {RAG_SOURCE_TABLE}(scope_key, enabled);
 
+        CREATE TABLE IF NOT EXISTS {RAG_DOCUMENT_TABLE} (
+            document_id TEXT PRIMARY KEY,
+            kb_id TEXT NOT NULL,
+            scope_key TEXT NOT NULL,
+            relative_path TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+            modified_ns INTEGER NOT NULL CHECK (modified_ns >= 0),
+            parser_version TEXT NOT NULL,
+            chunker_version TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('indexed', 'error')),
+            error_message TEXT NOT NULL DEFAULT '',
+            chunk_count INTEGER NOT NULL DEFAULT 0 CHECK (chunk_count >= 0),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(kb_id, relative_path),
+            FOREIGN KEY(kb_id)
+                REFERENCES {RAG_SOURCE_TABLE}(kb_id)
+                ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_rag_documents_source
+            ON {RAG_DOCUMENT_TABLE}(kb_id, status, relative_path);
+
         CREATE TABLE IF NOT EXISTS {RAG_GENERATION_TABLE} (
             generation_id TEXT PRIMARY KEY,
             status TEXT NOT NULL CHECK (
@@ -245,6 +282,8 @@ def initialize_sqlite_retrieval_schema(connection: sqlite3.Connection) -> None:
             ),
             embedding_model_fingerprint TEXT NOT NULL,
             embedding_dimension INTEGER NOT NULL CHECK (embedding_dimension > 0),
+            vector_enabled INTEGER NOT NULL DEFAULT 1
+                CHECK (vector_enabled IN (0, 1)),
             record_count INTEGER NOT NULL DEFAULT 0 CHECK (record_count >= 0),
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             activated_at TEXT NOT NULL DEFAULT ''
@@ -262,6 +301,7 @@ def initialize_sqlite_retrieval_schema(connection: sqlite3.Connection) -> None:
             ),
             scope_key TEXT NOT NULL,
             kb_id TEXT NOT NULL DEFAULT '',
+            document_id TEXT NOT NULL DEFAULT '',
             content TEXT NOT NULL,
             content_hash TEXT NOT NULL,
             lexical_text TEXT NOT NULL,
@@ -285,12 +325,29 @@ def initialize_sqlite_retrieval_schema(connection: sqlite3.Connection) -> None:
             );
         CREATE INDEX IF NOT EXISTS idx_rag_records_external_id
             ON {RAG_RECORD_TABLE}(generation_id, record_id);
-
         CREATE VIRTUAL TABLE IF NOT EXISTS {RAG_FTS_TABLE} USING fts5(
             content UNINDEXED,
             lexical_text,
             tokenize = 'unicode61'
         );
+        """
+    )
+    _ensure_retrieval_column(
+        connection,
+        RAG_GENERATION_TABLE,
+        "vector_enabled",
+        "INTEGER NOT NULL DEFAULT 1 CHECK (vector_enabled IN (0, 1))",
+    )
+    _ensure_retrieval_column(
+        connection,
+        RAG_RECORD_TABLE,
+        "document_id",
+        "TEXT NOT NULL DEFAULT ''",
+    )
+    connection.execute(
+        f"""
+        CREATE INDEX IF NOT EXISTS idx_rag_records_document
+        ON {RAG_RECORD_TABLE}(generation_id, kb_id, document_id)
         """
     )
     connection.execute(
@@ -426,22 +483,28 @@ class SqliteKnowledgeSourceRegistry:
 
 
 class SqliteRetrievalIndex:
-    """sqlite-vec + FTS5 派生索引；每次查询只读取 active generation。"""
+    """FTS5/可选 sqlite-vec 派生索引；查询只读取 active generation。"""
 
     def __init__(
         self,
         connection_factory: LazySqliteRetrievalConnectionFactory,
-        embedding_provider: EmbeddingProvider,
+        embedding_provider: EmbeddingProvider | None = None,
         *,
         embedding_batch_size: int = 64,
     ):
         self.connection_factory = connection_factory
         self.embedding_provider = embedding_provider
-        self.embedding_dimension = _normalize_dimension(embedding_provider.dimension)
-        self.embedding_model_fingerprint = _normalize_required_text(
-            embedding_provider.model_fingerprint,
-            "embedding model_fingerprint",
-        )
+        self.vector_enabled = embedding_provider is not None
+        if embedding_provider is None:
+            # SQLite schema 保持正维度约束；lexical-only generation 不创建或写入向量表。
+            self.embedding_dimension = 1
+            self.embedding_model_fingerprint = _LEXICAL_ONLY_FINGERPRINT
+        else:
+            self.embedding_dimension = _normalize_dimension(embedding_provider.dimension)
+            self.embedding_model_fingerprint = _normalize_required_text(
+                embedding_provider.model_fingerprint,
+                "embedding model_fingerprint",
+            )
         if embedding_batch_size <= 0:
             raise RetrievalError("embedding_batch_size 必须大于 0")
         self.embedding_batch_size = int(embedding_batch_size)
@@ -452,7 +515,8 @@ class SqliteRetrievalIndex:
             row = connection.execute(
                 f"""
                 SELECT generation_id, status, embedding_model_fingerprint,
-                       embedding_dimension, record_count, created_at, activated_at
+                       embedding_dimension, vector_enabled, record_count,
+                       created_at, activated_at
                 FROM {RAG_GENERATION_TABLE}
                 WHERE status = ?
                 """,
@@ -470,7 +534,8 @@ class SqliteRetrievalIndex:
             rows = connection.execute(
                 f"""
                 SELECT generation_id, status, embedding_model_fingerprint,
-                       embedding_dimension, record_count, created_at, activated_at
+                       embedding_dimension, vector_enabled, record_count,
+                       created_at, activated_at
                 FROM {RAG_GENERATION_TABLE}
                 ORDER BY created_at ASC, generation_id ASC
                 """
@@ -533,6 +598,7 @@ class SqliteRetrievalIndex:
                     connection,
                     row_ids,
                     embedding_dimension=generation.embedding_dimension,
+                    vector_enabled=generation.vector_enabled,
                 )
                 self._refresh_generation_count(connection, generation.generation_id)
                 return len(row_ids)
@@ -548,8 +614,8 @@ class SqliteRetrievalIndex:
             row = connection.execute(
                 f"""
                 SELECT r.record_id, r.corpus_type, r.scope_key, r.content,
-                       r.kb_id, r.content_hash, r.lexical_text, r.source_ref,
-                       r.metadata_json, r.updated_at
+                       r.kb_id, r.document_id, r.content_hash, r.lexical_text,
+                       r.source_ref, r.metadata_json, r.updated_at
                 FROM {RAG_RECORD_TABLE} AS r
                 JOIN {RAG_GENERATION_TABLE} AS g
                   ON g.generation_id = r.generation_id
@@ -563,14 +629,110 @@ class SqliteRetrievalIndex:
         finally:
             connection.close()
 
+    def replace_document_records(
+        self,
+        document_id: str,
+        records: Iterable[RetrievalRecord],
+    ) -> int:
+        """原子替换单个文档的 chunks，解析或写入失败时保留旧版本。"""
+        normalized_document_id = _normalize_required_text(
+            document_id,
+            "document_id",
+        )
+        normalized_records = _normalize_record_batch(records)
+        if any(
+            record.corpus_type != CORPUS_TYPE_KNOWLEDGE
+            or record.document_id != normalized_document_id
+            for record in normalized_records
+        ):
+            raise RetrievalError(
+                "文档替换只接受 document_id 一致的 knowledge 索引记录"
+            )
+        connection = self._connect()
+        try:
+            with connection:
+                generation = self._active_generation_in(connection)
+                if generation is None:
+                    generation = self._create_active_generation(connection)
+                self._require_provider_matches_generation(generation)
+                self._validate_knowledge_partitions(connection, normalized_records)
+                rows = connection.execute(
+                    f"""
+                    SELECT id
+                    FROM {RAG_RECORD_TABLE}
+                    WHERE generation_id = ? AND document_id = ?
+                    """,
+                    (generation.generation_id, normalized_document_id),
+                ).fetchall()
+                self._delete_row_ids(
+                    connection,
+                    [int(row["id"]) for row in rows],
+                    embedding_dimension=generation.embedding_dimension,
+                    vector_enabled=generation.vector_enabled,
+                )
+                self._embed_and_store_records(
+                    connection,
+                    generation.generation_id,
+                    normalized_records,
+                )
+                self._refresh_generation_count(connection, generation.generation_id)
+            return len(normalized_records)
+        except RetrievalError:
+            raise
+        except Exception as error:
+            raise RetrievalError("文档索引替换失败，旧 chunks 已保留") from error
+        finally:
+            connection.close()
+
+    def delete_document_records(self, kb_id: str, document_id: str) -> int:
+        normalized_kb_id = _normalize_required_text(kb_id, "kb_id")
+        normalized_document_id = _normalize_required_text(
+            document_id,
+            "document_id",
+        )
+        connection = self._connect()
+        try:
+            with connection:
+                generation = self._active_generation_in(connection)
+                if generation is None:
+                    return 0
+                rows = connection.execute(
+                    f"""
+                    SELECT id
+                    FROM {RAG_RECORD_TABLE}
+                    WHERE generation_id = ?
+                      AND corpus_type = ?
+                      AND kb_id = ?
+                      AND document_id = ?
+                    """,
+                    (
+                        generation.generation_id,
+                        CORPUS_TYPE_KNOWLEDGE,
+                        normalized_kb_id,
+                        normalized_document_id,
+                    ),
+                ).fetchall()
+                self._delete_row_ids(
+                    connection,
+                    [int(row["id"]) for row in rows],
+                    embedding_dimension=generation.embedding_dimension,
+                    vector_enabled=generation.vector_enabled,
+                )
+                self._refresh_generation_count(connection, generation.generation_id)
+                return len(rows)
+        except sqlite3.Error as error:
+            raise RetrievalError("文档索引删除失败，事务已回滚") from error
+        finally:
+            connection.close()
+
     def list_records(self) -> list[RetrievalRecord]:
         connection = self._connect()
         try:
             rows = connection.execute(
                 f"""
                 SELECT r.record_id, r.corpus_type, r.scope_key, r.content,
-                       r.kb_id, r.content_hash, r.lexical_text, r.source_ref,
-                       r.metadata_json, r.updated_at
+                       r.kb_id, r.document_id, r.content_hash, r.lexical_text,
+                       r.source_ref, r.metadata_json, r.updated_at
                 FROM {RAG_RECORD_TABLE} AS r
                 JOIN {RAG_GENERATION_TABLE} AS g
                   ON g.generation_id = r.generation_id
@@ -596,15 +758,16 @@ class SqliteRetrievalIndex:
                     f"""
                     INSERT INTO {RAG_GENERATION_TABLE} (
                         generation_id, status, embedding_model_fingerprint,
-                        embedding_dimension, record_count
+                        embedding_dimension, vector_enabled, record_count
                     )
-                    VALUES (?, ?, ?, ?, 0)
+                    VALUES (?, ?, ?, ?, ?, 0)
                     """,
                     (
                         generation_id,
                         GENERATION_STATUS_BUILDING,
                         self.embedding_model_fingerprint,
                         self.embedding_dimension,
+                        int(self.vector_enabled),
                     ),
                 )
                 self._embed_and_store_records(
@@ -651,7 +814,7 @@ class SqliteRetrievalIndex:
             with connection:
                 rows = connection.execute(
                     f"""
-                    SELECT generation_id, embedding_dimension
+                    SELECT generation_id, embedding_dimension, vector_enabled
                     FROM {RAG_GENERATION_TABLE}
                     WHERE status = ?
                     """,
@@ -666,6 +829,7 @@ class SqliteRetrievalIndex:
                         connection,
                         [int(record["id"]) for record in record_rows],
                         embedding_dimension=int(row["embedding_dimension"]),
+                        vector_enabled=bool(row["vector_enabled"]),
                     )
                     connection.execute(
                         f"DELETE FROM {RAG_GENERATION_TABLE} WHERE generation_id = ?",
@@ -693,8 +857,8 @@ class SqliteRetrievalIndex:
                 rows = connection.execute(
                     f"""
                     SELECT r.record_id, r.corpus_type, r.scope_key, r.content,
-                           r.kb_id, r.content_hash, r.lexical_text, r.source_ref,
-                           r.metadata_json, r.updated_at,
+                           r.kb_id, r.document_id, r.content_hash, r.lexical_text,
+                           r.source_ref, r.metadata_json, r.updated_at,
                            bm25({RAG_FTS_TABLE}) AS lexical_score
                     FROM {RAG_FTS_TABLE}
                     JOIN {RAG_RECORD_TABLE} AS r
@@ -739,10 +903,14 @@ class SqliteRetrievalIndex:
         query_embedding: Sequence[float],
     ) -> list[RetrievalHit]:
         normalized_query = _normalize_retrieval_query(query)
+        if self.embedding_provider is None:
+            return []
         connection = self._connect()
         try:
             generation = self._active_generation_in(connection)
             if generation is None:
+                return []
+            if not generation.vector_enabled:
                 return []
             self._require_provider_matches_generation(generation)
             vector = _normalize_embedding(
@@ -783,7 +951,7 @@ class SqliteRetrievalIndex:
                 row = connection.execute(
                     f"""
                     SELECT record_id, corpus_type, scope_key, content, kb_id,
-                           content_hash, lexical_text, source_ref,
+                           document_id, content_hash, lexical_text, source_ref,
                            metadata_json, updated_at
                     FROM {RAG_RECORD_TABLE}
                     WHERE id = ? AND generation_id = ?
@@ -810,9 +978,12 @@ class SqliteRetrievalIndex:
             connection.close()
 
     def _connect(self) -> sqlite3.Connection:
-        connection = self.connection_factory.connect(load_vector_extension=True)
+        connection = self.connection_factory.connect(
+            load_vector_extension=self.vector_enabled
+        )
         initialize_sqlite_retrieval_schema(connection)
-        _ensure_vector_table(connection, self.embedding_dimension)
+        if self.vector_enabled:
+            _ensure_vector_table(connection, self.embedding_dimension)
         return connection
 
     def _active_generation_in(
@@ -822,7 +993,8 @@ class SqliteRetrievalIndex:
         row = connection.execute(
             f"""
             SELECT generation_id, status, embedding_model_fingerprint,
-                   embedding_dimension, record_count, created_at, activated_at
+                   embedding_dimension, vector_enabled, record_count,
+                   created_at, activated_at
             FROM {RAG_GENERATION_TABLE}
             WHERE status = ?
             """,
@@ -839,15 +1011,16 @@ class SqliteRetrievalIndex:
             f"""
             INSERT INTO {RAG_GENERATION_TABLE} (
                 generation_id, status, embedding_model_fingerprint,
-                embedding_dimension, record_count, activated_at
+                embedding_dimension, vector_enabled, record_count, activated_at
             )
-            VALUES (?, ?, ?, ?, 0, CURRENT_TIMESTAMP)
+            VALUES (?, ?, ?, ?, ?, 0, CURRENT_TIMESTAMP)
             """,
             (
                 generation_id,
                 GENERATION_STATUS_ACTIVE,
                 self.embedding_model_fingerprint,
                 self.embedding_dimension,
+                int(self.vector_enabled),
             ),
         )
         generation = self._active_generation_in(connection)
@@ -860,7 +1033,8 @@ class SqliteRetrievalIndex:
         generation: IndexGeneration,
     ) -> None:
         if (
-            generation.embedding_dimension != self.embedding_dimension
+            generation.vector_enabled != self.vector_enabled
+            or generation.embedding_dimension != self.embedding_dimension
             or generation.embedding_model_fingerprint
             != self.embedding_model_fingerprint
         ):
@@ -906,6 +1080,10 @@ class SqliteRetrievalIndex:
         generation_id: str,
         records: Sequence[RetrievalRecord],
     ) -> None:
+        if self.embedding_provider is None:
+            for record in records:
+                self._upsert_record(connection, generation_id, record, None)
+            return
         for start in range(0, len(records), self.embedding_batch_size):
             batch = records[start : start + self.embedding_batch_size]
             embeddings = list(
@@ -934,7 +1112,7 @@ class SqliteRetrievalIndex:
         connection: sqlite3.Connection,
         generation_id: str,
         record: RetrievalRecord,
-        embedding: tuple[float, ...],
+        embedding: tuple[float, ...] | None,
     ) -> None:
         existing = connection.execute(
             f"""
@@ -949,15 +1127,16 @@ class SqliteRetrievalIndex:
                 connection,
                 [int(existing["id"])],
                 embedding_dimension=self.embedding_dimension,
+                vector_enabled=self.vector_enabled,
             )
         cursor = connection.execute(
             f"""
             INSERT INTO {RAG_RECORD_TABLE} (
-                generation_id, record_id, corpus_type, scope_key, kb_id,
+                generation_id, record_id, corpus_type, scope_key, kb_id, document_id,
                 content, content_hash, lexical_text, source_ref,
                 metadata_json, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 generation_id,
@@ -965,6 +1144,7 @@ class SqliteRetrievalIndex:
                 record.corpus_type,
                 record.scope_key,
                 record.kb_id,
+                record.document_id,
                 record.content,
                 record.content_hash,
                 record.lexical_text,
@@ -974,23 +1154,24 @@ class SqliteRetrievalIndex:
             ),
         )
         row_id = int(cursor.lastrowid)
-        vector_table = _vector_table_name(self.embedding_dimension)
-        connection.execute(
-            f"""
-            INSERT INTO {vector_table} (
-                rowid, embedding, generation_id, corpus_type, scope_key, kb_id
+        if embedding is not None:
+            vector_table = _vector_table_name(self.embedding_dimension)
+            connection.execute(
+                f"""
+                INSERT INTO {vector_table} (
+                    rowid, embedding, generation_id, corpus_type, scope_key, kb_id
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row_id,
+                    json.dumps(embedding),
+                    generation_id,
+                    record.corpus_type,
+                    record.scope_key,
+                    record.kb_id,
+                ),
             )
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (
-                row_id,
-                json.dumps(embedding),
-                generation_id,
-                record.corpus_type,
-                record.scope_key,
-                record.kb_id,
-            ),
-        )
         connection.execute(
             f"""
             INSERT INTO {RAG_FTS_TABLE}(rowid, content, lexical_text)
@@ -1023,15 +1204,17 @@ class SqliteRetrievalIndex:
         row_ids: Sequence[int],
         *,
         embedding_dimension: int,
+        vector_enabled: bool,
     ) -> None:
         if not row_ids:
             return
         placeholders = ", ".join("?" for _ in row_ids)
-        vector_table = _vector_table_name(embedding_dimension)
-        connection.execute(
-            f"DELETE FROM {vector_table} WHERE rowid IN ({placeholders})",
-            tuple(row_ids),
-        )
+        if vector_enabled:
+            vector_table = _vector_table_name(embedding_dimension)
+            connection.execute(
+                f"DELETE FROM {vector_table} WHERE rowid IN ({placeholders})",
+                tuple(row_ids),
+            )
         connection.execute(
             f"DELETE FROM {RAG_FTS_TABLE} WHERE rowid IN ({placeholders})",
             tuple(row_ids),
@@ -1260,6 +1443,7 @@ def _normalize_retrieval_record(record: RetrievalRecord) -> RetrievalRecord:
         scope_key=scope_key,
         content=content,
         kb_id=kb_id,
+        document_id=str(record.document_id).strip(),
         content_hash=hashlib.sha256(content.encode("utf-8")).hexdigest(),
         lexical_text=lexical_text,
         source_ref=str(record.source_ref).strip(),
@@ -1353,6 +1537,7 @@ def _row_to_generation(row: sqlite3.Row) -> IndexGeneration:
         record_count=int(row["record_count"]),
         created_at=str(row["created_at"]),
         activated_at=str(row["activated_at"]),
+        vector_enabled=bool(row["vector_enabled"]),
     )
 
 
@@ -1369,6 +1554,7 @@ def _row_to_retrieval_record(row: sqlite3.Row) -> RetrievalRecord:
         scope_key=str(row["scope_key"]),
         content=str(row["content"]),
         kb_id=str(row["kb_id"]),
+        document_id=str(row["document_id"]),
         content_hash=str(row["content_hash"]),
         lexical_text=str(row["lexical_text"]),
         source_ref=str(row["source_ref"]),
@@ -1418,3 +1604,20 @@ def _normalize_journal_mode(value: str) -> str:
     if normalized not in _SQLITE_JOURNAL_MODES:
         raise RetrievalError(f"不支持的 SQLite journal_mode：{value}")
     return normalized
+
+
+def _ensure_retrieval_column(
+    connection: sqlite3.Connection,
+    table_name: str,
+    column_name: str,
+    column_definition: str,
+) -> None:
+    columns = {
+        str(row["name"])
+        for row in connection.execute(f"PRAGMA table_info({table_name})").fetchall()
+    }
+    if column_name in columns:
+        return
+    connection.execute(
+        f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_definition}"
+    )
