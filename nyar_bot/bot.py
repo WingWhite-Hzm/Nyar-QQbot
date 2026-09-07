@@ -28,7 +28,9 @@ from nyar_bot.ai.long_term_memory import (
     LongTermMemoryCandidateReviewer,
     LongTermMemoryCompactor,
 )
+from nyar_bot.ai.knowledge_rag import build_knowledge_retrieval_components
 from nyar_bot.ai.maintenance import MemoryMaintenanceService, MemoryMaintenanceStateStore
+from nyar_bot.ai.memory_rag import LongTermMemoryIndexSyncService
 from nyar_bot.ai.memory_extraction import ModelMemoryExtractor
 from nyar_bot.ai.memory_repository import (
     JsonLongTermMemoryCandidateRepository,
@@ -468,6 +470,9 @@ class NyarClient(botpy.Client):
             long_term_compactor=self._build_long_term_memory_compactor(
                 long_term_memory_repository,
             ),
+            long_term_index_syncer=self._build_long_term_index_syncer(
+                long_term_memory_repository,
+            ),
         )
 
     def _build_memory_maintenance_state_store(self) -> MemoryMaintenanceStateStore:
@@ -531,6 +536,22 @@ class NyarClient(botpy.Client):
                 self.ai_config.long_term_memory_compaction_max_chars_per_scope
             ),
             batch_scopes=self.ai_config.long_term_memory_compaction_batch_scopes,
+        )
+
+    def _build_long_term_index_syncer(self, long_term_memory_repository):
+        if (
+            not self.ai_config.rag_enabled
+            or not self.ai_config.rag_memory_enabled
+            or self.ai_config.rag_retrieval_mode != "hybrid"
+        ):
+            return None
+        components = build_knowledge_retrieval_components(
+            self.ai_config,
+            retrieval_mode="hybrid",
+        )
+        return LongTermMemoryIndexSyncService(
+            long_term_memory_repository,
+            components.retrieval_index,
         )
 
     def _build_memory_extractor(self):

@@ -9,6 +9,7 @@ from nyar_bot.ai.maintenance import (
 from nyar_bot.ai.long_term_memory import LongTermMemoryCandidateReviewer
 from nyar_bot.ai.long_term_memory import LongTermMemoryCompactionResult
 from nyar_bot.ai.memory_extraction import ModelMemoryExtractionResult
+from nyar_bot.ai.memory_rag import LongTermMemorySyncResult
 from nyar_bot.ai.memory import (
     SensoryMemoryStore,
     ShortTermMemoryStore,
@@ -74,6 +75,16 @@ class FakeLongTermCompactor:
 
     def run_once(self, *, scope_keys):
         self.scope_keys.append(scope_keys)
+        return self.result
+
+
+class FakeLongTermIndexSyncer:
+    def __init__(self, result: LongTermMemorySyncResult):
+        self.result = result
+        self.calls = 0
+
+    def sync(self):
+        self.calls += 1
         return self.result
 
 
@@ -334,6 +345,19 @@ class MemoryMaintenanceServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(first_result.summary_written)
         self.assertFalse(second_result.summary_written)
         self.assertEqual(len(self.short_term_store.recent()), 1)
+
+    def test_idle_cycle_syncs_formal_memory_even_without_new_sensory_records(self):
+        syncer = FakeLongTermIndexSyncer(
+            LongTermMemorySyncResult(2, 2, 0, 0, 0)
+        )
+        service = self.make_service(long_term_index_syncer=syncer)
+
+        result = service.run_once()
+
+        self.assertFalse(result.summary_written)
+        self.assertEqual(result.indexed_long_term_memory_count, 2)
+        self.assertEqual(result.failed_long_term_memory_count, 0)
+        self.assertEqual(syncer.calls, 1)
 
     def test_run_once_does_not_mix_scopes_into_one_summary(self):
         self.sensory_store.append_context(make_context("group sensory", "m1"))

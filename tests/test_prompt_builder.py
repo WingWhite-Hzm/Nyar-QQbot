@@ -1,6 +1,8 @@
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from nyar_bot.ai.memory import (
     GLOBAL_MEMORY_KEY,
@@ -299,6 +301,52 @@ class PromptBuilderTest(unittest.TestCase):
         self.assertIn("SQLite 全局设定", messages[0].content)
         self.assertIn("SQLite 群聊设定", messages[0].content)
         self.assertNotIn("SQLite 私聊秘密", messages[0].content)
+
+    def test_hybrid_memory_retriever_requires_all_three_rag_switches(self):
+        retriever = object()
+        enabled = AiConfig(
+            rag_enabled=True,
+            rag_memory_enabled=True,
+            rag_retrieval_mode="hybrid",
+            long_term_memory_path=str(self.long_term_memory_path),
+        )
+        with patch(
+            "nyar_bot.ai.prompt_builder.build_knowledge_retrieval_components",
+            return_value=SimpleNamespace(hybrid_retriever=retriever),
+        ) as build_components:
+            store = DynamicMemoryStore.from_config(enabled)
+
+        self.assertIs(store.hybrid_retriever, retriever)
+        build_components.assert_called_once_with(enabled, retrieval_mode="hybrid")
+
+        disabled_configs = (
+            AiConfig(
+                rag_enabled=False,
+                rag_memory_enabled=True,
+                rag_retrieval_mode="hybrid",
+                long_term_memory_path=str(self.long_term_memory_path),
+            ),
+            AiConfig(
+                rag_enabled=True,
+                rag_memory_enabled=False,
+                rag_retrieval_mode="hybrid",
+                long_term_memory_path=str(self.long_term_memory_path),
+            ),
+            AiConfig(
+                rag_enabled=True,
+                rag_memory_enabled=True,
+                rag_retrieval_mode="lexical",
+                long_term_memory_path=str(self.long_term_memory_path),
+            ),
+        )
+        with patch(
+            "nyar_bot.ai.prompt_builder.build_knowledge_retrieval_components"
+        ) as build_components:
+            for config in disabled_configs:
+                with self.subTest(config=config):
+                    store = DynamicMemoryStore.from_config(config)
+                    self.assertIsNone(store.hybrid_retriever)
+        build_components.assert_not_called()
 
     def test_dynamic_memory_rejects_empty_scope_key(self):
         store = DynamicMemoryStore(self.long_term_memory_path)

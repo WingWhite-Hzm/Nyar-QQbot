@@ -1,7 +1,13 @@
 import logging
 from pathlib import Path
 
-from nyar_bot.ai.knowledge_rag import LexicalKnowledgeStore, render_knowledge_hits
+from nyar_bot.ai.knowledge_rag import (
+    KnowledgeStore,
+    build_knowledge_retrieval_components,
+    build_knowledge_store,
+    render_knowledge_hits,
+)
+from nyar_bot.ai.memory_rag import find_hybrid_long_term_memories
 from nyar_bot.ai.model_api_client import ChatMessage
 from nyar_bot.ai.memory import (
     GLOBAL_MEMORY_KEY,
@@ -21,6 +27,7 @@ from nyar_bot.ai.memory_repository import (
     SqliteLongTermMemoryRepository,
     SqliteMemoryConnectionSettings,
 )
+from nyar_bot.ai.retrieval import HybridRetriever
 from nyar_bot.ai.prompt_budget import PromptBudgetPlanner
 from nyar_bot.config import AiConfig
 
@@ -78,22 +85,39 @@ class DynamicMemoryStore:
         self,
         file_path: str | Path = "data/ai_memory/long_term_memory.json",
         repository: LongTermMemoryRepository | None = None,
+        hybrid_retriever: HybridRetriever | None = None,
     ):
         self.repository = repository or JsonLongTermMemoryRepository(file_path)
+        self.hybrid_retriever = hybrid_retriever
 
     @classmethod
     def from_config(cls, config: AiConfig) -> "DynamicMemoryStore":
+        repository: LongTermMemoryRepository
         if config.long_term_memory_backend == "sqlite":
             # 只有配置明确切换时才创建 SQLite 仓储；连接仍由仓储在读写时懒创建。
-            return cls(
-                config.long_term_memory_path,
-                repository=SqliteLongTermMemoryRepository(
-                    LazySqliteMemoryConnectionFactory(
-                        SqliteMemoryConnectionSettings.from_ai_config(config)
-                    )
-                ),
+            repository = SqliteLongTermMemoryRepository(
+                LazySqliteMemoryConnectionFactory(
+                    SqliteMemoryConnectionSettings.from_ai_config(config)
+                )
             )
-        return cls(config.long_term_memory_path)
+        else:
+            repository = JsonLongTermMemoryRepository(config.long_term_memory_path)
+
+        hybrid_retriever = None
+        if (
+            config.rag_enabled
+            and config.rag_memory_enabled
+            and config.rag_retrieval_mode == "hybrid"
+        ):
+            hybrid_retriever = build_knowledge_retrieval_components(
+                config,
+                retrieval_mode="hybrid",
+            ).hybrid_retriever
+        return cls(
+            config.long_term_memory_path,
+            repository=repository,
+            hybrid_retriever=hybrid_retriever,
+        )
 
     def get_memory(self, scope_key: str) -> str:
         normalized_key = self._normalize_scope_key(scope_key)
@@ -109,6 +133,14 @@ class DynamicMemoryStore:
         normalized_scope_keys = tuple(
             self._normalize_scope_key(scope_key) for scope_key in scope_keys
         )
+        if self.hybrid_retriever is not None:
+            return find_hybrid_long_term_memories(
+                self.repository,
+                self.hybrid_retriever,
+                scope_keys=normalized_scope_keys,
+                query=query,
+                limit=limit,
+            )
         return self.repository.find_memories(
             scope_keys=normalized_scope_keys,
             query=query,
@@ -138,7 +170,7 @@ class PromptBuilder:
         sensory_store: SensoryMemoryStore | None = None,
         short_term_store: ShortTermMemoryStore | None = None,
         budget_planner: PromptBudgetPlanner | None = None,
-        knowledge_store: LexicalKnowledgeStore | None = None,
+        knowledge_store: KnowledgeStore | None = None,
     ):
         self.config = config
         self.static_store = static_store or StaticPromptStore(config)
@@ -148,7 +180,7 @@ class PromptBuilder:
         self.short_term_store = short_term_store or build_short_term_memory_store(config)
         self.knowledge_store = knowledge_store
         if self.knowledge_store is None and config.rag_enabled:
-            self.knowledge_store = LexicalKnowledgeStore.from_config(config)
+            self.knowledge_store = build_knowledge_store(config)
 
     def build_messages(
         self,

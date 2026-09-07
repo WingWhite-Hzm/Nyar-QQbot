@@ -24,6 +24,10 @@ from nyar_bot.ai.memory_extraction import (
     ModelMemoryExtractionError,
     ModelMemoryExtractionResult,
 )
+from nyar_bot.ai.memory_rag import (
+    LongTermMemoryIndexSyncService,
+    LongTermMemorySyncResult,
+)
 from nyar_bot.ai.memory_repository import (
     JsonMaintenanceStateRepository,
     LongTermMemoryCandidate,
@@ -74,6 +78,8 @@ class MemoryMaintenanceResult:
     compacted_scope_count: int = 0
     removed_duplicate_memory_count: int = 0
     summarized_memory_count: int = 0
+    indexed_long_term_memory_count: int = 0
+    failed_long_term_memory_count: int = 0
 
 
 class MemoryMaintenanceStateStore:
@@ -131,6 +137,7 @@ class MemoryMaintenanceService:
         candidate_reviewer: LongTermMemoryCandidateReviewer | None = None,
         memory_extractor: Any = None,
         long_term_compactor: LongTermMemoryCompactor | None = None,
+        long_term_index_syncer: LongTermMemoryIndexSyncService | None = None,
     ):
         if interval_seconds <= 0:
             raise ValueError("后台记忆整理间隔必须大于 0")
@@ -155,6 +162,7 @@ class MemoryMaintenanceService:
         self.candidate_reviewer = candidate_reviewer
         self.memory_extractor = memory_extractor
         self.long_term_compactor = long_term_compactor
+        self.long_term_index_syncer = long_term_index_syncer
         self._last_activity_at = time.monotonic()
         self._run_lock = asyncio.Lock()
 
@@ -198,18 +206,18 @@ class MemoryMaintenanceService:
             if _record_key(record) not in processed_keys
         ]
         if len(unprocessed_records) < self.min_entries:
-            return MemoryMaintenanceResult(0, False)
+            return self._result_with_index_sync()
 
         batch = self._next_scoped_batch(unprocessed_records)
         if len(batch) < self.min_entries:
-            return MemoryMaintenanceResult(0, False)
+            return self._result_with_index_sync()
         model_result = self._extract_model_memory(batch)
         summary_record = self._build_summary_record(
             batch,
             model_summary=model_result.summary,
         )
         if not summary_record["content"].strip():
-            return MemoryMaintenanceResult(0, False)
+            return self._result_with_index_sync()
 
         self.short_term_store.append(summary_record)
         candidates = _merge_long_term_candidates(
@@ -219,6 +227,7 @@ class MemoryMaintenanceService:
         candidate_count = self._append_long_term_candidates(candidates)
         review_result = self._review_long_term_candidates()
         compaction_result = self._compact_long_term_memory(batch, candidates)
+        index_sync_result = self._sync_long_term_memory_index()
         processed_keys.update(_record_key(record) for record in batch)
         self.state_store.save_processed_keys(
             processed_keys,
@@ -238,7 +247,30 @@ class MemoryMaintenanceService:
             compacted_scope_count=compaction_result.compacted_scope_count,
             removed_duplicate_memory_count=compaction_result.removed_duplicate_count,
             summarized_memory_count=compaction_result.summarized_entry_count,
+            indexed_long_term_memory_count=index_sync_result.indexed_count,
+            failed_long_term_memory_count=index_sync_result.failed_count,
         )
+
+    def _result_with_index_sync(self) -> MemoryMaintenanceResult:
+        result = self._sync_long_term_memory_index()
+        return MemoryMaintenanceResult(
+            0,
+            False,
+            indexed_long_term_memory_count=result.indexed_count,
+            failed_long_term_memory_count=result.failed_count,
+        )
+
+    def _sync_long_term_memory_index(self) -> LongTermMemorySyncResult:
+        if self.long_term_index_syncer is None:
+            return LongTermMemorySyncResult(0, 0, 0, 0, 0)
+        try:
+            result = self.long_term_index_syncer.sync()
+        except Exception as error:
+            _log.warning("AI 正式长时记忆索引同步异常：%s", error)
+            return LongTermMemorySyncResult(0, 0, 0, 0, 1, str(error))
+        if result.error:
+            _log.warning("AI 正式长时记忆索引同步失败：%s", result.error)
+        return result
 
     def _next_scoped_batch(self, records: list[dict[str, str]]) -> list[dict[str, str]]:
         scoped_records: dict[str, list[dict[str, str]]] = {}
