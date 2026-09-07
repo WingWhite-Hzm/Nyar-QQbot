@@ -2,11 +2,14 @@ import asyncio
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 from nyar_bot.ai.chat_service import build_ai_reply_action
+from nyar_bot.ai.knowledge_rag import KnowledgeCitation
 from nyar_bot.ai.llama_cpp_client import ChatMessage, LlamaCppError
 from nyar_bot.ai.memory import SensoryMemoryStore, ShortTermMemoryStore
-from nyar_bot.ai.runtime import AiChatFailedError
+from nyar_bot.ai.prompt_builder import PromptBuildResult
+from nyar_bot.ai.runtime import AiChatFailedError, AiRuntime
 from nyar_bot.ai.task_state import AiTaskManager
 from nyar_bot.config import AiConfig
 from nyar_bot.core.context import MessageContext
@@ -74,9 +77,11 @@ class FakeAiRuntime:
         self.reply = reply
         self.error = error
         self.chat_async_called = False
+        self.allow_file_rag = None
 
-    async def chat_async(self, context, prompt):
+    async def chat_async(self, context, prompt, *, allow_file_rag=True):
         self.chat_async_called = True
+        self.allow_file_rag = allow_file_rag
         if self.error is not None:
             raise self.error
         return type("AiRuntimeResult", (), {"reply": self.reply})()
@@ -276,6 +281,43 @@ class AiChatServiceTest(unittest.TestCase):
         action = asyncio.run(build_ai_reply_action(make_context(), services))
 
         self.assertIn("没有返回", action.content)
+
+    def test_runtime_appends_program_generated_citations_to_reply(self):
+        client = FakeAiClient(reply="根据资料，侦查需要检定。")
+        prompt_builder = Mock()
+        prompt_builder.build.return_value = PromptBuildResult(
+            messages=[ChatMessage("system", "system"), ChatMessage("user", "问题")],
+            knowledge_citations=(KnowledgeCitation(1, "rules.md:L10-L12"),),
+        )
+        config = AiConfig(
+            enabled=True,
+            check_models=False,
+            sensory_memory_path=str(self.directory / "sensory.json"),
+            short_term_memory_path=str(self.directory / "short.json"),
+            long_term_memory_path=str(self.directory / "long.json"),
+        )
+
+        with patch("nyar_bot.ai.runtime.PromptBuilder", return_value=prompt_builder):
+            result = AiRuntime(config=config, client=client).chat(
+                make_context("侦查规则"),
+                "侦查规则",
+                allow_file_rag=False,
+            )
+
+        self.assertIn("参考资料（程序生成）", result.reply)
+        self.assertIn("[1] rules.md:L10-L12", result.reply)
+        self.assertEqual(result.knowledge_citations[0].number, 1)
+        self.assertFalse(prompt_builder.build.call_args.kwargs["allow_file_rag"])
+        short_term_contents = [
+            entry["content"]
+            for entry in ShortTermMemoryStore(
+                config.short_term_memory_path,
+                max_entries=config.short_term_memory_max_entries,
+                max_chars=config.short_term_memory_max_chars,
+            ).recent()
+        ]
+        self.assertIn("根据资料，侦查需要检定。", short_term_contents)
+        self.assertFalse(any("rules.md" in content for content in short_term_contents))
 
 
 if __name__ == "__main__":

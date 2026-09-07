@@ -68,6 +68,7 @@
     "memory_sqlite_timeout_seconds": 5,
     "rag_enabled": false,
     "rag_allow_external_api": false,
+    "rag_proactive_enabled": false,
     "rag_retrieval_mode": "lexical",
     "rag_memory_enabled": false,
     "rag_index_path": "data/ai_retrieval/index.sqlite3",

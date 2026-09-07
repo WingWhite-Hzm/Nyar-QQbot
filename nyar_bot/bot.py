@@ -376,6 +376,7 @@ class NyarClient(botpy.Client):
                 self.command_services,
                 suppress_busy=True,
                 suppress_errors=True,
+                allow_file_rag=self.ai_config.rag_proactive_enabled,
             )
             if action.type == "none" or not action.content:
                 continue

@@ -25,6 +25,7 @@ async def build_ai_reply_action(
     *,
     suppress_busy: bool = False,
     suppress_errors: bool = False,
+    allow_file_rag: bool = True,
 ) -> Action:
     """为被动触发的聊天消息生成 AI 回复动作。"""
     if not services.ai_config.enabled:
@@ -38,7 +39,13 @@ async def build_ai_reply_action(
 
     runtime = _runtime_from_services(services)
     try:
-        result = await _chat_with_task_status_async(runtime, context, prompt, services)
+        result = await _chat_with_task_status_async(
+            runtime,
+            context,
+            prompt,
+            services,
+            allow_file_rag=allow_file_rag,
+        )
     except AiTaskBusyError as error:
         if suppress_busy:
             return Action.none()
@@ -70,17 +77,27 @@ async def _chat_with_task_status_async(
     context: MessageContext,
     prompt: str,
     services: CommandServices,
+    *,
+    allow_file_rag: bool,
 ):
     task_manager = services.ai_task_manager
     if task_manager is None:
-        return await runtime.chat_async(context, prompt)
+        return await runtime.chat_async(
+            context,
+            prompt,
+            allow_file_rag=allow_file_rag,
+        )
 
     ticket = task_manager.begin(
         context,
         timeout_seconds=services.ai_config.timeout_seconds,
     )
     try:
-        return await runtime.chat_async(context, prompt)
+        return await runtime.chat_async(
+            context,
+            prompt,
+            allow_file_rag=allow_file_rag,
+        )
     finally:
         task_manager.finish(ticket)
 

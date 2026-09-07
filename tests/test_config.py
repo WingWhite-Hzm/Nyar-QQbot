@@ -112,6 +112,7 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.ai.memory_sqlite_timeout_seconds, 5.0)
         self.assertFalse(config.ai.rag_enabled)
         self.assertFalse(config.ai.rag_allow_external_api)
+        self.assertFalse(config.ai.rag_proactive_enabled)
         self.assertEqual(config.ai.rag_retrieval_mode, "lexical")
         self.assertFalse(config.ai.rag_memory_enabled)
         self.assertEqual(config.ai.rag_index_path, "data/ai_retrieval/index.sqlite3")
@@ -231,6 +232,7 @@ class ConfigTest(unittest.TestCase):
                     "memory_sqlite_timeout_seconds": 3,
                     "rag_enabled": True,
                     "rag_allow_external_api": True,
+                    "rag_proactive_enabled": True,
                     "rag_retrieval_mode": "hybrid",
                     "rag_memory_enabled": True,
                     "rag_index_path": "data/ai_retrieval/custom.sqlite3",
@@ -340,6 +342,7 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.ai.memory_sqlite_timeout_seconds, 3.0)
         self.assertTrue(config.ai.rag_enabled)
         self.assertTrue(config.ai.rag_allow_external_api)
+        self.assertTrue(config.ai.rag_proactive_enabled)
         self.assertEqual(config.ai.rag_retrieval_mode, "hybrid")
         self.assertTrue(config.ai.rag_memory_enabled)
         self.assertEqual(config.ai.rag_index_path, "data/ai_retrieval/custom.sqlite3")

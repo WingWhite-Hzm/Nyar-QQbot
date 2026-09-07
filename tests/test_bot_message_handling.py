@@ -212,7 +212,7 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
             def __init__(self):
                 self.prompt = ""
 
-            async def chat_async(self, context, prompt):
+            async def chat_async(self, context, prompt, *, allow_file_rag=True):
                 self.prompt = prompt
                 return SimpleNamespace(reply="关键词触发回复")
 
@@ -251,7 +251,7 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
             def __init__(self):
                 self.prompt = ""
 
-            async def chat_async(self, context, prompt):
+            async def chat_async(self, context, prompt, *, allow_file_rag=True):
                 self.prompt = prompt
                 return SimpleNamespace(reply="AT 触发回复")
 
@@ -299,9 +299,11 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
         class FakeRuntime:
             def __init__(self):
                 self.prompts: list[str] = []
+                self.allow_file_rag_values: list[bool] = []
 
-            async def chat_async(self, context, prompt):
+            async def chat_async(self, context, prompt, *, allow_file_rag=True):
                 self.prompts.append(prompt)
+                self.allow_file_rag_values.append(allow_file_rag)
                 return SimpleNamespace(reply="主动回复")
 
         client = self.make_client()
@@ -338,6 +340,7 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertNotIn("msg_id", api.post_group_message.await_args.kwargs)
             self.assertEqual(runtime.prompts, ["主动接话提示"])
+            self.assertEqual(runtime.allow_file_rag_values, [False])
             reply_context, content = (
                 client.message_recorder.record_replay_reply.call_args.args
             )

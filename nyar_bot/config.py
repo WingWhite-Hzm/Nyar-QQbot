@@ -84,6 +84,7 @@ class AiConfig:
     memory_sqlite_timeout_seconds: float = 5.0
     rag_enabled: bool = False
     rag_allow_external_api: bool = False
+    rag_proactive_enabled: bool = False
     rag_retrieval_mode: str = "lexical"
     rag_memory_enabled: bool = False
     rag_index_path: str = "data/ai_retrieval/index.sqlite3"
@@ -738,6 +739,12 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
             raw_ai_config,
             "rag_allow_external_api",
             defaults.rag_allow_external_api,
+            source,
+        ),
+        rag_proactive_enabled=_optional_bool(
+            raw_ai_config,
+            "rag_proactive_enabled",
+            defaults.rag_proactive_enabled,
             source,
         ),
         rag_retrieval_mode=_optional_choice(
