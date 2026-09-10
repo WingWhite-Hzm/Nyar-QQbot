@@ -195,7 +195,15 @@ def parse_args() -> argparse.Namespace:
     status_parser.add_argument(
         "--status",
         required=True,
-        choices=("pending", "accepted", "duplicate", "needs_review", "rejected"),
+        choices=(
+            "pending",
+            "accepted",
+            "duplicate",
+            "needs_review",
+            "rejected",
+            "resolved",
+            "resolution_failed",
+        ),
         help="要写入的新状态。",
     )
     status_parser.add_argument(
@@ -233,6 +241,28 @@ def parse_args() -> argparse.Namespace:
     promote_parser.add_argument("--query", default="", help="用于定位候选的文本筛选。")
     promote_parser.add_argument("--scope", default="", help="用于定位候选的作用域筛选。")
     _add_confirm_argument(promote_parser)
+
+    resolve_parser = subparsers.add_parser(
+        "candidate-resolve",
+        help="按精确 entry_id 执行已审核的遗忘或替代请求。",
+    )
+    resolve_parser.add_argument(
+        "--id",
+        dest="candidate_id",
+        required=True,
+        help="待处理候选的稳定短 ID。",
+    )
+    resolve_parser.add_argument(
+        "--target-entry-id",
+        required=True,
+        help="要遗忘或替代的正式长时记忆 entry_id。",
+    )
+    resolve_parser.add_argument(
+        "--replacement-content",
+        default="",
+        help="替代后的完整记忆；forget_request 必须留空。",
+    )
+    _add_confirm_argument(resolve_parser)
 
     compact_apply_parser = subparsers.add_parser(
         "compact-apply",
@@ -383,6 +413,15 @@ def _run_command(service: MemoryDebugService, args: argparse.Namespace) -> dict[
             )
         return {"result": asdict(result)}
 
+    if args.command == "candidate-resolve":
+        _require_confirm(args)
+        result = service.resolve_candidate_by_id(
+            candidate_id=args.candidate_id,
+            target_entry_id=args.target_entry_id,
+            replacement_content=args.replacement_content,
+        )
+        return {"result": asdict(result)}
+
     if args.command == "compact-apply":
         _require_confirm(args)
         result = service.apply_long_term_compaction(args.scope)
@@ -420,6 +459,8 @@ def _print_text(payload: dict[str, Any], command: str) -> None:
         _print_review_apply_result(payload["result"])
     elif command in {"candidate-status", "candidate-promote"}:
         _print_candidate_mutation_result(payload["result"])
+    elif command == "candidate-resolve":
+        _print_candidate_resolution_result(payload["result"])
     elif command == "compact-apply":
         _print_compaction_apply_result(payload["result"])
 
@@ -596,7 +637,10 @@ def _print_candidates(candidates: list[dict[str, Any]]) -> None:
         print(
             f"{view['index']}. id={view['candidate_id']} "
             f"[{candidate['status']}] {candidate['scope_key']} "
-            f"{candidate['category']} importance={candidate['importance']} "
+            f"action={candidate.get('action', 'add')} {candidate['category']} "
+            f"importance={candidate['importance']} "
+            f"confidence={candidate.get('confidence', 1.0)} "
+            f"polarity={candidate.get('polarity', 'neutral')} "
             f"tags={tags}"
         )
         print(f"   {candidate['content']}")
@@ -674,6 +718,15 @@ def _print_candidate_mutation_result(result: dict[str, Any]) -> None:
     print(f"候选：[{candidate['scope_key']}] {candidate['content']}")
 
 
+def _print_candidate_resolution_result(result: dict[str, Any]) -> None:
+    print(
+        f"记忆变更：applied={result['applied']}，action={result['action']}，"
+        f"target={result['target_entry_id']}"
+    )
+    print(f"变更前：{result['before_content']}")
+    print(f"变更后：{result['after_content'] or '(已遗忘)'}")
+
+
 def _print_compaction_apply_result(result: dict[str, Any]) -> None:
     print(f"压缩写回：applied={result['applied']}")
     _print_compaction_preview(result["preview"])
@@ -685,6 +738,8 @@ def _print_entry(index: int, entry: dict[str, Any]) -> None:
         f"{index}. [{entry['category'] or '未分类'}] "
         f"visibility={entry['visibility']} "
         f"importance={entry['importance']} "
+        f"confidence={entry.get('confidence', 1.0)} "
+        f"polarity={entry.get('polarity', 'neutral')} "
         f"tags={tags}"
     )
     print(f"   {entry['content']}")

@@ -185,6 +185,56 @@ class MemoryWebApplicationTest(unittest.TestCase):
             self.memory_repository.get_memory("group:group-1"),
         )
 
+    def test_resolve_candidate_api_requires_confirm_and_forgets_exact_entry(self):
+        self.memory_repository.append_memory_entry(
+            LongTermMemoryEntry(
+                scope_key="group:group-1",
+                content="本群偏好海边模组",
+            )
+        )
+        target = self.memory_repository.list_memory_entries("group:group-1")[0]
+        self.candidate_repository.append_candidates(
+            [
+                LongTermMemoryCandidate(
+                    scope_key="group:group-1",
+                    content="请忘记本群偏好海边模组",
+                    action="forget_request",
+                    status="needs_review",
+                    source_key="source-forget",
+                )
+            ]
+        )
+        candidate_id = self.service.list_long_term_candidate_views(
+            status="needs_review"
+        )[0].candidate_id
+
+        with self.assertRaisesRegex(ValueError, "confirm=true"):
+            self.app.handle_post(
+                "/api/candidate-resolve",
+                {
+                    "candidate_id": candidate_id,
+                    "target_entry_id": target.entry_id,
+                },
+            )
+
+        payload = self._json(
+            self.app.handle_post(
+                "/api/candidate-resolve",
+                {
+                    "candidate_id": candidate_id,
+                    "target_entry_id": target.entry_id,
+                    "confirm": True,
+                },
+            )
+        )
+
+        self.assertTrue(payload["result"]["applied"])
+        self.assertEqual(payload["result"]["action"], "forget_request")
+        self.assertEqual(
+            self.memory_repository.list_memory_entries("group:group-1"),
+            [],
+        )
+
     def _json(self, response):
         return json.loads(response.body.decode("utf-8"))
 

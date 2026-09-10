@@ -164,6 +164,16 @@ class MemoryWebApplication:
                 candidate_id=str(payload.get("candidate_id", "")).strip()
             )
             return _json_response({"result": asdict(result)})
+        if path == "/api/candidate-resolve":
+            _require_confirm(payload)
+            result = self.service.resolve_candidate_by_id(
+                candidate_id=_payload_text(payload, "candidate_id"),
+                target_entry_id=_payload_text(payload, "target_entry_id"),
+                replacement_content=str(
+                    payload.get("replacement_content", "")
+                ).strip(),
+            )
+            return _json_response({"result": asdict(result)})
         if path == "/api/compact-apply":
             _require_confirm(payload)
             scope_key = str(payload.get("scope", "")).strip()
@@ -697,6 +707,8 @@ _INDEX_HTML = r"""<!doctype html>
             <option value="accepted">accepted</option>
             <option value="duplicate">duplicate</option>
             <option value="rejected">rejected</option>
+            <option value="resolved">resolved</option>
+            <option value="resolution_failed">resolution_failed</option>
             <option value="all">all</option>
           </select>
           <input id="candidateQuery" placeholder="筛选" />
@@ -876,9 +888,13 @@ _INDEX_HTML = r"""<!doctype html>
       return `
         <div class="entry">
           <div class="meta">
+            <span class="tag">id=${escapeHtml(entry.entry_id)}</span>
             <span class="tag">${escapeHtml(entry.category || "未分类")}</span>
             <span class="tag">${escapeHtml(entry.visibility)}</span>
             <span class="tag">importance=${entry.importance}</span>
+            <span class="tag">confidence=${entry.confidence ?? 1}</span>
+            <span class="tag">${escapeHtml(entry.polarity || "neutral")}</span>
+            ${entry.expires_at ? `<span class="tag">expires=${escapeHtml(entry.expires_at)}</span>` : ""}
           </div>
           <div>${escapeHtml(entry.content)}</div>
         </div>
@@ -887,18 +903,36 @@ _INDEX_HTML = r"""<!doctype html>
 
     function renderCandidate(view) {
       const candidate = view.candidate;
+      const canPromote = (candidate.action === "add" || !candidate.action) && candidate.status === "needs_review";
+      const canResolve = candidate.action !== "add" && ["needs_review", "resolution_failed"].includes(candidate.status);
+      const canChangeStatus = !["resolved", "accepted"].includes(candidate.status);
       return `
         <div class="candidate">
           <div class="meta">
             <span class="tag">${escapeHtml(view.candidate_id)}</span>
             <span class="tag">${escapeHtml(candidate.status)}</span>
+            <span class="tag">action=${escapeHtml(candidate.action || "add")}</span>
+            <span class="tag">confidence=${candidate.confidence ?? 1}</span>
+            <span class="tag">${escapeHtml(candidate.polarity || "neutral")}</span>
+            ${candidate.expires_at ? `<span class="tag">expires=${escapeHtml(candidate.expires_at)}</span>` : ""}
             <span class="tag">${escapeHtml(candidate.scope_key)}</span>
           </div>
           <div>${escapeHtml(candidate.content)}</div>
+          ${candidate.resolution_target_entry_id ? `
+            <div class="muted">处理目标：${escapeHtml(candidate.resolution_target_entry_id)}</div>
+            <div class="muted">变更前：${escapeHtml(candidate.resolution_before_content || "")}</div>
+            <div class="muted">变更后：${escapeHtml(candidate.resolution_after_content || "(已遗忘)")}</div>
+            <div class="muted">完成时间：${escapeHtml(candidate.resolved_at || "尚未完成")}</div>
+          ` : ""}
           <div class="candidate-actions">
-            <button data-action="promote" data-id="${escapeHtml(view.candidate_id)}">接收</button>
-            <button data-action="reject" data-id="${escapeHtml(view.candidate_id)}" class="danger">拒绝</button>
-            <button data-action="needs_review" data-id="${escapeHtml(view.candidate_id)}">待确认</button>
+            ${canPromote
+              ? `<button data-action="promote" data-id="${escapeHtml(view.candidate_id)}">接收</button>`
+              : ""}
+            ${canResolve
+              ? `<button data-action="resolve" data-id="${escapeHtml(view.candidate_id)}" data-candidate-action="${escapeHtml(candidate.action)}">处理变更</button>`
+              : ""}
+            ${canChangeStatus ? `<button data-action="reject" data-id="${escapeHtml(view.candidate_id)}" class="danger">拒绝</button>` : ""}
+            ${canChangeStatus ? `<button data-action="needs_review" data-id="${escapeHtml(view.candidate_id)}">待确认</button>` : ""}
           </div>
         </div>
       `;
@@ -914,6 +948,27 @@ _INDEX_HTML = r"""<!doctype html>
         await api("/api/candidate-promote", {
           method: "POST",
           body: JSON.stringify({candidate_id: id, confirm: true})
+        });
+      } else if (action === "resolve") {
+        const targetEntryId = window.prompt("请输入要处理的正式记忆 entry_id：", "");
+        if (!targetEntryId) {
+          return;
+        }
+        let replacementContent = "";
+        if (button.dataset.candidateAction === "supersede") {
+          replacementContent = window.prompt("请输入替代后的完整、可直接保存的记忆内容：", "") || "";
+          if (!replacementContent) {
+            return;
+          }
+        }
+        await api("/api/candidate-resolve", {
+          method: "POST",
+          body: JSON.stringify({
+            candidate_id: id,
+            target_entry_id: targetEntryId,
+            replacement_content: replacementContent,
+            confirm: true
+          })
         });
       } else {
         const status = action === "reject" ? "rejected" : "needs_review";

@@ -1,13 +1,17 @@
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from threading import Lock
 from typing import Any
 
 from nyar_bot.ai.long_term_memory import (
     LONG_TERM_CANDIDATE_STATUS_ACCEPTED,
+    LONG_TERM_CANDIDATE_STATUS_APPLYING,
     LONG_TERM_CANDIDATE_STATUS_DUPLICATE,
     LONG_TERM_CANDIDATE_STATUS_NEEDS_REVIEW,
     LONG_TERM_CANDIDATE_STATUS_REJECTED,
+    LONG_TERM_CANDIDATE_STATUS_RESOLVED,
+    LONG_TERM_CANDIDATE_STATUS_RESOLUTION_FAILED,
     LongTermMemoryConflict,
     LongTermMemoryConflictDetector,
     LongTermMemoryCompactionPlan,
@@ -16,6 +20,12 @@ from nyar_bot.ai.long_term_memory import (
     LongTermMemoryReviewDecision,
     LongTermMemoryReviewResult,
     long_term_entry_from_candidate,
+)
+from nyar_bot.ai.memory_admission import (
+    MEMORY_ADMISSION_ADD,
+    MEMORY_ADMISSION_FORGET_REQUEST,
+    MEMORY_ADMISSION_SUPERSEDE,
+    classify_memory_admission,
 )
 from nyar_bot.ai.memory_repository import (
     JsonLongTermMemoryCandidateRepository,
@@ -186,6 +196,18 @@ class LongTermMemoryCandidateMutationResult:
 
 
 @dataclass(frozen=True, slots=True)
+class LongTermMemoryCandidateResolutionResult:
+    """一次已确认遗忘或替代操作的结果；候选本身保留完整前后快照。"""
+
+    candidate: LongTermMemoryCandidate
+    action: str
+    target_entry_id: str
+    before_content: str
+    after_content: str
+    applied: bool
+
+
+@dataclass(frozen=True, slots=True)
 class LongTermMemoryCompactionApplyResult:
     """长时记忆压缩写回结果；保留预览内容方便人工复核。"""
 
@@ -216,6 +238,7 @@ class MemoryDebugService:
         self.conflict_detector = conflict_detector or LongTermMemoryConflictDetector(
             memory_repository=long_term_repository
         )
+        self._resolution_lock = Lock()
 
     def list_rolling_memory_scopes(
         self,
@@ -384,6 +407,9 @@ class MemoryDebugService:
             LONG_TERM_CANDIDATE_STATUS_ACCEPTED,
             LONG_TERM_CANDIDATE_STATUS_DUPLICATE,
             LONG_TERM_CANDIDATE_STATUS_REJECTED,
+            LONG_TERM_CANDIDATE_STATUS_APPLYING,
+            LONG_TERM_CANDIDATE_STATUS_RESOLUTION_FAILED,
+            LONG_TERM_CANDIDATE_STATUS_RESOLVED,
         )
         summaries: list[LongTermMemoryCandidateStatusSummary] = []
         for status in preferred_statuses:
@@ -674,12 +700,182 @@ class MemoryDebugService:
         )
         return self._promote_candidate(candidate)
 
+    def resolve_candidate_by_id(
+        self,
+        *,
+        candidate_id: str,
+        target_entry_id: str,
+        replacement_content: str = "",
+    ) -> LongTermMemoryCandidateResolutionResult:
+        """按精确条目 ID 执行已确认的遗忘/替代请求，并把前后内容留在候选审计字段。"""
+        with self._resolution_lock:
+            candidate = self._candidate_by_selector(
+                index=None,
+                candidate_id=candidate_id,
+                status_filter=None,
+                limit=None,
+                query="",
+                scope_key="",
+            )
+            return self._resolve_candidate(
+                candidate,
+                target_entry_id=target_entry_id,
+                replacement_content=replacement_content,
+            )
+
+    def _resolve_candidate(
+        self,
+        candidate: LongTermMemoryCandidate,
+        *,
+        target_entry_id: str,
+        replacement_content: str,
+    ) -> LongTermMemoryCandidateResolutionResult:
+        if self.candidate_repository is None:
+            raise ValueError("未启用长时记忆候选池，无法处理记忆变更")
+        if candidate.status not in {
+            LONG_TERM_CANDIDATE_STATUS_NEEDS_REVIEW,
+            LONG_TERM_CANDIDATE_STATUS_RESOLUTION_FAILED,
+        }:
+            raise ValueError("只有 needs_review 或 resolution_failed 候选可以执行变更")
+
+        action = _effective_resolution_action(candidate)
+        normalized_target_id = str(target_entry_id).strip()
+        if not normalized_target_id:
+            raise ValueError("必须提供目标长时记忆 entry_id")
+        original_entries = tuple(
+            self.long_term_repository.list_memory_entries(candidate.scope_key)
+        )
+        target_entry = next(
+            (
+                entry
+                for entry in original_entries
+                if entry.entry_id == normalized_target_id
+            ),
+            None,
+        )
+        if target_entry is None:
+            raise ValueError(
+                "目标长时记忆不存在于候选作用域，拒绝跨域或模糊处理："
+                f"{normalized_target_id}"
+            )
+
+        normalized_replacement = str(replacement_content).strip()
+        if action == MEMORY_ADMISSION_FORGET_REQUEST:
+            if normalized_replacement:
+                raise ValueError("遗忘请求不能包含替代内容")
+            after_content = ""
+            replacement_entry = None
+        else:
+            if not normalized_replacement:
+                raise ValueError("替代请求必须提供明确的新记忆内容")
+            if classify_memory_admission(normalized_replacement).action != MEMORY_ADMISSION_ADD:
+                raise ValueError("替代后的正式记忆必须是可直接保存的陈述，不能包含变更指令")
+            after_content = normalized_replacement
+            replacement_entry = LongTermMemoryEntry(
+                scope_key=candidate.scope_key,
+                content=normalized_replacement,
+                category=candidate.category or target_entry.category,
+                tags=candidate.tags or target_entry.tags,
+                visibility=(
+                    "private_only"
+                    if target_entry.visibility == "private_only"
+                    or candidate.visibility == "private_only"
+                    else "local"
+                ),
+                importance=candidate.importance,
+                confidence=candidate.confidence,
+                polarity=candidate.polarity,
+                expires_at=candidate.expires_at,
+                supersedes_entry_id=target_entry.entry_id,
+            )
+
+        planned = self.candidate_repository.set_candidate_resolution(
+            candidate,
+            status=LONG_TERM_CANDIDATE_STATUS_APPLYING,
+            target_entry_id=target_entry.entry_id,
+            before_content=target_entry.content,
+            after_content=after_content,
+        )
+        if not planned:
+            raise MemoryRepositoryError("未能记录记忆变更计划，正式记忆保持不变")
+        applying_candidate = replace(
+            candidate,
+            status=LONG_TERM_CANDIDATE_STATUS_APPLYING,
+            resolution_target_entry_id=target_entry.entry_id,
+            resolution_before_content=target_entry.content,
+            resolution_after_content=after_content,
+        )
+
+        updated_entries: list[LongTermMemoryEntry] = []
+        for entry in original_entries:
+            if entry.entry_id != target_entry.entry_id:
+                updated_entries.append(entry)
+            elif replacement_entry is not None:
+                updated_entries.append(replacement_entry)
+
+        try:
+            self.long_term_repository.replace_memory_entries(
+                candidate.scope_key,
+                updated_entries,
+            )
+        except Exception:
+            self.candidate_repository.set_candidate_resolution(
+                applying_candidate,
+                status=LONG_TERM_CANDIDATE_STATUS_RESOLUTION_FAILED,
+                target_entry_id=target_entry.entry_id,
+                before_content=target_entry.content,
+                after_content=after_content,
+            )
+            raise
+
+        resolved_at = _now_text()
+        resolved = self.candidate_repository.set_candidate_resolution(
+            applying_candidate,
+            status=LONG_TERM_CANDIDATE_STATUS_RESOLVED,
+            target_entry_id=target_entry.entry_id,
+            before_content=target_entry.content,
+            after_content=after_content,
+            resolved_at=resolved_at,
+        )
+        if not resolved:
+            self.long_term_repository.replace_memory_entries(
+                candidate.scope_key,
+                original_entries,
+            )
+            self.candidate_repository.set_candidate_resolution(
+                applying_candidate,
+                status=LONG_TERM_CANDIDATE_STATUS_RESOLUTION_FAILED,
+                target_entry_id=target_entry.entry_id,
+                before_content=target_entry.content,
+                after_content=after_content,
+            )
+            raise MemoryRepositoryError("记忆变更审计收尾失败，已回滚正式记忆")
+
+        resolved_candidate = replace(
+            candidate,
+            status=LONG_TERM_CANDIDATE_STATUS_RESOLVED,
+            resolution_target_entry_id=target_entry.entry_id,
+            resolution_before_content=target_entry.content,
+            resolution_after_content=after_content,
+            resolved_at=resolved_at,
+        )
+        return LongTermMemoryCandidateResolutionResult(
+            candidate=resolved_candidate,
+            action=action,
+            target_entry_id=target_entry.entry_id,
+            before_content=target_entry.content,
+            after_content=after_content,
+            applied=True,
+        )
+
     def _promote_candidate(
         self,
         candidate: LongTermMemoryCandidate,
     ) -> LongTermMemoryCandidateMutationResult:
         if self.candidate_repository is None:
             raise ValueError("未启用长时记忆候选池，无法提升候选")
+        if candidate.status != LONG_TERM_CANDIDATE_STATUS_NEEDS_REVIEW:
+            raise ValueError("只有 needs_review 的 add 候选可以手动接收")
 
         self.long_term_repository.append_memory_entry(
             long_term_entry_from_candidate(candidate)
@@ -880,6 +1076,7 @@ def _candidate_id(candidate: LongTermMemoryCandidate) -> str:
         [
             candidate.scope_key,
             candidate.content,
+            candidate.action,
             candidate.source_type,
             candidate.source_key,
         ]
@@ -905,13 +1102,22 @@ def _candidate_matches(
         [
             candidate.scope_key,
             candidate.content,
+            candidate.action,
             candidate.category,
             " ".join(candidate.tags),
             candidate.visibility,
+            str(candidate.confidence),
+            candidate.polarity,
+            candidate.expires_at,
+            candidate.supersedes_entry_id,
             candidate.source_type,
             candidate.source_key,
             candidate.source_scope_key,
             candidate.status,
+            candidate.resolution_target_entry_id,
+            candidate.resolution_before_content,
+            candidate.resolution_after_content,
+            candidate.resolved_at,
         ]
     ).casefold()
     return normalized_query in searchable_text
@@ -919,6 +1125,18 @@ def _candidate_matches(
 
 def _now_text() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def _effective_resolution_action(candidate: LongTermMemoryCandidate) -> str:
+    classified_action = classify_memory_admission(candidate.content).action
+    actions = {candidate.action, classified_action}
+    if MEMORY_ADMISSION_FORGET_REQUEST in actions:
+        return MEMORY_ADMISSION_FORGET_REQUEST
+    if MEMORY_ADMISSION_SUPERSEDE in actions:
+        return MEMORY_ADMISSION_SUPERSEDE
+    if candidate.action == MEMORY_ADMISSION_ADD:
+        raise ValueError("add 候选只能接收为新记忆，不能执行遗忘或替代")
+    raise ValueError(f"不支持的候选处理动作：{candidate.action}")
 
 
 def _parse_snapshot_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -996,6 +1214,10 @@ def _entry_from_snapshot_payload(
         tags=tuple(_text_list(payload.get("tags", []))),
         visibility=str(payload.get("visibility", "local")).strip() or "local",
         importance=_float_value(payload.get("importance", 1.0), default=1.0),
+        confidence=_float_value(payload.get("confidence", 1.0), default=1.0),
+        polarity=str(payload.get("polarity", "neutral")).strip() or "neutral",
+        expires_at=str(payload.get("expires_at", "")).strip(),
+        supersedes_entry_id=str(payload.get("supersedes_entry_id", "")).strip(),
         updated_at=str(payload.get("updated_at", "")).strip(),
     )
 
@@ -1014,14 +1236,31 @@ def _candidate_from_snapshot_payload(payload: Any) -> LongTermMemoryCandidate | 
     return LongTermMemoryCandidate(
         scope_key=scope_key,
         content=content,
+        action=str(raw_candidate.get("action", "add")).strip() or "add",
         category=str(raw_candidate.get("category", "")).strip(),
         tags=tuple(_text_list(raw_candidate.get("tags", []))),
         visibility=str(raw_candidate.get("visibility", "local")).strip() or "local",
         importance=_float_value(raw_candidate.get("importance", 1.0), default=1.0),
+        confidence=_float_value(raw_candidate.get("confidence", 1.0), default=1.0),
+        polarity=str(raw_candidate.get("polarity", "neutral")).strip() or "neutral",
+        expires_at=str(raw_candidate.get("expires_at", "")).strip(),
+        supersedes_entry_id=str(
+            raw_candidate.get("supersedes_entry_id", "")
+        ).strip(),
         source_type=str(raw_candidate.get("source_type", "")).strip(),
         source_key=str(raw_candidate.get("source_key", "")).strip(),
         source_scope_key=str(raw_candidate.get("source_scope_key", "")).strip(),
         status=str(raw_candidate.get("status", "pending")).strip() or "pending",
+        resolution_target_entry_id=str(
+            raw_candidate.get("resolution_target_entry_id", "")
+        ).strip(),
+        resolution_before_content=str(
+            raw_candidate.get("resolution_before_content", "")
+        ).strip(),
+        resolution_after_content=str(
+            raw_candidate.get("resolution_after_content", "")
+        ).strip(),
+        resolved_at=str(raw_candidate.get("resolved_at", "")).strip(),
         created_at=str(raw_candidate.get("created_at", "")).strip(),
         updated_at=str(raw_candidate.get("updated_at", "")).strip(),
     )

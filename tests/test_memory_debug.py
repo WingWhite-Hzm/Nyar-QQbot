@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from nyar_bot.ai.memory_debug import (
     MemoryDebugService,
@@ -10,8 +11,13 @@ from nyar_bot.ai.memory_repository import (
     JsonLongTermMemoryCandidateRepository,
     JsonLongTermMemoryRepository,
     JsonRollingMemoryRepository,
+    LazySqliteMemoryConnectionFactory,
     LongTermMemoryCandidate,
     LongTermMemoryEntry,
+    MemoryRepositoryError,
+    SqliteLongTermMemoryCandidateRepository,
+    SqliteLongTermMemoryRepository,
+    SqliteMemoryConnectionSettings,
 )
 from nyar_bot.config import AiConfig
 
@@ -449,6 +455,266 @@ class MemoryDebugServiceTest(unittest.TestCase):
         self.assertIn(
             "按 ID 接收候选",
             self.memory_repository.get_memory("group:group-1"),
+        )
+
+    def test_does_not_manually_promote_forget_request(self):
+        self.candidate_repository.append_candidates(
+            [
+                LongTermMemoryCandidate(
+                    scope_key="group:group-1",
+                    content="请忘记本群偏好海边模组",
+                    action="forget_request",
+                    status="needs_review",
+                    source_key="source-forget",
+                )
+            ]
+        )
+        candidate_id = self.service.list_long_term_candidate_views(
+            status="needs_review"
+        )[0].candidate_id
+
+        with self.assertRaises(ValueError):
+            self.service.promote_candidate_by_id(candidate_id=candidate_id)
+
+        self.assertEqual(
+            self.memory_repository.get_memory("group:group-1"),
+            "",
+        )
+
+    def test_resolves_forget_request_with_audited_exact_target(self):
+        self.memory_repository.append_memory_entry(
+            LongTermMemoryEntry(
+                scope_key="group:group-1",
+                content="本群偏好海边模组",
+            )
+        )
+        target = self.memory_repository.list_memory_entries("group:group-1")[0]
+        self.candidate_repository.append_candidates(
+            [
+                LongTermMemoryCandidate(
+                    scope_key="group:group-1",
+                    content="请忘记本群偏好海边模组",
+                    action="forget_request",
+                    status="needs_review",
+                    source_key="source-forget",
+                )
+            ]
+        )
+        candidate_id = self.service.list_long_term_candidate_views(
+            status="needs_review"
+        )[0].candidate_id
+
+        result = self.service.resolve_candidate_by_id(
+            candidate_id=candidate_id,
+            target_entry_id=target.entry_id,
+        )
+        audited = self.candidate_repository.list_candidates(status=None)[0]
+
+        self.assertTrue(result.applied)
+        self.assertEqual(result.action, "forget_request")
+        self.assertEqual(
+            self.memory_repository.list_memory_entries("group:group-1"),
+            [],
+        )
+        self.assertEqual(audited.status, "resolved")
+        self.assertEqual(audited.resolution_target_entry_id, target.entry_id)
+        self.assertEqual(audited.resolution_before_content, target.content)
+        self.assertEqual(audited.resolution_after_content, "")
+        self.assertTrue(audited.resolved_at)
+
+    def test_resolves_supersede_request_and_links_replacement(self):
+        self.memory_repository.append_memory_entry(
+            LongTermMemoryEntry(
+                scope_key="group:group-1",
+                content="本群调查地点是古堡",
+                category="group_setting",
+            )
+        )
+        target = self.memory_repository.list_memory_entries("group:group-1")[0]
+        self.candidate_repository.append_candidates(
+            [
+                LongTermMemoryCandidate(
+                    scope_key="group:group-1",
+                    content="本群调查地点改为海边",
+                    action="supersede",
+                    category="group_setting",
+                    status="needs_review",
+                    source_key="source-supersede",
+                )
+            ]
+        )
+        candidate_id = self.service.list_long_term_candidate_views(
+            status="needs_review"
+        )[0].candidate_id
+
+        result = self.service.resolve_candidate_by_id(
+            candidate_id=candidate_id,
+            target_entry_id=target.entry_id,
+            replacement_content="本群调查地点是海边",
+        )
+        entries = self.memory_repository.list_memory_entries("group:group-1")
+
+        self.assertTrue(result.applied)
+        self.assertEqual(result.action, "supersede")
+        self.assertEqual([entry.content for entry in entries], ["本群调查地点是海边"])
+        self.assertEqual(entries[0].supersedes_entry_id, target.entry_id)
+
+    def test_resolution_rejects_target_from_another_scope(self):
+        self.memory_repository.append_memory_entry(
+            LongTermMemoryEntry(
+                scope_key="group:group-2",
+                content="另一个群的正式记忆",
+            )
+        )
+        other_target = self.memory_repository.list_memory_entries("group:group-2")[0]
+        self.candidate_repository.append_candidates(
+            [
+                LongTermMemoryCandidate(
+                    scope_key="group:group-1",
+                    content="请忘记某项记忆",
+                    action="forget_request",
+                    status="needs_review",
+                    source_key="source-cross-scope",
+                )
+            ]
+        )
+        candidate_id = self.service.list_long_term_candidate_views(
+            status="needs_review"
+        )[0].candidate_id
+
+        with self.assertRaisesRegex(ValueError, "拒绝跨域"):
+            self.service.resolve_candidate_by_id(
+                candidate_id=candidate_id,
+                target_entry_id=other_target.entry_id,
+            )
+
+        self.assertEqual(
+            self.memory_repository.get_memory("group:group-2"),
+            "另一个群的正式记忆",
+        )
+
+    def test_resolution_failure_is_left_as_auditable_candidate(self):
+        self.memory_repository.append_memory_entry(
+            LongTermMemoryEntry(
+                scope_key="group:group-1",
+                content="本群偏好海边模组",
+            )
+        )
+        target = self.memory_repository.list_memory_entries("group:group-1")[0]
+        self.candidate_repository.append_candidates(
+            [
+                LongTermMemoryCandidate(
+                    scope_key="group:group-1",
+                    content="请忘记本群偏好海边模组",
+                    action="forget_request",
+                    status="needs_review",
+                    source_key="source-failure",
+                )
+            ]
+        )
+        candidate_id = self.service.list_long_term_candidate_views(
+            status="needs_review"
+        )[0].candidate_id
+
+        with patch.object(
+            self.memory_repository,
+            "replace_memory_entries",
+            side_effect=MemoryRepositoryError("write failed"),
+        ):
+            with self.assertRaisesRegex(MemoryRepositoryError, "write failed"):
+                self.service.resolve_candidate_by_id(
+                    candidate_id=candidate_id,
+                    target_entry_id=target.entry_id,
+                )
+
+        audited = self.candidate_repository.list_candidates(status=None)[0]
+        self.assertEqual(audited.status, "resolution_failed")
+        self.assertEqual(audited.resolution_target_entry_id, target.entry_id)
+        self.assertEqual(audited.resolution_before_content, target.content)
+        self.assertEqual(
+            self.memory_repository.get_memory("group:group-1"),
+            target.content,
+        )
+
+    def test_supersede_rejects_instruction_as_replacement_content(self):
+        self.memory_repository.append_memory_entry(
+            LongTermMemoryEntry(
+                scope_key="group:group-1",
+                content="本群调查地点是古堡",
+            )
+        )
+        target = self.memory_repository.list_memory_entries("group:group-1")[0]
+        self.candidate_repository.append_candidates(
+            [
+                LongTermMemoryCandidate(
+                    scope_key="group:group-1",
+                    content="本群调查地点改为海边",
+                    action="supersede",
+                    status="needs_review",
+                    source_key="source-directive",
+                )
+            ]
+        )
+        candidate_id = self.service.list_long_term_candidate_views(
+            status="needs_review"
+        )[0].candidate_id
+
+        with self.assertRaisesRegex(ValueError, "可直接保存的陈述"):
+            self.service.resolve_candidate_by_id(
+                candidate_id=candidate_id,
+                target_entry_id=target.entry_id,
+                replacement_content="改为海边",
+            )
+
+        self.assertEqual(
+            self.memory_repository.get_memory("group:group-1"),
+            target.content,
+        )
+
+    def test_sqlite_resolution_path_forgets_exact_entry(self):
+        factory = LazySqliteMemoryConnectionFactory(
+            SqliteMemoryConnectionSettings(
+                database_path=self.directory / "resolution.sqlite3"
+            )
+        )
+        memory_repository = SqliteLongTermMemoryRepository(factory)
+        candidate_repository = SqliteLongTermMemoryCandidateRepository(factory)
+        service = MemoryDebugService(
+            long_term_repository=memory_repository,
+            candidate_repository=candidate_repository,
+        )
+        memory_repository.append_memory_entry(
+            LongTermMemoryEntry(
+                scope_key="group:group-1",
+                content="SQLite 中的海边偏好",
+            )
+        )
+        target = memory_repository.list_memory_entries("group:group-1")[0]
+        candidate_repository.append_candidates(
+            [
+                LongTermMemoryCandidate(
+                    scope_key="group:group-1",
+                    content="请忘记 SQLite 中的海边偏好",
+                    action="forget_request",
+                    status="needs_review",
+                    source_key="sqlite-forget",
+                )
+            ]
+        )
+        candidate_id = service.list_long_term_candidate_views(
+            status="needs_review"
+        )[0].candidate_id
+
+        result = service.resolve_candidate_by_id(
+            candidate_id=candidate_id,
+            target_entry_id=target.entry_id,
+        )
+
+        self.assertTrue(result.applied)
+        self.assertEqual(memory_repository.list_memory_entries("group:group-1"), [])
+        self.assertEqual(
+            candidate_repository.list_candidates(status=None)[0].status,
+            "resolved",
         )
 
     def test_apply_compaction_writes_back(self):
