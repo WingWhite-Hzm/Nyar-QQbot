@@ -24,6 +24,12 @@ from nyar_bot.ai.memory_extraction import (
     ModelMemoryExtractionError,
     ModelMemoryExtractionResult,
 )
+from nyar_bot.ai.memory_admission import (
+    MEMORY_ADMISSION_ADD,
+    MEMORY_ADMISSION_FORGET_REQUEST,
+    classify_memory_admission,
+    infer_memory_polarity,
+)
 from nyar_bot.ai.memory_rag import (
     LongTermMemoryIndexSyncService,
     LongTermMemorySyncResult,
@@ -346,7 +352,15 @@ class MemoryMaintenanceService:
         seen_candidates: set[tuple[str, str]] = set()
         for record in records:
             content = str(record.get("content", "")).strip()
-            if not _looks_like_long_term_candidate(record, content):
+            if not _is_user_memory_text(record, content):
+                continue
+            admission = classify_memory_admission(content)
+            if admission.action == "ignore":
+                continue
+            if (
+                admission.action == MEMORY_ADMISSION_ADD
+                and not _has_long_term_signal(content)
+            ):
                 continue
             scope_key = _candidate_scope_key(record, content)
             if not scope_key:
@@ -356,15 +370,25 @@ class MemoryMaintenanceService:
             if unique_key in seen_candidates:
                 continue
             seen_candidates.add(unique_key)
-            category = _candidate_category(record, content, scope_key)
+            category = (
+                MEMORY_ADMISSION_FORGET_REQUEST
+                if admission.action == MEMORY_ADMISSION_FORGET_REQUEST
+                else _candidate_category(record, content, scope_key)
+            )
             candidates.append(
                 LongTermMemoryCandidate(
                     scope_key=scope_key,
                     content=candidate_content,
+                    action=admission.action,
                     category=category,
                     tags=tuple(_candidate_tags(content, category)),
                     visibility=_candidate_visibility(scope_key),
                     importance=_candidate_importance(content),
+                    polarity=(
+                        "neutral"
+                        if admission.action == MEMORY_ADMISSION_FORGET_REQUEST
+                        else infer_memory_polarity(content)
+                    ),
                     source_type="sensory_memory",
                     source_key=_record_key(record),
                     source_scope_key=primary_memory_scope_key_from_record(record),
@@ -422,10 +446,23 @@ def _record_key(record: dict[str, Any]) -> str:
 
 
 def _looks_like_long_term_candidate(record: dict[str, Any], content: str) -> bool:
+    if not _is_user_memory_text(record, content):
+        return False
+    admission = classify_memory_admission(content)
+    if admission.action == "ignore":
+        return False
+    return admission.action != MEMORY_ADMISSION_ADD or _has_long_term_signal(content)
+
+
+def _is_user_memory_text(record: dict[str, Any], content: str) -> bool:
     if str(record.get("role", "")).strip() != "user":
         return False
     if not content or content.startswith((".", "/")):
         return False
+    return True
+
+
+def _has_long_term_signal(content: str) -> bool:
     return any(word in content for word in LONG_TERM_SIGNAL_WORDS)
 
 

@@ -245,6 +245,70 @@ class MemoryRepositoryTest(unittest.TestCase):
         self.assertEqual(len(private_entries), 1)
         self.assertEqual(private_entries[0].content, "私聊可读取的私密内容")
 
+    def test_long_term_metadata_round_trips_and_affects_retrieval(self):
+        repositories = (
+            JsonLongTermMemoryRepository(self.directory / "metadata-long.json"),
+            SqliteLongTermMemoryRepository(
+                LazySqliteMemoryConnectionFactory(
+                    SqliteMemoryConnectionSettings(
+                        database_path=self.directory / "metadata-memory.sqlite3"
+                    )
+                )
+            ),
+        )
+        for repository in repositories:
+            with self.subTest(repository=type(repository).__name__):
+                repository.append_memory_entry(
+                    LongTermMemoryEntry(
+                        scope_key="global",
+                        content="已过期的高权重设定",
+                        importance=5.0,
+                        confidence=1.0,
+                        polarity="positive",
+                        expires_at="2000-01-01T00:00:00Z",
+                    )
+                )
+                repository.append_memory_entry(
+                    LongTermMemoryEntry(
+                        scope_key="global",
+                        content="低置信度设定",
+                        importance=5.0,
+                        confidence=0.1,
+                        polarity="negative",
+                        expires_at="2999-01-01T00:00:00Z",
+                        supersedes_entry_id="legacy-entry",
+                    )
+                )
+                repository.append_memory_entry(
+                    LongTermMemoryEntry(
+                        scope_key="global",
+                        content="可信设定",
+                        importance=1.0,
+                        confidence=1.0,
+                    )
+                )
+
+                entries = repository.find_memories(scope_keys=("global",))
+                stored = repository.list_memory_entries("global")
+
+                self.assertEqual(
+                    [entry.content for entry in entries],
+                    ["可信设定", "低置信度设定"],
+                )
+                low_confidence = next(
+                    entry for entry in stored if entry.content == "低置信度设定"
+                )
+                self.assertEqual(low_confidence.confidence, 0.1)
+                self.assertEqual(low_confidence.polarity, "negative")
+                self.assertEqual(
+                    low_confidence.expires_at,
+                    "2999-01-01T00:00:00+00:00",
+                )
+                self.assertEqual(
+                    low_confidence.supersedes_entry_id,
+                    "legacy-entry",
+                )
+
     def test_json_long_term_repository_set_memory_overwrites_entries(self):
         repository = JsonLongTermMemoryRepository(self.directory / "long.json")
         repository.append_memory_entry(
@@ -307,6 +371,7 @@ class MemoryRepositoryTest(unittest.TestCase):
         candidate = LongTermMemoryCandidate(
             scope_key="group:group-1",
             content="记住本群偏好调查线索",
+            action="supersede",
             category="group_preference",
             tags=("偏好", "调查"),
             source_key="source-1",
@@ -320,6 +385,7 @@ class MemoryRepositoryTest(unittest.TestCase):
         self.assertEqual(second_count, 0)
         self.assertEqual(len(candidates), 1)
         self.assertEqual(candidates[0].content, "记住本群偏好调查线索")
+        self.assertEqual(candidates[0].action, "supersede")
         self.assertEqual(candidates[0].status, "pending")
 
     def test_json_long_term_candidate_repository_updates_status(self):
@@ -375,6 +441,12 @@ class MemoryRepositoryTest(unittest.TestCase):
             version = connection.execute(
                 "SELECT version FROM ai_memory_schema_version WHERE id = 1"
             ).fetchone()["version"]
+            candidate_columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(ai_long_term_memory_candidates)"
+                ).fetchall()
+            }
         finally:
             connection.close()
 
@@ -384,6 +456,19 @@ class MemoryRepositoryTest(unittest.TestCase):
         self.assertIn("ai_long_term_memory_candidates", tables)
         self.assertIn("ai_memory_sources", tables)
         self.assertIn("ai_memory_maintenance_state", tables)
+        self.assertTrue(
+            {
+                "action",
+                "confidence",
+                "polarity",
+                "expires_at",
+                "supersedes_entry_id",
+                "resolution_target_entry_id",
+                "resolution_before_content",
+                "resolution_after_content",
+                "resolved_at",
+            }.issubset(candidate_columns)
+        )
         self.assertEqual(version, SQLITE_SCHEMA_VERSION)
 
     def test_sqlite_schema_backfills_stable_long_term_entry_metadata(self):
@@ -780,6 +865,7 @@ class MemoryRepositoryTest(unittest.TestCase):
         candidate = LongTermMemoryCandidate(
             scope_key="group:group-1",
             content="记住本群偏好调查线索",
+            action="forget_request",
             category="group_preference",
             tags=("偏好", "调查"),
             source_key="source-1",
@@ -793,7 +879,153 @@ class MemoryRepositoryTest(unittest.TestCase):
         self.assertEqual(second_count, 0)
         self.assertEqual(len(candidates), 1)
         self.assertEqual(candidates[0].content, "记住本群偏好调查线索")
+        self.assertEqual(candidates[0].action, "forget_request")
         self.assertEqual(candidates[0].status, "pending")
+
+    def test_candidate_metadata_round_trips_in_json_and_sqlite(self):
+        repositories = (
+            JsonLongTermMemoryCandidateRepository(
+                self.directory / "metadata-candidates.json"
+            ),
+            SqliteLongTermMemoryCandidateRepository(
+                LazySqliteMemoryConnectionFactory(
+                    SqliteMemoryConnectionSettings(
+                        database_path=self.directory / "metadata-candidates.sqlite3"
+                    )
+                )
+            ),
+        )
+        for repository in repositories:
+            with self.subTest(repository=type(repository).__name__):
+                repository.append_candidates(
+                    [
+                        LongTermMemoryCandidate(
+                            scope_key="group:group-1",
+                            content="本群偏好安静的调查风格",
+                            confidence=0.75,
+                            polarity="positive",
+                            expires_at="2999-01-01T00:00:00Z",
+                            supersedes_entry_id="old-entry",
+                            source_key="metadata-source",
+                        )
+                    ]
+                )
+
+                candidate = repository.list_candidates()[0]
+
+                self.assertEqual(candidate.confidence, 0.75)
+                self.assertEqual(candidate.polarity, "positive")
+                self.assertEqual(
+                    candidate.expires_at,
+                    "2999-01-01T00:00:00+00:00",
+                )
+                self.assertEqual(candidate.supersedes_entry_id, "old-entry")
+
+                updated = repository.set_candidate_resolution(
+                    candidate,
+                    status="resolved",
+                    target_entry_id="target-entry",
+                    before_content="旧记忆",
+                    after_content="新记忆",
+                    resolved_at="2026-09-10T01:02:03+00:00",
+                )
+                resolved = repository.list_candidates(status=None)[0]
+
+                self.assertTrue(updated)
+                self.assertEqual(resolved.status, "resolved")
+                self.assertEqual(
+                    resolved.resolution_target_entry_id,
+                    "target-entry",
+                )
+                self.assertEqual(resolved.resolution_before_content, "旧记忆")
+                self.assertEqual(resolved.resolution_after_content, "新记忆")
+                self.assertEqual(
+                    resolved.resolved_at,
+                    "2026-09-10T01:02:03+00:00",
+                )
+
+    def test_candidate_resolution_rejects_stale_status_in_json_and_sqlite(self):
+        repositories = (
+            JsonLongTermMemoryCandidateRepository(
+                self.directory / "stale-candidates.json"
+            ),
+            SqliteLongTermMemoryCandidateRepository(
+                LazySqliteMemoryConnectionFactory(
+                    SqliteMemoryConnectionSettings(
+                        database_path=self.directory / "stale-candidates.sqlite3"
+                    )
+                )
+            ),
+        )
+        for repository in repositories:
+            with self.subTest(repository=type(repository).__name__):
+                repository.append_candidates(
+                    [
+                        LongTermMemoryCandidate(
+                            scope_key="group:group-1",
+                            content="请忘记旧记忆",
+                            action="forget_request",
+                            source_key="stale-source",
+                        )
+                    ]
+                )
+                stale_candidate = repository.list_candidates()[0]
+                repository.set_candidate_status(stale_candidate, "needs_review")
+
+                updated = repository.set_candidate_resolution(
+                    stale_candidate,
+                    status="applying",
+                    target_entry_id="target-entry",
+                    before_content="旧记忆",
+                    after_content="",
+                )
+
+                self.assertFalse(updated)
+                self.assertEqual(
+                    repository.list_candidates(status=None)[0].status,
+                    "needs_review",
+                )
+
+    def test_sqlite_schema_adds_action_to_legacy_candidate_table(self):
+        factory = self._sqlite_factory()
+        connection = factory.connect()
+        try:
+            connection.execute(
+                """
+                CREATE TABLE ai_long_term_memory_candidates (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    scope_key TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT '',
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    visibility TEXT NOT NULL DEFAULT 'local',
+                    importance REAL NOT NULL DEFAULT 1.0,
+                    source_type TEXT NOT NULL DEFAULT '',
+                    source_key TEXT NOT NULL DEFAULT '',
+                    source_scope_key TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(scope_key, content, source_key)
+                )
+                """
+            )
+            connection.execute(
+                """
+                INSERT INTO ai_long_term_memory_candidates(scope_key, content)
+                VALUES ('group:group-1', '旧版候选')
+                """
+            )
+            connection.commit()
+
+            initialize_sqlite_memory_schema(connection)
+            row = connection.execute(
+                "SELECT action FROM ai_long_term_memory_candidates"
+            ).fetchone()
+        finally:
+            connection.close()
+
+        self.assertEqual(row["action"], "add")
 
     def test_sqlite_long_term_candidate_repository_updates_status(self):
         repository = SqliteLongTermMemoryCandidateRepository(self._sqlite_factory())

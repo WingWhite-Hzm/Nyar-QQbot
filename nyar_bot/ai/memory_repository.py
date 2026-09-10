@@ -6,6 +6,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -14,7 +15,7 @@ from nyar_bot.storage.json_store import JsonStore, StorageError
 
 
 MemoryRecord = dict[str, Any]
-SQLITE_SCHEMA_VERSION = 5
+SQLITE_SCHEMA_VERSION = 8
 SQLITE_ROLLING_MEMORY_TABLE = "ai_rolling_memory_entries"
 SQLITE_LONG_TERM_MEMORY_TABLE = "ai_long_term_memories"
 SQLITE_LONG_TERM_ENTRY_TABLE = "ai_long_term_memory_entries"
@@ -142,6 +143,18 @@ class LongTermMemoryCandidateRepository(Protocol):
     ) -> bool:
         """更新候选处理状态；返回是否找到对应候选。"""
 
+    def set_candidate_resolution(
+        self,
+        candidate: "LongTermMemoryCandidate",
+        *,
+        status: str,
+        target_entry_id: str,
+        before_content: str,
+        after_content: str,
+        resolved_at: str = "",
+    ) -> bool:
+        """记录受控遗忘/替代的目标、前后内容和执行状态。"""
+
     def replace_candidates(
         self,
         candidates: Iterable["LongTermMemoryCandidate"],
@@ -210,6 +223,10 @@ class LongTermMemoryEntry:
     tags: tuple[str, ...] = ()
     visibility: str = "local"
     importance: float = 1.0
+    confidence: float = 1.0
+    polarity: str = "neutral"
+    expires_at: str = ""
+    supersedes_entry_id: str = ""
     updated_at: str = ""
 
 
@@ -219,14 +236,23 @@ class LongTermMemoryCandidate:
 
     scope_key: str
     content: str
+    action: str = "add"
     category: str = ""
     tags: tuple[str, ...] = ()
     visibility: str = "local"
     importance: float = 1.0
+    confidence: float = 1.0
+    polarity: str = "neutral"
+    expires_at: str = ""
+    supersedes_entry_id: str = ""
     source_type: str = ""
     source_key: str = ""
     source_scope_key: str = ""
     status: str = "pending"
+    resolution_target_entry_id: str = ""
+    resolution_before_content: str = ""
+    resolution_after_content: str = ""
+    resolved_at: str = ""
     created_at: str = ""
     updated_at: str = ""
 
@@ -550,6 +576,52 @@ class JsonLongTermMemoryCandidateRepository:
                 return True
         return False
 
+    def set_candidate_resolution(
+        self,
+        candidate: LongTermMemoryCandidate,
+        *,
+        status: str,
+        target_entry_id: str,
+        before_content: str,
+        after_content: str,
+        resolved_at: str = "",
+    ) -> bool:
+        normalized_candidate = _normalize_candidate(candidate)
+        if normalized_candidate is None:
+            return False
+        updated_candidate = _candidate_with_resolution(
+            normalized_candidate,
+            status=status,
+            target_entry_id=target_entry_id,
+            before_content=before_content,
+            after_content=after_content,
+            resolved_at=resolved_at,
+        )
+        target_key = _candidate_unique_key(normalized_candidate)
+
+        with self.store.locked():
+            data = self.store.load()
+            entries = data.get("candidates", [])
+            if not isinstance(entries, list):
+                raise MemoryRepositoryError(
+                    f"长时记忆候选文件 candidates 必须是列表：{self.store.file_path}"
+                )
+            for index, raw_entry in enumerate(entries):
+                if not isinstance(raw_entry, dict):
+                    continue
+                current_candidate = _candidate_from_record(raw_entry)
+                if current_candidate is None:
+                    continue
+                if _candidate_unique_key(current_candidate) != target_key:
+                    continue
+                if current_candidate.status != normalized_candidate.status:
+                    return False
+                entries[index] = _candidate_to_record(updated_candidate)
+                data["candidates"] = entries
+                self.store.save(data)
+                return True
+        return False
+
     def replace_candidates(
         self,
         candidates: Iterable[LongTermMemoryCandidate],
@@ -814,6 +886,10 @@ def initialize_sqlite_memory_schema(connection: sqlite3.Connection) -> None:
             tags_json TEXT NOT NULL DEFAULT '[]',
             visibility TEXT NOT NULL DEFAULT 'local',
             importance REAL NOT NULL DEFAULT 1.0,
+            confidence REAL NOT NULL DEFAULT 1.0,
+            polarity TEXT NOT NULL DEFAULT 'neutral',
+            expires_at TEXT NOT NULL DEFAULT '',
+            supersedes_entry_id TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
@@ -829,6 +905,10 @@ def initialize_sqlite_memory_schema(connection: sqlite3.Connection) -> None:
             tags_json TEXT NOT NULL DEFAULT '[]',
             visibility TEXT NOT NULL DEFAULT 'local',
             importance REAL NOT NULL DEFAULT 1.0,
+            confidence REAL NOT NULL DEFAULT 1.0,
+            polarity TEXT NOT NULL DEFAULT 'neutral',
+            expires_at TEXT NOT NULL DEFAULT '',
+            supersedes_entry_id TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             UNIQUE(scope_key, content, category)
@@ -840,14 +920,23 @@ def initialize_sqlite_memory_schema(connection: sqlite3.Connection) -> None:
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             scope_key TEXT NOT NULL,
             content TEXT NOT NULL,
+            action TEXT NOT NULL DEFAULT 'add',
             category TEXT NOT NULL DEFAULT '',
             tags_json TEXT NOT NULL DEFAULT '[]',
             visibility TEXT NOT NULL DEFAULT 'local',
             importance REAL NOT NULL DEFAULT 1.0,
+            confidence REAL NOT NULL DEFAULT 1.0,
+            polarity TEXT NOT NULL DEFAULT 'neutral',
+            expires_at TEXT NOT NULL DEFAULT '',
+            supersedes_entry_id TEXT NOT NULL DEFAULT '',
             source_type TEXT NOT NULL DEFAULT '',
             source_key TEXT NOT NULL DEFAULT '',
             source_scope_key TEXT NOT NULL DEFAULT '',
             status TEXT NOT NULL DEFAULT 'pending',
+            resolution_target_entry_id TEXT NOT NULL DEFAULT '',
+            resolution_before_content TEXT NOT NULL DEFAULT '',
+            resolution_after_content TEXT NOT NULL DEFAULT '',
+            resolved_at TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             UNIQUE(scope_key, content, source_key)
@@ -924,6 +1013,53 @@ def initialize_sqlite_memory_schema(connection: sqlite3.Connection) -> None:
         "index_status",
         f"TEXT NOT NULL DEFAULT '{LONG_TERM_INDEX_STATUS_PENDING}'",
     )
+    for table_name in (
+        SQLITE_LONG_TERM_MEMORY_TABLE,
+        SQLITE_LONG_TERM_ENTRY_TABLE,
+        SQLITE_LONG_TERM_CANDIDATE_TABLE,
+    ):
+        _ensure_sqlite_column(
+            connection,
+            table_name,
+            "confidence",
+            "REAL NOT NULL DEFAULT 1.0",
+        )
+        _ensure_sqlite_column(
+            connection,
+            table_name,
+            "polarity",
+            "TEXT NOT NULL DEFAULT 'neutral'",
+        )
+        _ensure_sqlite_column(
+            connection,
+            table_name,
+            "expires_at",
+            "TEXT NOT NULL DEFAULT ''",
+        )
+        _ensure_sqlite_column(
+            connection,
+            table_name,
+            "supersedes_entry_id",
+            "TEXT NOT NULL DEFAULT ''",
+        )
+    _ensure_sqlite_column(
+        connection,
+        SQLITE_LONG_TERM_CANDIDATE_TABLE,
+        "action",
+        "TEXT NOT NULL DEFAULT 'add'",
+    )
+    for column_name in (
+        "resolution_target_entry_id",
+        "resolution_before_content",
+        "resolution_after_content",
+        "resolved_at",
+    ):
+        _ensure_sqlite_column(
+            connection,
+            SQLITE_LONG_TERM_CANDIDATE_TABLE,
+            column_name,
+            "TEXT NOT NULL DEFAULT ''",
+        )
     _backfill_long_term_entry_metadata(connection)
     connection.execute(
         f"""
@@ -1235,7 +1371,8 @@ class SqliteLongTermMemoryRepository:
             row = connection.execute(
                 f"""
                 SELECT scope_key, content, category, tags_json, visibility,
-                       importance, updated_at
+                       importance, confidence, polarity, expires_at,
+                       supersedes_entry_id, updated_at
                 FROM {SQLITE_LONG_TERM_MEMORY_TABLE}
                 WHERE scope_key = ?
                 """,
@@ -1296,7 +1433,8 @@ class SqliteLongTermMemoryRepository:
             structured_rows = connection.execute(
                 f"""
                 SELECT entry_id, scope_key, content, content_hash, index_status,
-                       category, tags_json, visibility, importance, updated_at
+                       category, tags_json, visibility, importance, confidence,
+                       polarity, expires_at, supersedes_entry_id, updated_at
                 FROM {SQLITE_LONG_TERM_ENTRY_TABLE}
                 WHERE scope_key IN ({placeholders})
                 ORDER BY id ASC
@@ -1318,7 +1456,8 @@ class SqliteLongTermMemoryRepository:
                 legacy_rows = connection.execute(
                     f"""
                     SELECT scope_key, content, category, tags_json, visibility,
-                           importance, updated_at
+                           importance, confidence, polarity, expires_at,
+                           supersedes_entry_id, updated_at
                     FROM {SQLITE_LONG_TERM_MEMORY_TABLE}
                     WHERE scope_key IN ({legacy_placeholders})
                     """,
@@ -1359,7 +1498,8 @@ class SqliteLongTermMemoryRepository:
                 rows = connection.execute(
                     f"""
                     SELECT scope_key, content, category, tags_json, visibility,
-                           importance, updated_at
+                           importance, confidence, polarity, expires_at,
+                           supersedes_entry_id, updated_at
                     FROM {SQLITE_LONG_TERM_MEMORY_TABLE}
                     WHERE TRIM(content) != ''
                     """
@@ -1393,7 +1533,8 @@ class SqliteLongTermMemoryRepository:
         rows = connection.execute(
             f"""
             SELECT entry_id, scope_key, content, content_hash, index_status,
-                   category, tags_json, visibility, importance, updated_at
+                   category, tags_json, visibility, importance, confidence,
+                   polarity, expires_at, supersedes_entry_id, updated_at
             FROM {SQLITE_LONG_TERM_ENTRY_TABLE}
             WHERE scope_key = ?
             ORDER BY id ASC
@@ -1421,7 +1562,8 @@ class SqliteLongTermMemoryRepository:
         row = connection.execute(
             f"""
             SELECT scope_key, content, category, tags_json, visibility,
-                   importance, updated_at
+                   importance, confidence, polarity, expires_at,
+                   supersedes_entry_id, updated_at
             FROM {SQLITE_LONG_TERM_MEMORY_TABLE}
             WHERE scope_key = ?
             """,
@@ -1443,9 +1585,10 @@ class SqliteLongTermMemoryRepository:
             f"""
             INSERT OR IGNORE INTO {SQLITE_LONG_TERM_ENTRY_TABLE} (
                 entry_id, scope_key, content, content_hash, index_status,
-                category, tags_json, visibility, importance
+                category, tags_json, visibility, importance, confidence,
+                polarity, expires_at, supersedes_entry_id
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 entry.entry_id,
@@ -1457,6 +1600,10 @@ class SqliteLongTermMemoryRepository:
                 _scope_keys_to_json(entry.tags),
                 entry.visibility,
                 entry.importance,
+                entry.confidence,
+                entry.polarity,
+                entry.expires_at,
+                entry.supersedes_entry_id,
             ),
         )
 
@@ -1505,23 +1652,36 @@ class SqliteLongTermMemoryCandidateRepository:
                 cursor = connection.executemany(
                     f"""
                     INSERT OR IGNORE INTO {SQLITE_LONG_TERM_CANDIDATE_TABLE} (
-                        scope_key, content, category, tags_json, visibility,
-                        importance, source_type, source_key, source_scope_key, status
+                        scope_key, content, action, category, tags_json, visibility,
+                        importance, confidence, polarity, expires_at,
+                        supersedes_entry_id, source_type, source_key,
+                        source_scope_key, status, resolution_target_entry_id,
+                        resolution_before_content, resolution_after_content,
+                        resolved_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
                         (
                             candidate.scope_key,
                             candidate.content,
+                            candidate.action,
                             candidate.category,
                             _scope_keys_to_json(candidate.tags),
                             candidate.visibility,
                             candidate.importance,
+                            candidate.confidence,
+                            candidate.polarity,
+                            candidate.expires_at,
+                            candidate.supersedes_entry_id,
                             candidate.source_type,
                             candidate.source_key,
                             candidate.source_scope_key,
                             candidate.status,
+                            candidate.resolution_target_entry_id,
+                            candidate.resolution_before_content,
+                            candidate.resolution_after_content,
+                            candidate.resolved_at,
                         )
                         for candidate in normalized_candidates
                     ],
@@ -1551,9 +1711,12 @@ class SqliteLongTermMemoryCandidateRepository:
                 parameters.append(int(limit))
             rows = connection.execute(
                 f"""
-                SELECT scope_key, content, category, tags_json, visibility,
-                       importance, source_type, source_key, source_scope_key,
-                       status, created_at, updated_at
+                SELECT scope_key, content, action, category, tags_json, visibility,
+                       importance, confidence, polarity, expires_at,
+                       supersedes_entry_id, source_type, source_key,
+                       source_scope_key, status, resolution_target_entry_id,
+                       resolution_before_content, resolution_after_content,
+                       resolved_at, created_at, updated_at
                 FROM {SQLITE_LONG_TERM_CANDIDATE_TABLE}
                 {where_clause}
                 ORDER BY id ASC
@@ -1585,17 +1748,71 @@ class SqliteLongTermMemoryCandidateRepository:
                     UPDATE {SQLITE_LONG_TERM_CANDIDATE_TABLE}
                     SET status = ?, updated_at = CURRENT_TIMESTAMP
                     WHERE scope_key = ? AND content = ? AND source_key = ?
+                      AND status = ?
                     """,
                     (
                         normalized_status,
                         normalized_candidate.scope_key,
                         normalized_candidate.content,
                         normalized_candidate.source_key,
+                        normalized_candidate.status,
                     ),
                 )
             return cursor.rowcount > 0
         except sqlite3.Error as error:
             raise MemoryRepositoryError("SQLite 长时记忆候选状态更新失败") from error
+        finally:
+            connection.close()
+
+    def set_candidate_resolution(
+        self,
+        candidate: LongTermMemoryCandidate,
+        *,
+        status: str,
+        target_entry_id: str,
+        before_content: str,
+        after_content: str,
+        resolved_at: str = "",
+    ) -> bool:
+        normalized_candidate = _normalize_candidate(candidate)
+        if normalized_candidate is None:
+            return False
+        updated_candidate = _candidate_with_resolution(
+            normalized_candidate,
+            status=status,
+            target_entry_id=target_entry_id,
+            before_content=before_content,
+            after_content=after_content,
+            resolved_at=resolved_at,
+        )
+
+        connection = self._connect()
+        try:
+            with connection:
+                cursor = connection.execute(
+                    f"""
+                    UPDATE {SQLITE_LONG_TERM_CANDIDATE_TABLE}
+                    SET status = ?, resolution_target_entry_id = ?,
+                        resolution_before_content = ?, resolution_after_content = ?,
+                        resolved_at = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE scope_key = ? AND content = ? AND source_key = ?
+                      AND status = ?
+                    """,
+                    (
+                        updated_candidate.status,
+                        updated_candidate.resolution_target_entry_id,
+                        updated_candidate.resolution_before_content,
+                        updated_candidate.resolution_after_content,
+                        updated_candidate.resolved_at,
+                        normalized_candidate.scope_key,
+                        normalized_candidate.content,
+                        normalized_candidate.source_key,
+                        normalized_candidate.status,
+                    ),
+                )
+            return cursor.rowcount > 0
+        except sqlite3.Error as error:
+            raise MemoryRepositoryError("SQLite 长时记忆候选处理记录写入失败") from error
         finally:
             connection.close()
 
@@ -1617,23 +1834,35 @@ class SqliteLongTermMemoryCandidateRepository:
                 cursor = connection.executemany(
                     f"""
                     INSERT INTO {SQLITE_LONG_TERM_CANDIDATE_TABLE} (
-                        scope_key, content, category, tags_json, visibility, importance,
-                        source_type, source_key, source_scope_key, status
+                        scope_key, content, action, category, tags_json, visibility, importance,
+                        confidence, polarity, expires_at, supersedes_entry_id,
+                        source_type, source_key, source_scope_key, status,
+                        resolution_target_entry_id, resolution_before_content,
+                        resolution_after_content, resolved_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
                         (
                             candidate.scope_key,
                             candidate.content,
+                            candidate.action,
                             candidate.category,
                             _scope_keys_to_json(candidate.tags),
                             candidate.visibility,
                             candidate.importance,
+                            candidate.confidence,
+                            candidate.polarity,
+                            candidate.expires_at,
+                            candidate.supersedes_entry_id,
                             candidate.source_type,
                             candidate.source_key,
                             candidate.source_scope_key,
                             candidate.status,
+                            candidate.resolution_target_entry_id,
+                            candidate.resolution_before_content,
+                            candidate.resolution_after_content,
+                            candidate.resolved_at,
                         )
                         for candidate in normalized_candidates
                     ],
@@ -1797,6 +2026,26 @@ def _row_to_long_term_entry(row: sqlite3.Row) -> LongTermMemoryEntry:
         tags=tuple(_scope_keys_from_json(str(row["tags_json"]))),
         visibility=str(row["visibility"]).strip() or "local",
         importance=_normalize_importance(row["importance"]),
+        confidence=(
+            _normalize_confidence(row["confidence"])
+            if "confidence" in row_keys
+            else 1.0
+        ),
+        polarity=(
+            _normalize_polarity(row["polarity"])
+            if "polarity" in row_keys
+            else "neutral"
+        ),
+        expires_at=(
+            _normalize_optional_timestamp(row["expires_at"])
+            if "expires_at" in row_keys
+            else ""
+        ),
+        supersedes_entry_id=(
+            str(row["supersedes_entry_id"]).strip()
+            if "supersedes_entry_id" in row_keys
+            else ""
+        ),
         updated_at=str(row["updated_at"]).strip(),
     )
 
@@ -1826,6 +2075,10 @@ def _normalize_long_term_entry(
         tags=tuple(_normalize_tag_list(entry.tags)),
         visibility=str(entry.visibility).strip() or "local",
         importance=_normalize_importance(entry.importance),
+        confidence=_normalize_confidence(entry.confidence),
+        polarity=_normalize_polarity(entry.polarity),
+        expires_at=_normalize_optional_timestamp(entry.expires_at),
+        supersedes_entry_id=str(entry.supersedes_entry_id).strip(),
         updated_at=str(entry.updated_at).strip() or _now_text(),
     )
 
@@ -1851,6 +2104,10 @@ def _normalize_long_term_entries_for_scope(
             tags=entry.tags,
             visibility=entry.visibility,
             importance=entry.importance,
+            confidence=entry.confidence,
+            polarity=entry.polarity,
+            expires_at=entry.expires_at,
+            supersedes_entry_id=entry.supersedes_entry_id,
             updated_at=entry.updated_at,
         )
         normalized_entry = _normalize_long_term_entry(scoped_entry)
@@ -1869,6 +2126,10 @@ def _long_term_entry_to_record(entry: LongTermMemoryEntry) -> dict[str, Any]:
         "tags": list(entry.tags),
         "visibility": entry.visibility,
         "importance": entry.importance,
+        "confidence": entry.confidence,
+        "polarity": entry.polarity,
+        "expires_at": entry.expires_at,
+        "supersedes_entry_id": entry.supersedes_entry_id,
         "updated_at": entry.updated_at,
     }
 
@@ -1917,14 +2178,23 @@ def _candidate_to_record(candidate: LongTermMemoryCandidate) -> dict[str, Any]:
     return {
         "scope_key": candidate.scope_key,
         "content": candidate.content,
+        "action": candidate.action,
         "category": candidate.category,
         "tags": list(candidate.tags),
         "visibility": candidate.visibility,
         "importance": candidate.importance,
+        "confidence": candidate.confidence,
+        "polarity": candidate.polarity,
+        "expires_at": candidate.expires_at,
+        "supersedes_entry_id": candidate.supersedes_entry_id,
         "source_type": candidate.source_type,
         "source_key": candidate.source_key,
         "source_scope_key": candidate.source_scope_key,
         "status": candidate.status,
+        "resolution_target_entry_id": candidate.resolution_target_entry_id,
+        "resolution_before_content": candidate.resolution_before_content,
+        "resolution_after_content": candidate.resolution_after_content,
+        "resolved_at": candidate.resolved_at,
         "created_at": candidate.created_at,
         "updated_at": candidate.updated_at,
     }
@@ -1949,14 +2219,31 @@ def _candidate_from_record(record: dict[str, Any]) -> LongTermMemoryCandidate | 
         LongTermMemoryCandidate(
             scope_key=str(record.get("scope_key", "")).strip(),
             content=str(record.get("content", "")).strip(),
+            action=str(record.get("action", "add")).strip() or "add",
             category=str(record.get("category", "")).strip(),
             tags=tuple(_normalize_tag_list(record.get("tags", []))),
             visibility=str(record.get("visibility", "local")).strip() or "local",
             importance=_normalize_importance(record.get("importance", 1.0)),
+            confidence=_normalize_confidence(record.get("confidence", 1.0)),
+            polarity=_normalize_polarity(record.get("polarity", "neutral")),
+            expires_at=_normalize_optional_timestamp(record.get("expires_at", "")),
+            supersedes_entry_id=str(
+                record.get("supersedes_entry_id", "")
+            ).strip(),
             source_type=str(record.get("source_type", "")).strip(),
             source_key=str(record.get("source_key", "")).strip(),
             source_scope_key=str(record.get("source_scope_key", "")).strip(),
             status=str(record.get("status", "pending")).strip() or "pending",
+            resolution_target_entry_id=str(
+                record.get("resolution_target_entry_id", "")
+            ).strip(),
+            resolution_before_content=str(
+                record.get("resolution_before_content", "")
+            ).strip(),
+            resolution_after_content=str(
+                record.get("resolution_after_content", "")
+            ).strip(),
+            resolved_at=str(record.get("resolved_at", "")).strip(),
             created_at=str(record.get("created_at", "")).strip(),
             updated_at=str(record.get("updated_at", "")).strip(),
         )
@@ -1967,14 +2254,23 @@ def _row_to_candidate(row: sqlite3.Row) -> LongTermMemoryCandidate:
     return LongTermMemoryCandidate(
         scope_key=str(row["scope_key"]),
         content=str(row["content"]).strip(),
+        action=str(row["action"]).strip() or "add",
         category=str(row["category"]).strip(),
         tags=tuple(_scope_keys_from_json(str(row["tags_json"]))),
         visibility=str(row["visibility"]).strip() or "local",
         importance=_normalize_importance(row["importance"]),
+        confidence=_normalize_confidence(row["confidence"]),
+        polarity=_normalize_polarity(row["polarity"]),
+        expires_at=_normalize_optional_timestamp(row["expires_at"]),
+        supersedes_entry_id=str(row["supersedes_entry_id"]).strip(),
         source_type=str(row["source_type"]).strip(),
         source_key=str(row["source_key"]).strip(),
         source_scope_key=str(row["source_scope_key"]).strip(),
         status=str(row["status"]).strip() or "pending",
+        resolution_target_entry_id=str(row["resolution_target_entry_id"]).strip(),
+        resolution_before_content=str(row["resolution_before_content"]).strip(),
+        resolution_after_content=str(row["resolution_after_content"]).strip(),
+        resolved_at=str(row["resolved_at"]).strip(),
         created_at=str(row["created_at"]).strip(),
         updated_at=str(row["updated_at"]).strip(),
     )
@@ -1985,19 +2281,33 @@ def _normalize_candidate(
 ) -> LongTermMemoryCandidate | None:
     scope_key = str(candidate.scope_key).strip()
     content = str(candidate.content).strip()
-    if not scope_key or not content:
+    action = str(candidate.action).strip() or "add"
+    if not scope_key or not content or action not in {
+        "add",
+        "forget_request",
+        "supersede",
+    }:
         return None
     return LongTermMemoryCandidate(
         scope_key=scope_key,
         content=content,
+        action=action,
         category=str(candidate.category).strip(),
         tags=tuple(_normalize_tag_list(candidate.tags)),
         visibility=str(candidate.visibility).strip() or "local",
         importance=_normalize_importance(candidate.importance),
+        confidence=_normalize_confidence(candidate.confidence),
+        polarity=_normalize_polarity(candidate.polarity),
+        expires_at=_normalize_optional_timestamp(candidate.expires_at),
+        supersedes_entry_id=str(candidate.supersedes_entry_id).strip(),
         source_type=str(candidate.source_type).strip(),
         source_key=str(candidate.source_key).strip(),
         source_scope_key=str(candidate.source_scope_key).strip(),
         status=str(candidate.status).strip() or "pending",
+        resolution_target_entry_id=str(candidate.resolution_target_entry_id).strip(),
+        resolution_before_content=str(candidate.resolution_before_content).strip(),
+        resolution_after_content=str(candidate.resolution_after_content).strip(),
+        resolved_at=str(candidate.resolved_at).strip(),
         created_at=str(candidate.created_at).strip(),
         updated_at=str(candidate.updated_at).strip(),
     )
@@ -2018,15 +2328,44 @@ def _candidate_with_status(
     return LongTermMemoryCandidate(
         scope_key=candidate.scope_key,
         content=candidate.content,
+        action=candidate.action,
         category=candidate.category,
         tags=candidate.tags,
         visibility=candidate.visibility,
         importance=candidate.importance,
+        confidence=candidate.confidence,
+        polarity=candidate.polarity,
+        expires_at=candidate.expires_at,
+        supersedes_entry_id=candidate.supersedes_entry_id,
         source_type=candidate.source_type,
         source_key=candidate.source_key,
         source_scope_key=candidate.source_scope_key,
         status=status,
+        resolution_target_entry_id=candidate.resolution_target_entry_id,
+        resolution_before_content=candidate.resolution_before_content,
+        resolution_after_content=candidate.resolution_after_content,
+        resolved_at=candidate.resolved_at,
         created_at=candidate.created_at,
+        updated_at=_now_text(),
+    )
+
+
+def _candidate_with_resolution(
+    candidate: LongTermMemoryCandidate,
+    *,
+    status: str,
+    target_entry_id: str,
+    before_content: str,
+    after_content: str,
+    resolved_at: str,
+) -> LongTermMemoryCandidate:
+    return replace(
+        candidate,
+        status=_normalize_candidate_status(status),
+        resolution_target_entry_id=str(target_entry_id).strip(),
+        resolution_before_content=str(before_content).strip(),
+        resolution_after_content=str(after_content).strip(),
+        resolved_at=str(resolved_at).strip(),
         updated_at=_now_text(),
     )
 
@@ -2139,6 +2478,10 @@ def _long_term_entry_from_mapping(
         tags=tuple(_normalize_tag_list(value.get("tags", []))),
         visibility=str(value.get("visibility", "local")).strip() or "local",
         importance=_normalize_importance(value.get("importance", 1.0)),
+        confidence=_normalize_confidence(value.get("confidence", 1.0)),
+        polarity=_normalize_polarity(value.get("polarity", "neutral")),
+        expires_at=_normalize_optional_timestamp(value.get("expires_at", "")),
+        supersedes_entry_id=str(value.get("supersedes_entry_id", "")).strip(),
         updated_at=str(value.get("updated_at", "")).strip() or fallback_updated_at,
     )
 
@@ -2158,6 +2501,7 @@ def _rank_long_term_memory_entries(
             for entry in entries
             if entry.content.strip()
             if _is_long_term_entry_visible(entry)
+            if not _is_long_term_entry_expired(entry)
         ],
         key=lambda entry: (
             _long_term_relevance_score(entry, search_query),
@@ -2177,7 +2521,7 @@ def _long_term_relevance_score(
 ) -> float:
     score = min(max(0.0, entry.importance), 5.0)
     if not search_query.terms and not search_query.categories:
-        return score
+        return score * max(0.1, entry.confidence)
 
     content_text = entry.content.lower()
     category_text = entry.category.lower()
@@ -2205,7 +2549,7 @@ def _long_term_relevance_score(
             score += 1.5 if len(term) > 2 else 1.0
         if term in metadata_text and term not in content_text:
             score += 0.5
-    return score
+    return score * max(0.1, entry.confidence)
 
 
 def _build_long_term_search_query(text: str) -> _LongTermMemorySearchQuery:
@@ -2271,6 +2615,13 @@ def _is_long_term_entry_visible(entry: LongTermMemoryEntry) -> bool:
     return entry.scope_key.startswith("private:user:")
 
 
+def _is_long_term_entry_expired(entry: LongTermMemoryEntry) -> bool:
+    expires_at = _parse_optional_timestamp(entry.expires_at)
+    if expires_at is None:
+        return False
+    return expires_at <= datetime.now(timezone.utc)
+
+
 def _long_term_scope_priority(
     scope_key: str,
     scope_order: dict[str, int],
@@ -2297,6 +2648,41 @@ def _normalize_importance(value: Any) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return 1.0
     return max(0.0, float(value))
+
+
+def _normalize_confidence(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return 1.0
+    return min(1.0, max(0.0, float(value)))
+
+
+def _normalize_polarity(value: Any) -> str:
+    normalized = str(value).strip().lower()
+    if normalized not in {"neutral", "positive", "negative"}:
+        return "neutral"
+    return normalized
+
+
+def _parse_optional_timestamp(value: Any) -> datetime | None:
+    normalized = str(value).strip()
+    if not normalized:
+        return None
+    if normalized.endswith("Z"):
+        normalized = f"{normalized[:-1]}+00:00"
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _normalize_optional_timestamp(value: Any) -> str:
+    parsed = _parse_optional_timestamp(value)
+    if parsed is None:
+        return ""
+    return parsed.replace(microsecond=0).isoformat()
 
 
 def _stable_long_term_entry_id(scope_key: str, content: str, category: str) -> str:

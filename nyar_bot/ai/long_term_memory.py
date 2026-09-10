@@ -1,6 +1,13 @@
 import re
 from dataclasses import dataclass
 
+from nyar_bot.ai.memory_admission import (
+    MEMORY_ADMISSION_ADD,
+    MEMORY_ADMISSION_FORGET_REQUEST,
+    MEMORY_ADMISSION_IGNORE,
+    MEMORY_ADMISSION_SUPERSEDE,
+    classify_memory_admission,
+)
 from nyar_bot.ai.memory_repository import (
     LongTermMemoryCandidate,
     LongTermMemoryCandidateRepository,
@@ -13,6 +20,9 @@ LONG_TERM_CANDIDATE_STATUS_ACCEPTED = "accepted"
 LONG_TERM_CANDIDATE_STATUS_DUPLICATE = "duplicate"
 LONG_TERM_CANDIDATE_STATUS_NEEDS_REVIEW = "needs_review"
 LONG_TERM_CANDIDATE_STATUS_REJECTED = "rejected"
+LONG_TERM_CANDIDATE_STATUS_APPLYING = "applying"
+LONG_TERM_CANDIDATE_STATUS_RESOLVED = "resolved"
+LONG_TERM_CANDIDATE_STATUS_RESOLUTION_FAILED = "resolution_failed"
 LONG_TERM_REVIEW_ACTION_IGNORE = "ignore_candidate"
 LONG_TERM_REVIEW_ACTION_MANUAL_REVIEW = "manual_review"
 LONG_TERM_REVIEW_ACTION_PROMOTE = "promote_to_long_term"
@@ -21,6 +31,9 @@ LONG_TERM_REVIEW_REASON_CLEAR_NEW_MEMORY = "clear_new_memory"
 LONG_TERM_REVIEW_REASON_CONFLICT = "conflict_with_existing_memory"
 LONG_TERM_REVIEW_REASON_DUPLICATE = "duplicate_memory"
 LONG_TERM_REVIEW_REASON_TOO_SHORT = "candidate_too_short"
+LONG_TERM_REVIEW_REASON_FORGET_REQUEST = "forget_request_requires_review"
+LONG_TERM_REVIEW_REASON_SUPERSEDE = "supersede_request_requires_review"
+LONG_TERM_REVIEW_REASON_NOT_ADMITTED = "candidate_not_admitted"
 LONG_TERM_CONFLICT_WORDS = (
     "不再",
     "不是",
@@ -32,6 +45,10 @@ LONG_TERM_CONFLICT_WORDS = (
     "替换",
     "别再",
     "不要再",
+    "忘记",
+    "忘掉",
+    "清除",
+    "移除",
 )
 LONG_TERM_SUMMARY_CATEGORY = "long_term_summary"
 LONG_TERM_COMPACTED_TAG = "compacted"
@@ -293,6 +310,38 @@ class LongTermMemoryCandidateReviewer:
                 suggested_action=LONG_TERM_REVIEW_ACTION_REJECT,
             )
 
+        admission_action = classify_memory_admission(content).action
+        if admission_action == MEMORY_ADMISSION_IGNORE:
+            return LongTermMemoryReviewDecision(
+                candidate=candidate,
+                status=LONG_TERM_CANDIDATE_STATUS_REJECTED,
+                reason=LONG_TERM_REVIEW_REASON_NOT_ADMITTED,
+                suggested_action=LONG_TERM_REVIEW_ACTION_REJECT,
+            )
+
+        audited_actions = {
+            candidate.action,
+            admission_action,
+        } & {
+            MEMORY_ADMISSION_FORGET_REQUEST,
+            MEMORY_ADMISSION_SUPERSEDE,
+        }
+        if audited_actions:
+            conflicts = self.conflict_detector.find_conflicts(candidate)
+            if MEMORY_ADMISSION_FORGET_REQUEST in audited_actions:
+                reason = LONG_TERM_REVIEW_REASON_FORGET_REQUEST
+            elif conflicts:
+                reason = LONG_TERM_REVIEW_REASON_CONFLICT
+            else:
+                reason = LONG_TERM_REVIEW_REASON_SUPERSEDE
+            return LongTermMemoryReviewDecision(
+                candidate=candidate,
+                status=LONG_TERM_CANDIDATE_STATUS_NEEDS_REVIEW,
+                reason=reason,
+                suggested_action=LONG_TERM_REVIEW_ACTION_MANUAL_REVIEW,
+                conflicts=conflicts,
+            )
+
         current_memory = self.memory_repository.get_memory(candidate.scope_key)
         if _contains_memory_content(current_memory, content):
             return LongTermMemoryReviewDecision(
@@ -330,6 +379,15 @@ def long_term_entry_from_candidate(
     candidate: LongTermMemoryCandidate,
 ) -> LongTermMemoryEntry:
     """把审核通过的候选转为正式长时记忆条目，保留结构化元数据。"""
+    admission_action = classify_memory_admission(candidate.content).action
+    if (
+        candidate.action != MEMORY_ADMISSION_ADD
+        or admission_action != MEMORY_ADMISSION_ADD
+    ):
+        raise ValueError(
+            "只有通过程序准入的 add 候选可以晋升为正式长时记忆："
+            f"declared={candidate.action}, classified={admission_action}"
+        )
     return LongTermMemoryEntry(
         scope_key=candidate.scope_key,
         content=candidate.content,
@@ -337,6 +395,10 @@ def long_term_entry_from_candidate(
         tags=candidate.tags,
         visibility=candidate.visibility,
         importance=candidate.importance,
+        confidence=candidate.confidence,
+        polarity=candidate.polarity,
+        expires_at=candidate.expires_at,
+        supersedes_entry_id=candidate.supersedes_entry_id,
         updated_at=candidate.updated_at,
     )
 
@@ -439,6 +501,16 @@ def _merge_duplicate_entry_metadata(
             else "local"
         ),
         importance=max(first_entry.importance, second_entry.importance),
+        confidence=max(first_entry.confidence, second_entry.confidence),
+        polarity=(
+            first_entry.polarity
+            if first_entry.polarity != "neutral"
+            else second_entry.polarity
+        ),
+        expires_at=max(first_entry.expires_at, second_entry.expires_at),
+        supersedes_entry_id=(
+            first_entry.supersedes_entry_id or second_entry.supersedes_entry_id
+        ),
         updated_at=max(first_entry.updated_at, second_entry.updated_at),
     )
 
@@ -505,6 +577,7 @@ def _build_compacted_summary_entry(
         else "local"
     )
     importance = max((entry.importance for entry in entries), default=1.0)
+    confidence = min((entry.confidence for entry in entries), default=1.0)
     updated_at = max((entry.updated_at for entry in entries), default="")
     return LongTermMemoryEntry(
         scope_key=scope_key,
@@ -513,6 +586,7 @@ def _build_compacted_summary_entry(
         tags=tuple(tags),
         visibility=visibility,
         importance=importance,
+        confidence=confidence,
         updated_at=updated_at,
     )
 
@@ -530,6 +604,10 @@ def _entry_list_signature(entries: tuple[LongTermMemoryEntry, ...]) -> tuple[tup
             entry.tags,
             entry.visibility,
             entry.importance,
+            entry.confidence,
+            entry.polarity,
+            entry.expires_at,
+            entry.supersedes_entry_id,
         )
         for entry in entries
     )

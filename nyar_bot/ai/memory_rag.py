@@ -205,14 +205,28 @@ def find_hybrid_long_term_memories(
     except Exception:
         hits = []
 
-    selected: list[LongTermMemoryEntry] = []
-    selected_ids: set[str] = set()
+    ranked_hits: list[tuple[float, LongTermMemoryEntry]] = []
+    ranked_ids: set[str] = set()
     for hit in hits:
         record = hit.record
         entry_id = _entry_id_from_record_id(record.record_id)
         entry = official_by_id.get(entry_id)
-        if entry is None or not _record_matches_memory_entry(record, entry):
+        if (
+            entry is None
+            or entry.entry_id in ranked_ids
+            or not _record_matches_memory_entry(record, entry)
+        ):
             continue
+        ranked_hits.append((_weighted_memory_hit_score(hit.score, entry), entry))
+        ranked_ids.add(entry.entry_id)
+
+    ranked_hits.sort(
+        key=lambda item: (item[0], item[1].updated_at, item[1].entry_id),
+        reverse=True,
+    )
+    selected: list[LongTermMemoryEntry] = []
+    selected_ids: set[str] = set()
+    for _score, entry in ranked_hits:
         selected.append(entry)
         selected_ids.add(entry.entry_id)
         if len(selected) >= limit:
@@ -232,6 +246,12 @@ def find_hybrid_long_term_memories(
         if len(selected) >= limit:
             break
     return selected
+
+
+def _weighted_memory_hit_score(score: float, entry: LongTermMemoryEntry) -> float:
+    importance_weight = 1.0 + min(max(entry.importance, 0.0), 5.0) * 0.1
+    confidence_weight = max(0.1, min(entry.confidence, 1.0))
+    return float(score) * importance_weight * confidence_weight
 
 
 def build_long_term_memory_repository(config: AiConfig) -> LongTermMemoryRepository:
@@ -271,6 +291,10 @@ def memory_entry_to_record(entry: LongTermMemoryEntry) -> RetrievalRecord:
             "tags": list(entry.tags),
             "visibility": entry.visibility,
             "importance": entry.importance,
+            "confidence": entry.confidence,
+            "polarity": entry.polarity,
+            "expires_at": entry.expires_at,
+            "supersedes_entry_id": entry.supersedes_entry_id,
         },
         updated_at=entry.updated_at,
     )
@@ -288,9 +312,11 @@ def _mark_entries(
 def _same_memory_record(first: RetrievalRecord, second: RetrievalRecord) -> bool:
     return (
         first.corpus_type == CORPUS_TYPE_MEMORY
+        and first.record_id == second.record_id
         and first.scope_key == second.scope_key
         and first.content_hash == second.content_hash
         and first.content == second.content
+        and first.metadata == second.metadata
     )
 
 
@@ -298,13 +324,7 @@ def _record_matches_memory_entry(
     record: RetrievalRecord,
     entry: LongTermMemoryEntry,
 ) -> bool:
-    return (
-        record.corpus_type == CORPUS_TYPE_MEMORY
-        and record.scope_key == entry.scope_key
-        and record.record_id == _memory_record_id(entry.entry_id)
-        and record.content_hash == entry.content_hash
-        and record.content == entry.content
-    )
+    return _same_memory_record(record, memory_entry_to_record(entry))
 
 
 def _memory_record_id(entry_id: str) -> str:

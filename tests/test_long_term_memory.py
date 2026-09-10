@@ -11,9 +11,13 @@ from nyar_bot.ai.long_term_memory import (
     LONG_TERM_REVIEW_ACTION_PROMOTE,
     LONG_TERM_REVIEW_REASON_CLEAR_NEW_MEMORY,
     LONG_TERM_REVIEW_REASON_CONFLICT,
+    LONG_TERM_REVIEW_REASON_FORGET_REQUEST,
+    LONG_TERM_REVIEW_REASON_NOT_ADMITTED,
+    LONG_TERM_REVIEW_REASON_SUPERSEDE,
     LongTermMemoryCandidateReviewer,
     LongTermMemoryCompactor,
     LongTermMemoryConflictDetector,
+    long_term_entry_from_candidate,
 )
 from nyar_bot.ai.memory_repository import (
     JsonLongTermMemoryCandidateRepository,
@@ -116,6 +120,83 @@ class LongTermMemoryCandidateReviewerTest(unittest.TestCase):
             self.candidate_repository.list_candidates(status=None)[0].status,
             LONG_TERM_CANDIDATE_STATUS_NEEDS_REVIEW,
         )
+
+    def test_forget_request_is_audited_without_changing_official_memory(self):
+        self.memory_repository.set_memory(
+            "group:group-1",
+            "本群偏好海边模组",
+        )
+        candidate = LongTermMemoryCandidate(
+            scope_key="group:group-1",
+            content="请忘记本群偏好海边模组",
+            action="forget_request",
+            source_key="source-forget",
+        )
+        self.candidate_repository.append_candidates([candidate])
+
+        result = self.reviewer.run_once()
+        reviewed = self.candidate_repository.list_candidates(status=None)[0]
+
+        self.assertEqual(result.needs_review_count, 1)
+        self.assertEqual(reviewed.status, LONG_TERM_CANDIDATE_STATUS_NEEDS_REVIEW)
+        self.assertEqual(
+            self.memory_repository.get_memory("group:group-1"),
+            "本群偏好海边模组",
+        )
+        decision = self.reviewer.preview_decision(candidate)
+        self.assertEqual(decision.reason, LONG_TERM_REVIEW_REASON_FORGET_REQUEST)
+
+    def test_supersede_request_requires_review_even_without_existing_memory(self):
+        candidate = LongTermMemoryCandidate(
+            scope_key="group:group-1",
+            content="本群调查方向改为海边",
+            action="supersede",
+            source_key="source-supersede",
+        )
+
+        decision = self.reviewer.preview_decision(candidate)
+
+        self.assertEqual(decision.status, LONG_TERM_CANDIDATE_STATUS_NEEDS_REVIEW)
+        self.assertEqual(decision.reason, LONG_TERM_REVIEW_REASON_SUPERSEDE)
+        self.assertEqual(decision.suggested_action, LONG_TERM_REVIEW_ACTION_MANUAL_REVIEW)
+
+    def test_non_add_candidate_cannot_be_converted_to_official_memory(self):
+        candidate = LongTermMemoryCandidate(
+            scope_key="group:group-1",
+            content="请忘记本群偏好海边模组",
+            action="forget_request",
+        )
+
+        with self.assertRaises(ValueError):
+            long_term_entry_from_candidate(candidate)
+
+    def test_reviewer_reclassifies_mislabeled_candidate_content(self):
+        forget_candidate = LongTermMemoryCandidate(
+            scope_key="group:group-1",
+            content="请忘记本群偏好海边模组",
+            action="add",
+        )
+        no_store_candidate = LongTermMemoryCandidate(
+            scope_key="group:group-1",
+            content="不要记住我喜欢海边模组",
+            action="add",
+        )
+
+        forget_decision = self.reviewer.preview_decision(forget_candidate)
+        no_store_decision = self.reviewer.preview_decision(no_store_candidate)
+
+        self.assertEqual(
+            forget_decision.status,
+            LONG_TERM_CANDIDATE_STATUS_NEEDS_REVIEW,
+        )
+        self.assertEqual(
+            forget_decision.reason,
+            LONG_TERM_REVIEW_REASON_FORGET_REQUEST,
+        )
+        self.assertEqual(no_store_decision.status, LONG_TERM_CANDIDATE_STATUS_REJECTED)
+        self.assertEqual(no_store_decision.reason, LONG_TERM_REVIEW_REASON_NOT_ADMITTED)
+        with self.assertRaises(ValueError):
+            long_term_entry_from_candidate(forget_candidate)
 
     def test_conflict_detector_reports_existing_memory(self):
         self.memory_repository.append_memory_entry(

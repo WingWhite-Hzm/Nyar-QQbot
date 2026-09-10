@@ -1,11 +1,13 @@
 import tempfile
 import unittest
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
 from nyar_bot.ai.memory_rag import (
     LongTermMemoryIndexSyncService,
     find_hybrid_long_term_memories,
+    memory_entry_to_record,
     rebuild_retrieval_index,
 )
 from nyar_bot.ai.memory_repository import (
@@ -22,6 +24,7 @@ from nyar_bot.ai.retrieval import (
     ReciprocalRankHybridRetriever,
     RetrievalConnectionSettings,
     RetrievalError,
+    RetrievalHit,
     RetrievalRecord,
     SqliteRetrievalIndex,
 )
@@ -69,6 +72,14 @@ class _FailingIndex:
 
     def upsert_records(self, records):
         raise TimeoutError("embedding timeout")
+
+
+class _FixedHitRetriever:
+    def __init__(self, hits):
+        self.hits = list(hits)
+
+    def retrieve(self, query):
+        return list(self.hits)
 
 
 class LongTermMemoryRagTest(unittest.TestCase):
@@ -166,6 +177,76 @@ class LongTermMemoryRagTest(unittest.TestCase):
             limit=5,
         )
         self.assertEqual(stale_hits, [])
+
+    def test_sync_updates_metadata_and_removes_expired_memory(self):
+        self.repository.append_memory_entry(
+            LongTermMemoryEntry(
+                "global",
+                "带生命周期的苹果偏好",
+                confidence=0.9,
+                polarity="positive",
+                expires_at="2999-01-01T00:00:00Z",
+            )
+        )
+        service = LongTermMemoryIndexSyncService(self.repository, self.index)
+        service.sync()
+        entry = self.repository.list_memory_entries("global")[0]
+
+        self.repository.replace_memory_entries(
+            "global",
+            [replace(entry, confidence=0.4)],
+        )
+        metadata_result = service.sync()
+        indexed = self.index.list_records()[0]
+
+        self.assertEqual(metadata_result.indexed_count, 1)
+        self.assertEqual(indexed.metadata["confidence"], 0.4)
+
+        refreshed = self.repository.list_memory_entries("global")[0]
+        self.repository.replace_memory_entries(
+            "global",
+            [replace(refreshed, expires_at="2000-01-01T00:00:00Z")],
+        )
+        expiry_result = service.sync()
+
+        self.assertEqual(expiry_result.deleted_count, 1)
+        self.assertEqual(self.index.list_records(), [])
+
+    def test_hybrid_results_are_reranked_by_confidence_and_importance(self):
+        self.repository.append_memory_entry(
+            LongTermMemoryEntry(
+                "global",
+                "低置信度苹果猜测",
+                importance=5.0,
+                confidence=0.1,
+            )
+        )
+        self.repository.append_memory_entry(
+            LongTermMemoryEntry(
+                "global",
+                "高置信度苹果事实",
+                importance=1.0,
+                confidence=1.0,
+            )
+        )
+        entries = self.repository.list_memory_entries("global")
+        low_confidence, high_confidence = entries
+        retriever = _FixedHitRetriever(
+            [
+                RetrievalHit(memory_entry_to_record(low_confidence), score=0.02),
+                RetrievalHit(memory_entry_to_record(high_confidence), score=0.019),
+            ]
+        )
+
+        selected = find_hybrid_long_term_memories(
+            self.repository,
+            retriever,
+            scope_keys=("global",),
+            query="苹果",
+            limit=1,
+        )
+
+        self.assertEqual([entry.content for entry in selected], ["高置信度苹果事实"])
 
     def test_scope_change_is_deleted_before_embedding_failure(self):
         entry_id = str(uuid.uuid4())

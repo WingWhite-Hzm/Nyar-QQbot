@@ -400,6 +400,10 @@ def _entry_signature(entry: LongTermMemoryEntry) -> tuple:
         tuple(entry.tags),
         entry.visibility,
         float(entry.importance),
+        float(entry.confidence),
+        entry.polarity,
+        entry.expires_at,
+        entry.supersedes_entry_id,
     )
 
 
@@ -407,14 +411,23 @@ def _candidate_signature(candidate: LongTermMemoryCandidate) -> tuple:
     return (
         candidate.scope_key,
         candidate.content,
+        candidate.action,
         candidate.category,
         tuple(candidate.tags),
         candidate.visibility,
         float(candidate.importance),
+        float(candidate.confidence),
+        candidate.polarity,
+        candidate.expires_at,
+        candidate.supersedes_entry_id,
         candidate.source_type,
         candidate.source_key,
         candidate.source_scope_key,
         candidate.status,
+        candidate.resolution_target_entry_id,
+        candidate.resolution_before_content,
+        candidate.resolution_after_content,
+        candidate.resolved_at,
     )
 
 

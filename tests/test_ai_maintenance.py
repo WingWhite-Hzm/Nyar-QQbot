@@ -261,6 +261,36 @@ class MemoryMaintenanceServiceTest(unittest.IsolatedAsyncioTestCase):
             "accepted",
         )
 
+    def test_run_once_audits_forget_request_without_deleting_memory(self):
+        self.long_term_memory_repository.set_memory(
+            "group:group-1",
+            "本群偏好海边模组",
+        )
+        self.sensory_store.append_context(
+            make_context("请忘记之前记住的海边模组偏好", "m1")
+        )
+        self.sensory_store.append_context(make_context("second sensory", "m2"))
+        reviewer = LongTermMemoryCandidateReviewer(
+            candidate_repository=self.candidate_repository,
+            memory_repository=self.long_term_memory_repository,
+        )
+        service = self.make_service(
+            candidate_repository=self.candidate_repository,
+            candidate_reviewer=reviewer,
+        )
+
+        result = service.run_once()
+        candidate = self.candidate_repository.list_candidates(status=None)[0]
+
+        self.assertEqual(result.candidate_count, 1)
+        self.assertEqual(result.needs_review_candidate_count, 1)
+        self.assertEqual(candidate.action, "forget_request")
+        self.assertEqual(candidate.status, "needs_review")
+        self.assertEqual(
+            self.long_term_memory_repository.get_memory("group:group-1"),
+            "本群偏好海边模组",
+        )
+
     def test_run_once_can_use_model_extraction_result(self):
         self.sensory_store.append_context(
             make_context("请记住本群偏好调查线索", "m1")
@@ -333,6 +363,42 @@ class MemoryMaintenanceServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.summary_written)
         self.assertEqual(result.candidate_count, 0)
         self.assertEqual(self.candidate_repository.list_candidates(), [])
+
+    def test_run_once_rejects_no_store_but_audits_forget_request(self):
+        for index, content in enumerate(
+            (
+                "不要记住我喜欢海边模组",
+                "请忘记之前记住的海边模组偏好",
+            ),
+            start=1,
+        ):
+            self.sensory_store.append_context(make_context(content, f"m{index}"))
+        service = self.make_service(candidate_repository=self.candidate_repository)
+
+        result = service.run_once()
+
+        self.assertTrue(result.summary_written)
+        self.assertEqual(result.candidate_count, 1)
+        candidates = self.candidate_repository.list_candidates()
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0].action, "forget_request")
+
+    def test_run_once_keeps_negative_preference_candidate(self):
+        self.sensory_store.append_context(
+            make_context("我不喜欢恐怖图片，请长期记住", "m1")
+        )
+        self.sensory_store.append_context(make_context("普通聊天", "m2"))
+        service = self.make_service(candidate_repository=self.candidate_repository)
+
+        result = service.run_once()
+
+        candidates = self.candidate_repository.list_candidates()
+        self.assertEqual(result.candidate_count, 1)
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0].category, "user_preference")
+        self.assertEqual(candidates[0].polarity, "negative")
+        self.assertTrue(candidates[0].scope_key.startswith("group_user:"))
+        self.assertIn("不喜欢恐怖图片", candidates[0].content)
 
     def test_run_once_uses_checkpoint_to_avoid_duplicate_summary(self):
         self.sensory_store.append_context(make_context("first sensory", "m1"))
