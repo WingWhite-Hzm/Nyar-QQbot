@@ -1,0 +1,59 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from services.dsh_gateway.settings import GatewaySettings, GatewaySettingsError
+
+
+class DshGatewaySettingsTest(unittest.TestCase):
+    def setUp(self):
+        self.temp_directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp_directory.name)
+        self.dsh_home = self.root / "dsh-home"
+        self.dsh_home.mkdir()
+        self.patch = self.root / "profile.patch.yml"
+        self.patch.write_text("[]\n", encoding="utf-8")
+
+    def tearDown(self):
+        self.temp_directory.cleanup()
+
+    def valid_env(self):
+        return {
+            "NYAR_DSH_GATEWAY_TOKEN": "token-" + "x" * 32,
+            "NYAR_DSH_HOME": str(self.dsh_home),
+            "NYAR_DSH_PATCH": str(self.patch),
+            "NYAR_DSH_PROVIDER": "qwen",
+            "NYAR_DSH_MODEL": "test-model",
+            "NYAR_DSH_CREDENTIAL_ENV": "QWEN_API_KEY",
+            "QWEN_API_KEY": "secret-local-value",
+        }
+
+    def test_from_env_requires_gateway_token(self):
+        values = self.valid_env()
+        del values["NYAR_DSH_GATEWAY_TOKEN"]
+
+        with self.assertRaises(GatewaySettingsError):
+            GatewaySettings.from_env(values, project_root=self.root)
+
+    def test_from_env_requires_provider_credential(self):
+        values = self.valid_env()
+        del values["QWEN_API_KEY"]
+
+        with self.assertRaises(GatewaySettingsError):
+            GatewaySettings.from_env(values, project_root=self.root)
+
+    def test_secret_values_are_excluded_from_repr(self):
+        values = self.valid_env()
+        settings = GatewaySettings.from_env(values, project_root=self.root)
+        rendered = repr(settings)
+
+        self.assertNotIn(values["NYAR_DSH_GATEWAY_TOKEN"], rendered)
+        self.assertNotIn(values["QWEN_API_KEY"], rendered)
+
+    def test_runtime_workspace_is_created_only_when_prepared(self):
+        values = self.valid_env()
+        settings = GatewaySettings.from_env(values, project_root=self.root)
+
+        self.assertFalse(settings.workspace_root.exists())
+        settings.prepare_runtime_directories()
+        self.assertTrue(settings.workspace_root.is_dir())

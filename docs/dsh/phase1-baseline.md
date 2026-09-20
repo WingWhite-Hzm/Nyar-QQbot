@@ -12,7 +12,7 @@
   .\.venv\Scripts\python.exe -m unittest discover -s tests -v
   ```
 
-- 加入一期契约测试后：`466` 项通过。
+- 加入 T0-T3 测试后：`491` 项通过。
 
 - DSH Python SDK：`deepseek-harness-sdk==0.1.5rc1`。
 - DSH Windows 运行时：`deepseek-harness-runtime-bin==0.1.5rc1`。
@@ -24,6 +24,7 @@
 - [requirements-dsh.txt](../../requirements-dsh.txt) 固定独立 DSH 环境的直接依赖。
 - [check_dsh_profile.py](../../tools/check_dsh_profile.py) 校验 SDK／运行时版本及安全覆盖层展开结果。
 - [smoke_dsh_chat.py](../../tools/smoke_dsh_chat.py) 通过安全覆盖层执行真实模型调用；本地开发时添加 `--manage-local-model`，会话连续性测试再添加 `--multi-turn`。
+- [smoke_dsh_gateway.py](../../tools/smoke_dsh_gateway.py) 验证 HTTP、队列、SDK 和真实本地模型的完整 T3 链路。
 - DSH 运行数据继续使用被 Git 忽略的独立目录，不写入源码或提交凭据。
 
 ## 约束

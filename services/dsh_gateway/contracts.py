@@ -49,6 +49,7 @@ class ErrorCode(StrEnum):
     INVALID_REQUEST = "invalid_request"
     UNAUTHORIZED = "unauthorized"
     IDEMPOTENCY_CONFLICT = "idempotency_conflict"
+    DELIVERY_CONFLICT = "delivery_conflict"
     NOT_FOUND = "not_found"
     NOT_READY = "not_ready"
     QUEUE_FULL = "queue_full"

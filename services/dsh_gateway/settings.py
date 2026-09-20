@@ -1,0 +1,163 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Mapping
+
+
+class GatewaySettingsError(ValueError):
+    """The gateway cannot start because required settings are unsafe or missing."""
+
+
+DEFAULT_SYSTEM_PROMPT = (
+    "你是 Nyar QQBot 的对话助手。只生成准备回复当前聊天的文本，"
+    "不要声称执行了工具、命令或外部操作。"
+)
+
+
+def _positive_int(value: str, name: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as error:
+        raise GatewaySettingsError(f"{name} must be an integer") from error
+    if parsed <= 0:
+        raise GatewaySettingsError(f"{name} must be positive")
+    return parsed
+
+
+def _positive_float(value: str, name: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError as error:
+        raise GatewaySettingsError(f"{name} must be a number") from error
+    if parsed <= 0:
+        raise GatewaySettingsError(f"{name} must be positive")
+    return parsed
+
+
+@dataclass(frozen=True, slots=True)
+class GatewaySettings:
+    auth_token: str = field(repr=False)
+    dsh_home: Path
+    workspace_root: Path
+    profile_patch: Path
+    provider: str
+    model: str
+    credential_env: str
+    credential_value: str = field(repr=False)
+    environment: str = "development"
+    system_prompt: str = DEFAULT_SYSTEM_PROMPT
+    host: str = "127.0.0.1"
+    port: int = 8765
+    queue_capacity: int = 32
+    max_tokens: int = 4096
+    initialize_timeout_seconds: float = 30.0
+    request_timeout_seconds: float = 300.0
+    shutdown_timeout_seconds: float = 5.0
+    runner_retry_seconds: float = 5.0
+
+    @classmethod
+    def from_env(
+        cls,
+        environ: Mapping[str, str] | None = None,
+        *,
+        project_root: Path | None = None,
+    ) -> "GatewaySettings":
+        values = os.environ if environ is None else environ
+        root = (project_root or Path.cwd()).resolve()
+
+        def required(name: str) -> str:
+            value = values.get(name, "").strip()
+            if not value:
+                raise GatewaySettingsError(f"missing required environment variable: {name}")
+            return value
+
+        credential_env = values.get("NYAR_DSH_CREDENTIAL_ENV", "QWEN_API_KEY").strip()
+        if not credential_env:
+            raise GatewaySettingsError("NYAR_DSH_CREDENTIAL_ENV cannot be empty")
+
+        settings = cls(
+            auth_token=required("NYAR_DSH_GATEWAY_TOKEN"),
+            dsh_home=Path(required("NYAR_DSH_HOME")),
+            workspace_root=Path(
+                values.get("NYAR_DSH_WORKSPACE", str(root / "data" / "dsh_gateway_workspace"))
+            ),
+            profile_patch=Path(
+                values.get(
+                    "NYAR_DSH_PATCH",
+                    str(root / "services" / "dsh_gateway" / "profile" / "nyar-chat.patch.yml"),
+                )
+            ),
+            provider=required("NYAR_DSH_PROVIDER"),
+            model=required("NYAR_DSH_MODEL"),
+            credential_env=credential_env,
+            credential_value=required(credential_env),
+            environment=values.get("NYAR_DSH_ENVIRONMENT", "development").strip(),
+            system_prompt=values.get("NYAR_DSH_SYSTEM_PROMPT", DEFAULT_SYSTEM_PROMPT).strip(),
+            host=values.get("NYAR_DSH_HOST", "127.0.0.1").strip(),
+            port=_positive_int(values.get("NYAR_DSH_PORT", "8765"), "NYAR_DSH_PORT"),
+            queue_capacity=_positive_int(
+                values.get("NYAR_DSH_QUEUE_CAPACITY", "32"),
+                "NYAR_DSH_QUEUE_CAPACITY",
+            ),
+            max_tokens=_positive_int(
+                values.get("NYAR_DSH_MAX_TOKENS", "4096"),
+                "NYAR_DSH_MAX_TOKENS",
+            ),
+            initialize_timeout_seconds=_positive_float(
+                values.get("NYAR_DSH_INITIALIZE_TIMEOUT_SECONDS", "30"),
+                "NYAR_DSH_INITIALIZE_TIMEOUT_SECONDS",
+            ),
+            request_timeout_seconds=_positive_float(
+                values.get("NYAR_DSH_REQUEST_TIMEOUT_SECONDS", "300"),
+                "NYAR_DSH_REQUEST_TIMEOUT_SECONDS",
+            ),
+            shutdown_timeout_seconds=_positive_float(
+                values.get("NYAR_DSH_SHUTDOWN_TIMEOUT_SECONDS", "5"),
+                "NYAR_DSH_SHUTDOWN_TIMEOUT_SECONDS",
+            ),
+            runner_retry_seconds=_positive_float(
+                values.get("NYAR_DSH_RUNNER_RETRY_SECONDS", "5"),
+                "NYAR_DSH_RUNNER_RETRY_SECONDS",
+            ),
+        )
+        settings.validate()
+        return settings
+
+    def validate(self) -> None:
+        if len(self.auth_token) < 32:
+            raise GatewaySettingsError("NYAR_DSH_GATEWAY_TOKEN must contain at least 32 characters")
+        if not self.environment:
+            raise GatewaySettingsError("NYAR_DSH_ENVIRONMENT cannot be empty")
+        if not self.provider:
+            raise GatewaySettingsError("NYAR_DSH_PROVIDER cannot be empty")
+        if not self.model:
+            raise GatewaySettingsError("NYAR_DSH_MODEL cannot be empty")
+        if not self.credential_env:
+            raise GatewaySettingsError("NYAR_DSH_CREDENTIAL_ENV cannot be empty")
+        if not self.credential_value:
+            raise GatewaySettingsError(f"{self.credential_env} cannot be empty")
+        if not self.system_prompt:
+            raise GatewaySettingsError("NYAR_DSH_SYSTEM_PROMPT cannot be empty")
+        if not self.host:
+            raise GatewaySettingsError("NYAR_DSH_HOST cannot be empty")
+        if self.port > 65535:
+            raise GatewaySettingsError("NYAR_DSH_PORT must be at most 65535")
+        for name, value in (
+            ("queue_capacity", self.queue_capacity),
+            ("max_tokens", self.max_tokens),
+            ("initialize_timeout_seconds", self.initialize_timeout_seconds),
+            ("request_timeout_seconds", self.request_timeout_seconds),
+            ("shutdown_timeout_seconds", self.shutdown_timeout_seconds),
+            ("runner_retry_seconds", self.runner_retry_seconds),
+        ):
+            if value <= 0:
+                raise GatewaySettingsError(f"{name} must be positive")
+        if not self.dsh_home.expanduser().resolve().is_dir():
+            raise GatewaySettingsError(f"DSH home does not exist: {self.dsh_home}")
+        if not self.profile_patch.expanduser().resolve().is_file():
+            raise GatewaySettingsError(f"DSH profile patch does not exist: {self.profile_patch}")
+
+    def prepare_runtime_directories(self) -> None:
+        self.workspace_root.expanduser().resolve().mkdir(parents=True, exist_ok=True)

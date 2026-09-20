@@ -17,6 +17,14 @@
 
 字段的可执行定义位于 [contracts.py](../../services/dsh_gateway/contracts.py)，示例位于 `tests/fixtures/dsh_gateway/`。
 
+除健康检查外，所有接口要求：
+
+```text
+Authorization: Bearer <NYAR_DSH_GATEWAY_TOKEN>
+```
+
+鉴权令牌最少 32 个字符，只能通过环境变量提供。错误响应使用统一的 `ErrorDetail`，不会返回 FastAPI 校验细节、消息正文或内部异常。
+
 ## 运行语义
 
 1. `idempotency_key` 对同一 Bot 必须唯一。相同键和相同请求返回原任务；相同键但内容不同返回 `idempotency_conflict`。
@@ -26,6 +34,7 @@
 5. 同一聊天域按接收顺序执行；一期本地模型全局生成并发为 `1`。
 6. AI 生成完成和 QQ 投递完成是两个状态。发送结果不确定时记录 `uncertain`，不得更换动作 ID 后盲目重发。
 7. 请求状态和会话映射是业务状态；`debug=false` 只关闭额外内容级诊断日志。
+8. T3 使用内存状态，只保证单次进程内的幂等和查询；服务重启恢复属于 T4 SQLite 持久化，不在此处假定已经完成。
 
 ## 状态
 
@@ -39,3 +48,13 @@
 - 时间必须包含时区；服务内部统一转换为 UTC。
 - 返回给 QQBot 的错误不得包含堆栈、模型密钥、系统提示词或本机绝对路径。
 - 日志默认只记录请求 ID、作用域类型、状态、耗时和错误码，不记录消息正文。
+
+## T3 本地启动
+
+在独立虚拟环境安装 [requirements-dsh.txt](../../requirements-dsh.txt)，参照 [dsh-gateway.example.env](../../services/dsh_gateway/dsh-gateway.example.env) 设置环境变量，然后运行：
+
+```powershell
+python -m services.dsh_gateway
+```
+
+服务默认只监听 `127.0.0.1:8765`，使用一个 Uvicorn worker。不要通过增加 worker 数量扩容；一期的 DSH SDK 生命周期和单并发队列由当前服务进程独占。
