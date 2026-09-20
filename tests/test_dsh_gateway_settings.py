@@ -55,5 +55,8 @@ class DshGatewaySettingsTest(unittest.TestCase):
         settings = GatewaySettings.from_env(values, project_root=self.root)
 
         self.assertFalse(settings.workspace_root.exists())
+        self.assertFalse(settings.database_path.parent.exists())
         settings.prepare_runtime_directories()
         self.assertTrue(settings.workspace_root.is_dir())
+        self.assertTrue(settings.database_path.parent.is_dir())
+        self.assertFalse(settings.database_path.exists())

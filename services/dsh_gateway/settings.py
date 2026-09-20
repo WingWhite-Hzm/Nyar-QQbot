@@ -41,6 +41,7 @@ class GatewaySettings:
     auth_token: str = field(repr=False)
     dsh_home: Path
     workspace_root: Path
+    database_path: Path
     profile_patch: Path
     provider: str
     model: str
@@ -82,6 +83,12 @@ class GatewaySettings:
             dsh_home=Path(required("NYAR_DSH_HOME")),
             workspace_root=Path(
                 values.get("NYAR_DSH_WORKSPACE", str(root / "data" / "dsh_gateway_workspace"))
+            ),
+            database_path=Path(
+                values.get(
+                    "NYAR_DSH_DATABASE_PATH",
+                    str(root / "data" / "dsh_gateway" / "gateway.sqlite3"),
+                )
             ),
             profile_patch=Path(
                 values.get(
@@ -161,3 +168,4 @@ class GatewaySettings:
 
     def prepare_runtime_directories(self) -> None:
         self.workspace_root.expanduser().resolve().mkdir(parents=True, exist_ok=True)
+        self.database_path.expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)

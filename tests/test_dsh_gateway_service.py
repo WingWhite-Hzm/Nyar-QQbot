@@ -100,6 +100,7 @@ class DshGatewayServiceTest(unittest.TestCase):
             auth_token="t" * 32,
             dsh_home=dsh_home,
             workspace_root=root / "workspace",
+            database_path=root / "gateway.sqlite3",
             profile_patch=patch,
             provider="test-provider",
             model="test-model",

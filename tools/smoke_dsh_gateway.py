@@ -33,6 +33,7 @@ def main() -> int:
         auth_token=token,
         dsh_home=args.dsh_home.resolve(),
         workspace_root=(PROJECT_ROOT / "data" / "dsh_gateway_workspace").resolve(),
+        database_path=(PROJECT_ROOT / "data" / "dsh_gateway" / "smoke.sqlite3").resolve(),
         profile_patch=(
             PROJECT_ROOT / "services" / "dsh_gateway" / "profile" / "nyar-chat.patch.yml"
         ).resolve(),
@@ -46,12 +47,13 @@ def main() -> int:
         runner_retry_seconds=0.25,
     )
     now = datetime.now(timezone.utc)
+    smoke_scope_id = f"smoke-user-{uuid.uuid4().hex}"
     payload = {
         "bot_id": "nyar-smoke",
         "event_id": f"smoke-{uuid.uuid4().hex}",
         "idempotency_key": f"nyar-smoke:{uuid.uuid4().hex}",
-        "scope": {"kind": "private", "scope_id": "smoke-user"},
-        "sender": {"sender_id": "smoke-user", "display_name": "测试用户"},
+        "scope": {"kind": "private", "scope_id": smoke_scope_id},
+        "sender": {"sender_id": smoke_scope_id, "display_name": "测试用户"},
         "source_message_id": f"message-{uuid.uuid4().hex}",
         "occurred_at": now.isoformat(),
         "deadline_at": (now + timedelta(minutes=4)).isoformat(),
@@ -85,7 +87,10 @@ def main() -> int:
                 raise RuntimeError("DSH gateway request did not finish")
 
     if result["status"] != "succeeded":
-        raise RuntimeError(f"DSH gateway smoke failed with status={result['status']}")
+        error_code = (result.get("error") or {}).get("code", "unknown")
+        raise RuntimeError(
+            f"DSH gateway smoke failed with status={result['status']} error={error_code}"
+        )
     reply = result["action"]["text"]
     if "GATEWAY_SAFE_OK" not in reply:
         raise RuntimeError("DSH gateway returned an unexpected reply")

@@ -1,0 +1,646 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import threading
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterator
+
+from services.dsh_gateway.contracts import (
+    DeliveryReceipt,
+    ErrorCode,
+    ErrorDetail,
+    RequestStatus,
+    ReplyAction,
+    SubmitRequest,
+)
+
+
+DATABASE_SCHEMA_VERSION = 1
+
+
+class GatewayStorageError(RuntimeError):
+    """The durable gateway state could not be read or updated safely."""
+
+
+class RequestNotFoundError(GatewayStorageError):
+    pass
+
+
+class ActionNotFoundError(GatewayStorageError):
+    pass
+
+
+class IdempotencyConflictError(GatewayStorageError):
+    pass
+
+
+class DeliveryConflictError(GatewayStorageError):
+    pass
+
+
+class QueueCapacityError(GatewayStorageError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class StoredRequest:
+    request_id: str
+    request: SubmitRequest
+    fingerprint: str
+    session_id: str
+    status: RequestStatus
+    created_at: datetime
+    updated_at: datetime
+    action: ReplyAction | None = None
+    error: ErrorDetail | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RecoverySummary:
+    interrupted: int
+    expired: int
+
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS dsh_gateway_sessions (
+    session_id TEXT PRIMARY KEY,
+    environment TEXT NOT NULL,
+    bot_id TEXT NOT NULL,
+    scope_kind TEXT NOT NULL CHECK (scope_kind IN ('private', 'group')),
+    scope_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (environment, bot_id, scope_kind, scope_hash)
+);
+
+CREATE TABLE IF NOT EXISTS dsh_gateway_requests (
+    request_id TEXT PRIMARY KEY,
+    bot_id TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    request_json TEXT NOT NULL,
+    deadline_at TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (
+        status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled', 'expired')
+    ),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    action_id TEXT UNIQUE,
+    action_json TEXT,
+    error_json TEXT,
+    UNIQUE (bot_id, idempotency_key),
+    FOREIGN KEY (session_id) REFERENCES dsh_gateway_sessions(session_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_dsh_gateway_requests_queue
+ON dsh_gateway_requests(status, created_at, request_id);
+
+CREATE TABLE IF NOT EXISTS dsh_gateway_deliveries (
+    action_id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL UNIQUE,
+    receipt_json TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    FOREIGN KEY (request_id) REFERENCES dsh_gateway_requests(request_id)
+);
+"""
+
+
+def _model_json(model: SubmitRequest | ReplyAction | ErrorDetail | DeliveryReceipt) -> str:
+    return json.dumps(
+        model.model_dump(mode="json"),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def _timestamp(value: datetime) -> str:
+    return value.isoformat()
+
+
+class SqliteGatewayStore:
+    """SQLite data-access boundary for gateway-owned operational state."""
+
+    def __init__(self, database_path: str | Path, *, busy_timeout_seconds: float = 5.0):
+        self.database_path = Path(database_path).expanduser().resolve()
+        self.busy_timeout_seconds = busy_timeout_seconds
+        self._initialized = False
+        self._initialize_lock = threading.Lock()
+
+    def initialize(self) -> None:
+        if self._initialized:
+            return
+        with self._initialize_lock:
+            if self._initialized:
+                return
+            connection: sqlite3.Connection | None = None
+            try:
+                self.database_path.parent.mkdir(parents=True, exist_ok=True)
+                connection = self._open()
+                connection.execute("PRAGMA journal_mode = WAL")
+                version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+                if version > DATABASE_SCHEMA_VERSION:
+                    raise GatewayStorageError(
+                        "gateway database schema is newer than this service"
+                    )
+                connection.executescript(_SCHEMA)
+                if version < DATABASE_SCHEMA_VERSION:
+                    connection.execute(f"PRAGMA user_version = {DATABASE_SCHEMA_VERSION}")
+                connection.commit()
+            except GatewayStorageError:
+                raise
+            except (OSError, sqlite3.Error) as error:
+                raise GatewayStorageError("failed to initialize gateway database") from error
+            finally:
+                if connection is not None:
+                    connection.close()
+            self._initialized = True
+
+    def close(self) -> None:
+        # Connections are intentionally operation-scoped so API and worker threads
+        # never share sqlite3 connection state.
+        return
+
+    def healthy(self) -> bool:
+        try:
+            with self._read_connection() as connection:
+                connection.execute("SELECT 1").fetchone()
+            return True
+        except GatewayStorageError:
+            return False
+
+    def create_request(
+        self,
+        request: SubmitRequest,
+        *,
+        fingerprint: str,
+        proposed_session_id: str,
+        environment: str,
+        queue_capacity: int,
+        now: datetime,
+    ) -> StoredRequest:
+        with self._transaction() as connection:
+            existing = connection.execute(
+                """
+                SELECT * FROM dsh_gateway_requests
+                WHERE bot_id = ? AND idempotency_key = ?
+                """,
+                (request.bot_id, request.idempotency_key),
+            ).fetchone()
+            if existing is not None:
+                record = self._record_from_row(existing)
+                if record.fingerprint != fingerprint:
+                    raise IdempotencyConflictError("idempotency key payload mismatch")
+                return record
+
+            status = (
+                RequestStatus.EXPIRED
+                if request.deadline_at <= now
+                else RequestStatus.QUEUED
+            )
+            if status == RequestStatus.QUEUED:
+                queued_count = int(
+                    connection.execute(
+                        """
+                        SELECT COUNT(*) FROM dsh_gateway_requests
+                        WHERE status = 'queued'
+                        """
+                    ).fetchone()[0]
+                )
+                if queued_count >= queue_capacity:
+                    raise QueueCapacityError("DSH request queue is full")
+
+            session_id = self._get_or_create_session(
+                connection,
+                request,
+                environment=environment,
+                proposed_session_id=proposed_session_id,
+                now=now,
+            )
+            request_id = f"req_{uuid.uuid4().hex}"
+            connection.execute(
+                """
+                INSERT INTO dsh_gateway_requests (
+                    request_id, bot_id, idempotency_key, fingerprint, session_id,
+                    request_json, deadline_at, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    request_id,
+                    request.bot_id,
+                    request.idempotency_key,
+                    fingerprint,
+                    session_id,
+                    _model_json(request),
+                    _timestamp(request.deadline_at),
+                    status.value,
+                    _timestamp(now),
+                    _timestamp(now),
+                ),
+            )
+            return StoredRequest(
+                request_id=request_id,
+                request=request,
+                fingerprint=fingerprint,
+                session_id=session_id,
+                status=status,
+                created_at=now,
+                updated_at=now,
+            )
+
+    def get_request(self, request_id: str) -> StoredRequest:
+        with self._read_connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM dsh_gateway_requests WHERE request_id = ?",
+                (request_id,),
+            ).fetchone()
+        if row is None:
+            raise RequestNotFoundError(request_id)
+        return self._record_from_row(row)
+
+    def cancel_request(self, request_id: str, *, now: datetime) -> tuple[StoredRequest, bool]:
+        with self._transaction() as connection:
+            row = connection.execute(
+                "SELECT * FROM dsh_gateway_requests WHERE request_id = ?",
+                (request_id,),
+            ).fetchone()
+            if row is None:
+                raise RequestNotFoundError(request_id)
+            record = self._record_from_row(row)
+            transition_at = max(now, datetime.now(timezone.utc), record.updated_at)
+            cancel_running = record.status == RequestStatus.RUNNING
+            if record.status in {RequestStatus.QUEUED, RequestStatus.RUNNING}:
+                connection.execute(
+                    """
+                    UPDATE dsh_gateway_requests
+                    SET status = 'cancelled', updated_at = ?, action_id = NULL,
+                        action_json = NULL, error_json = NULL
+                    WHERE request_id = ?
+                    """,
+                    (_timestamp(transition_at), request_id),
+                )
+                record = StoredRequest(
+                    request_id=record.request_id,
+                    request=record.request,
+                    fingerprint=record.fingerprint,
+                    session_id=record.session_id,
+                    status=RequestStatus.CANCELLED,
+                    created_at=record.created_at,
+                    updated_at=transition_at,
+                )
+            return record, cancel_running
+
+    def claim_next(self, *, now: datetime) -> StoredRequest | None:
+        with self._transaction() as connection:
+            transition_at = max(now, datetime.now(timezone.utc))
+            connection.execute(
+                """
+                UPDATE dsh_gateway_requests
+                SET status = 'expired', updated_at = ?, action_id = NULL,
+                    action_json = NULL, error_json = NULL
+                WHERE status = 'queued' AND deadline_at <= ?
+                """,
+                (_timestamp(transition_at), _timestamp(transition_at)),
+            )
+            row = connection.execute(
+                """
+                SELECT * FROM dsh_gateway_requests
+                WHERE status = 'queued'
+                ORDER BY rowid
+                LIMIT 1
+                """
+            ).fetchone()
+            if row is None:
+                return None
+            claimed = self._record_from_row(row)
+            transition_at = max(transition_at, claimed.updated_at)
+            connection.execute(
+                """
+                UPDATE dsh_gateway_requests
+                SET status = 'running', updated_at = ?
+                WHERE request_id = ? AND status = 'queued'
+                """,
+                (_timestamp(transition_at), row["request_id"]),
+            )
+            return StoredRequest(
+                request_id=claimed.request_id,
+                request=claimed.request,
+                fingerprint=claimed.fingerprint,
+                session_id=claimed.session_id,
+                status=RequestStatus.RUNNING,
+                created_at=claimed.created_at,
+                updated_at=transition_at,
+            )
+
+    def finish_success(
+        self,
+        request_id: str,
+        action: ReplyAction,
+        *,
+        now: datetime,
+    ) -> StoredRequest:
+        with self._transaction() as connection:
+            row = connection.execute(
+                "SELECT * FROM dsh_gateway_requests WHERE request_id = ?",
+                (request_id,),
+            ).fetchone()
+            if row is None:
+                raise RequestNotFoundError(request_id)
+            record = self._record_from_row(row)
+            if record.status != RequestStatus.RUNNING:
+                return record
+            transition_at = max(now, datetime.now(timezone.utc), record.updated_at)
+            if record.request.deadline_at <= transition_at:
+                connection.execute(
+                    """
+                    UPDATE dsh_gateway_requests
+                    SET status = 'expired', updated_at = ?
+                    WHERE request_id = ? AND status = 'running'
+                    """,
+                    (_timestamp(transition_at), request_id),
+                )
+                return StoredRequest(
+                    request_id=record.request_id,
+                    request=record.request,
+                    fingerprint=record.fingerprint,
+                    session_id=record.session_id,
+                    status=RequestStatus.EXPIRED,
+                    created_at=record.created_at,
+                    updated_at=transition_at,
+                )
+            connection.execute(
+                """
+                UPDATE dsh_gateway_requests
+                SET status = 'succeeded', updated_at = ?, action_id = ?,
+                    action_json = ?, error_json = NULL
+                WHERE request_id = ? AND status = 'running'
+                """,
+                (
+                    _timestamp(transition_at),
+                    action.action_id,
+                    _model_json(action),
+                    request_id,
+                ),
+            )
+            return StoredRequest(
+                request_id=record.request_id,
+                request=record.request,
+                fingerprint=record.fingerprint,
+                session_id=record.session_id,
+                status=RequestStatus.SUCCEEDED,
+                created_at=record.created_at,
+                updated_at=transition_at,
+                action=action,
+            )
+
+    def finish_failure(
+        self,
+        request_id: str,
+        error: ErrorDetail,
+        *,
+        now: datetime,
+    ) -> StoredRequest:
+        with self._transaction() as connection:
+            row = connection.execute(
+                "SELECT * FROM dsh_gateway_requests WHERE request_id = ?",
+                (request_id,),
+            ).fetchone()
+            if row is None:
+                raise RequestNotFoundError(request_id)
+            record = self._record_from_row(row)
+            if record.status != RequestStatus.RUNNING:
+                return record
+            transition_at = max(now, datetime.now(timezone.utc), record.updated_at)
+            connection.execute(
+                """
+                UPDATE dsh_gateway_requests
+                SET status = 'failed', updated_at = ?, action_id = NULL,
+                    action_json = NULL, error_json = ?
+                WHERE request_id = ? AND status = 'running'
+                """,
+                (_timestamp(transition_at), _model_json(error), request_id),
+            )
+            return StoredRequest(
+                request_id=record.request_id,
+                request=record.request,
+                fingerprint=record.fingerprint,
+                session_id=record.session_id,
+                status=RequestStatus.FAILED,
+                created_at=record.created_at,
+                updated_at=transition_at,
+                error=error,
+            )
+
+    def record_delivery(
+        self,
+        action_id: str,
+        receipt: DeliveryReceipt,
+    ) -> DeliveryReceipt:
+        if action_id != receipt.action_id:
+            raise DeliveryConflictError("receipt action id does not match path")
+        with self._transaction() as connection:
+            request_row = connection.execute(
+                """
+                SELECT request_id FROM dsh_gateway_requests
+                WHERE action_id = ? AND status = 'succeeded'
+                """,
+                (action_id,),
+            ).fetchone()
+            if request_row is None:
+                raise ActionNotFoundError(action_id)
+            existing = connection.execute(
+                """
+                SELECT receipt_json FROM dsh_gateway_deliveries
+                WHERE action_id = ?
+                """,
+                (action_id,),
+            ).fetchone()
+            if existing is not None:
+                stored = DeliveryReceipt.model_validate_json(existing["receipt_json"])
+                if stored != receipt:
+                    raise DeliveryConflictError("delivery receipt already recorded")
+                return stored
+            connection.execute(
+                """
+                INSERT INTO dsh_gateway_deliveries (
+                    action_id, request_id, receipt_json, recorded_at
+                ) VALUES (?, ?, ?, ?)
+                """,
+                (
+                    action_id,
+                    request_row["request_id"],
+                    _model_json(receipt),
+                    _timestamp(receipt.recorded_at),
+                ),
+            )
+            return receipt
+
+    def recover_incomplete(self, *, now: datetime) -> RecoverySummary:
+        transition_at = max(now, datetime.now(timezone.utc))
+        transition_timestamp = _timestamp(transition_at)
+        interrupted_error = ErrorDetail(
+            code=ErrorCode.GATEWAY_RESTARTED,
+            message="AI request was interrupted by a gateway restart",
+            retryable=True,
+        )
+        with self._transaction() as connection:
+            interrupted = connection.execute(
+                """
+                UPDATE dsh_gateway_requests
+                SET status = 'failed',
+                    updated_at = CASE WHEN updated_at > ? THEN updated_at ELSE ? END,
+                    action_id = NULL,
+                    action_json = NULL, error_json = ?
+                WHERE status = 'running'
+                """,
+                (
+                    transition_timestamp,
+                    transition_timestamp,
+                    _model_json(interrupted_error),
+                ),
+            ).rowcount
+            expired = connection.execute(
+                """
+                UPDATE dsh_gateway_requests
+                SET status = 'expired',
+                    updated_at = CASE WHEN updated_at > ? THEN updated_at ELSE ? END,
+                    action_id = NULL,
+                    action_json = NULL, error_json = NULL
+                WHERE status = 'queued' AND deadline_at <= ?
+                """,
+                (transition_timestamp, transition_timestamp, transition_timestamp),
+            ).rowcount
+        return RecoverySummary(interrupted=interrupted, expired=expired)
+
+    def _get_or_create_session(
+        self,
+        connection: sqlite3.Connection,
+        request: SubmitRequest,
+        *,
+        environment: str,
+        proposed_session_id: str,
+        now: datetime,
+    ) -> str:
+        scope_hash = hashlib.sha256(request.scope.scope_id.encode("utf-8")).hexdigest()
+        row = connection.execute(
+            """
+            SELECT session_id FROM dsh_gateway_sessions
+            WHERE environment = ? AND bot_id = ? AND scope_kind = ? AND scope_hash = ?
+            """,
+            (environment, request.bot_id, request.scope.kind, scope_hash),
+        ).fetchone()
+        if row is not None:
+            connection.execute(
+                """
+                UPDATE dsh_gateway_sessions
+                SET updated_at = CASE WHEN updated_at > ? THEN updated_at ELSE ? END
+                WHERE session_id = ?
+                """,
+                (_timestamp(now), _timestamp(now), row["session_id"]),
+            )
+            return str(row["session_id"])
+        connection.execute(
+            """
+            INSERT INTO dsh_gateway_sessions (
+                session_id, environment, bot_id, scope_kind, scope_hash,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                proposed_session_id,
+                environment,
+                request.bot_id,
+                request.scope.kind,
+                scope_hash,
+                _timestamp(now),
+                _timestamp(now),
+            ),
+        )
+        return proposed_session_id
+
+    def _record_from_row(self, row: sqlite3.Row) -> StoredRequest:
+        try:
+            action = (
+                ReplyAction.model_validate_json(row["action_json"])
+                if row["action_json"] is not None
+                else None
+            )
+            error = (
+                ErrorDetail.model_validate_json(row["error_json"])
+                if row["error_json"] is not None
+                else None
+            )
+            return StoredRequest(
+                request_id=str(row["request_id"]),
+                request=SubmitRequest.model_validate_json(row["request_json"]),
+                fingerprint=str(row["fingerprint"]),
+                session_id=str(row["session_id"]),
+                status=RequestStatus(row["status"]),
+                created_at=datetime.fromisoformat(row["created_at"]),
+                updated_at=datetime.fromisoformat(row["updated_at"]),
+                action=action,
+                error=error,
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            raise GatewayStorageError("gateway database contains invalid request state") from error
+
+    def _open(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(
+            self.database_path,
+            timeout=self.busy_timeout_seconds,
+            isolation_level=None,
+        )
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute(
+            f"PRAGMA busy_timeout = {max(1, int(self.busy_timeout_seconds * 1000))}"
+        )
+        connection.execute("PRAGMA synchronous = NORMAL")
+        return connection
+
+    @contextmanager
+    def _read_connection(self) -> Iterator[sqlite3.Connection]:
+        self.initialize()
+        connection: sqlite3.Connection | None = None
+        try:
+            connection = self._open()
+            yield connection
+        except GatewayStorageError:
+            raise
+        except sqlite3.Error as error:
+            raise GatewayStorageError("failed to read gateway database") from error
+        finally:
+            if connection is not None:
+                connection.close()
+
+    @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        self.initialize()
+        connection: sqlite3.Connection | None = None
+        try:
+            connection = self._open()
+            connection.execute("BEGIN IMMEDIATE")
+            yield connection
+            connection.commit()
+        except GatewayStorageError:
+            if connection is not None:
+                connection.rollback()
+            raise
+        except sqlite3.Error as error:
+            if connection is not None:
+                connection.rollback()
+            raise GatewayStorageError("failed to update gateway database") from error
+        except Exception:
+            if connection is not None:
+                connection.rollback()
+            raise
+        finally:
+            if connection is not None:
+                connection.close()

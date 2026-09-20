@@ -21,6 +21,7 @@ from services.dsh_gateway.service import (
     ActionNotFoundError,
     DeliveryConflictError,
     GatewayService,
+    GatewayStorageError,
     IdempotencyConflictError,
     QueueCapacityError,
     RequestNotFoundError,
@@ -100,6 +101,15 @@ def create_app(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    @app.exception_handler(GatewayStorageError)
+    async def storage_error_handler(_request: Request, _error: GatewayStorageError):
+        return _error_response(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            ErrorCode.NOT_READY,
+            "gateway storage is unavailable",
+            retryable=True,
+        )
+
     @app.get("/health/live")
     async def live() -> dict[str, str]:
         return {"status": "ok"}
@@ -151,7 +161,11 @@ def create_app(
     @app.get(
         "/v1/requests/{request_id}",
         response_model=RequestView,
-        responses={401: {"model": ErrorDetail}, 404: {"model": ErrorDetail}},
+        responses={
+            401: {"model": ErrorDetail},
+            404: {"model": ErrorDetail},
+            503: {"model": ErrorDetail},
+        },
         dependencies=protected,
     )
     async def get_request(request_id: str):
@@ -167,7 +181,11 @@ def create_app(
     @app.post(
         "/v1/requests/{request_id}/cancel",
         response_model=RequestView,
-        responses={401: {"model": ErrorDetail}, 404: {"model": ErrorDetail}},
+        responses={
+            401: {"model": ErrorDetail},
+            404: {"model": ErrorDetail},
+            503: {"model": ErrorDetail},
+        },
         dependencies=protected,
     )
     async def cancel_request(request_id: str):
@@ -188,6 +206,7 @@ def create_app(
             404: {"model": ErrorDetail},
             409: {"model": ErrorDetail},
             422: {"model": ErrorDetail},
+            503: {"model": ErrorDetail},
         },
         dependencies=protected,
     )

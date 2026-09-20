@@ -55,6 +55,7 @@ class ErrorCode(StrEnum):
     QUEUE_FULL = "queue_full"
     TIMEOUT = "timeout"
     CANCELLED = "cancelled"
+    GATEWAY_RESTARTED = "gateway_restarted"
     DSH_UNAVAILABLE = "dsh_unavailable"
     DSH_FAILED = "dsh_failed"
     EMPTY_RESPONSE = "empty_response"

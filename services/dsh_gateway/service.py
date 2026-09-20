@@ -3,10 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import queue
 import threading
 import uuid
-from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from services.dsh_gateway.contracts import (
@@ -27,45 +25,19 @@ from services.dsh_gateway.runner import (
     RunnerUnavailableError,
 )
 from services.dsh_gateway.settings import GatewaySettings
+from services.dsh_gateway.storage import (
+    ActionNotFoundError,
+    DeliveryConflictError,
+    GatewayStorageError,
+    IdempotencyConflictError,
+    QueueCapacityError,
+    RequestNotFoundError,
+    SqliteGatewayStore,
+    StoredRequest,
+)
 
 
 _log = logging.getLogger(__name__)
-
-
-class GatewayServiceError(RuntimeError):
-    pass
-
-
-class RequestNotFoundError(GatewayServiceError):
-    pass
-
-
-class ActionNotFoundError(GatewayServiceError):
-    pass
-
-
-class IdempotencyConflictError(GatewayServiceError):
-    pass
-
-
-class DeliveryConflictError(GatewayServiceError):
-    pass
-
-
-class QueueCapacityError(GatewayServiceError):
-    pass
-
-
-@dataclass(slots=True)
-class _RequestRecord:
-    request_id: str
-    request: SubmitRequest
-    fingerprint: str
-    status: RequestStatus
-    created_at: datetime
-    updated_at: datetime
-    action: ReplyAction | None = None
-    error: ErrorDetail | None = None
 
 
 def utc_now() -> datetime:
@@ -110,19 +82,21 @@ def prompt_for(request: SubmitRequest) -> str:
 
 
 class GatewayService:
-    """Single-worker phase-1 queue. Persistence is deliberately deferred to T4."""
+    """Single-worker gateway backed by a durable SQLite request queue."""
 
-    def __init__(self, settings: GatewaySettings, runner: RunnerProtocol):
+    def __init__(
+        self,
+        settings: GatewaySettings,
+        runner: RunnerProtocol,
+        *,
+        store: SqliteGatewayStore | None = None,
+    ):
         self.settings = settings
         self.runner = runner
-        self._queue: queue.Queue[str] = queue.Queue(maxsize=settings.queue_capacity)
-        self._records: dict[str, _RequestRecord] = {}
-        self._idempotency: dict[tuple[str, str], str] = {}
-        self._actions: dict[str, str] = {}
-        self._receipts: dict[str, DeliveryReceipt] = {}
-        self._lock = threading.RLock()
-        self._ready = threading.Event()
+        self.store = store or SqliteGatewayStore(settings.database_path)
+        self._storage_ready = threading.Event()
         self._stop = threading.Event()
+        self._wake = threading.Event()
         self._worker: threading.Thread | None = None
 
     @property
@@ -131,14 +105,26 @@ class GatewayService:
         return bool(
             worker is not None
             and worker.is_alive()
-            and self._ready.is_set()
+            and self._storage_ready.is_set()
+            and self.store.healthy()
             and self.runner.ready
         )
 
     def start(self) -> None:
         if self._worker is not None and self._worker.is_alive():
             return
+        self.settings.prepare_runtime_directories()
+        self.store.initialize()
+        recovery = self.store.recover_incomplete(now=utc_now())
+        if recovery.interrupted or recovery.expired:
+            _log.info(
+                "Recovered DSH gateway state interrupted=%s expired=%s",
+                recovery.interrupted,
+                recovery.expired,
+            )
+        self._storage_ready.set()
         self._stop.clear()
+        self._wake.clear()
         self._worker = threading.Thread(
             target=self._run_worker,
             name="dsh-gateway-worker",
@@ -148,82 +134,47 @@ class GatewayService:
 
     def stop(self) -> None:
         self._stop.set()
-        self._ready.clear()
+        self._storage_ready.clear()
+        self._wake.set()
         self.runner.cancel_current()
         worker = self._worker
         if worker is not None:
             worker.join(timeout=self.settings.shutdown_timeout_seconds)
         self.runner.close()
+        self.store.close()
         self._worker = None
 
     def submit(self, request: SubmitRequest) -> RequestAccepted:
-        fingerprint = request_fingerprint(request)
-        idempotency_scope = (request.bot_id, request.idempotency_key)
-        now = utc_now()
-
-        with self._lock:
-            existing_id = self._idempotency.get(idempotency_scope)
-            if existing_id is not None:
-                existing = self._records[existing_id]
-                if existing.fingerprint != fingerprint:
-                    raise IdempotencyConflictError("idempotency key payload mismatch")
-                return self._accepted(existing)
-
-            request_id = f"req_{uuid.uuid4().hex}"
-            status = RequestStatus.EXPIRED if request.deadline_at <= now else RequestStatus.QUEUED
-            record = _RequestRecord(
-                request_id=request_id,
-                request=request,
-                fingerprint=fingerprint,
-                status=status,
-                created_at=now,
-                updated_at=now,
-            )
-            if status == RequestStatus.QUEUED:
-                try:
-                    self._queue.put_nowait(request_id)
-                except queue.Full as error:
-                    raise QueueCapacityError("DSH request queue is full") from error
-            self._records[request_id] = record
-            self._idempotency[idempotency_scope] = request_id
-            return self._accepted(record)
+        record = self.store.create_request(
+            request,
+            fingerprint=request_fingerprint(request),
+            proposed_session_id=session_id_for(request, self.settings.environment),
+            environment=self.settings.environment,
+            queue_capacity=self.settings.queue_capacity,
+            now=utc_now(),
+        )
+        self._storage_ready.set()
+        if record.status == RequestStatus.QUEUED:
+            self._wake.set()
+        return self._accepted(record)
 
     def get(self, request_id: str) -> RequestView:
-        with self._lock:
-            record = self._records.get(request_id)
-            if record is None:
-                raise RequestNotFoundError(request_id)
-            return self._view(record)
+        record = self.store.get_request(request_id)
+        self._storage_ready.set()
+        return self._view(record)
 
     def cancel(self, request_id: str) -> RequestView:
-        cancel_running = False
-        with self._lock:
-            record = self._records.get(request_id)
-            if record is None:
-                raise RequestNotFoundError(request_id)
-            if record.status in {RequestStatus.QUEUED, RequestStatus.RUNNING}:
-                cancel_running = record.status == RequestStatus.RUNNING
-                record.status = RequestStatus.CANCELLED
-                record.updated_at = utc_now()
-            view = self._view(record)
+        record, cancel_running = self.store.cancel_request(request_id, now=utc_now())
+        self._storage_ready.set()
         if cancel_running:
-            self._ready.clear()
             self.runner.cancel_current()
-        return view
+        self._wake.set()
+        return self._view(record)
 
     def record_delivery(self, action_id: str, receipt: DeliveryReceipt) -> DeliveryReceipt:
-        if action_id != receipt.action_id:
-            raise DeliveryConflictError("receipt action id does not match path")
-        with self._lock:
-            if action_id not in self._actions:
-                raise ActionNotFoundError(action_id)
-            existing = self._receipts.get(action_id)
-            if existing is not None:
-                if existing != receipt:
-                    raise DeliveryConflictError("delivery receipt already recorded")
-                return existing
-            self._receipts[action_id] = receipt
-            return receipt
+        recorded = self.store.record_delivery(action_id, receipt)
+        self._storage_ready.set()
+        return recorded
 
     def _run_worker(self) -> None:
         while not self._stop.is_set():
@@ -231,50 +182,40 @@ class GatewayService:
                 try:
                     self.runner.start()
                 except RunnerUnavailableError:
-                    self._ready.clear()
                     self._stop.wait(self.settings.runner_retry_seconds)
                     continue
-            self._ready.set()
 
             try:
-                request_id = self._queue.get(timeout=0.1)
-            except queue.Empty:
+                record = self.store.claim_next(now=utc_now())
+                self._storage_ready.set()
+            except GatewayStorageError:
+                self._storage_ready.clear()
+                _log.error("DSH gateway storage is unavailable")
+                self._stop.wait(self.settings.runner_retry_seconds)
                 continue
-            try:
-                self._execute(request_id)
-            finally:
-                self._queue.task_done()
 
-    def _execute(self, request_id: str) -> None:
-        with self._lock:
-            record = self._records.get(request_id)
-            if record is None or record.status != RequestStatus.QUEUED:
-                return
-            now = utc_now()
-            if record.request.deadline_at <= now:
-                record.status = RequestStatus.EXPIRED
-                record.updated_at = now
-                return
-            record.status = RequestStatus.RUNNING
-            record.updated_at = now
-            request = record.request
+            if record is None:
+                self._wake.wait(timeout=0.1)
+                self._wake.clear()
+                continue
+            self._execute(record)
 
+    def _execute(self, record: StoredRequest) -> None:
+        request = record.request
         try:
             result = self.runner.run(
                 prompt_for(request),
-                session_id=session_id_for(request, self.settings.environment),
+                session_id=record.session_id,
             )
         except RunnerTimeoutError:
-            self._ready.clear()
             self._finish_failure(
-                request_id,
+                record.request_id,
                 ErrorDetail(code=ErrorCode.TIMEOUT, message="AI request timed out", retryable=True),
             )
             return
         except RunnerUnavailableError:
-            self._ready.clear()
             self._finish_failure(
-                request_id,
+                record.request_id,
                 ErrorDetail(
                     code=ErrorCode.DSH_UNAVAILABLE,
                     message="AI service is unavailable",
@@ -284,7 +225,7 @@ class GatewayService:
             return
         except RunnerEmptyResponseError:
             self._finish_failure(
-                request_id,
+                record.request_id,
                 ErrorDetail(
                     code=ErrorCode.EMPTY_RESPONSE,
                     message="AI service returned no reply",
@@ -294,7 +235,7 @@ class GatewayService:
             return
         except RunnerFailedError:
             self._finish_failure(
-                request_id,
+                record.request_id,
                 ErrorDetail(
                     code=ErrorCode.DSH_FAILED,
                     message="AI generation failed",
@@ -303,11 +244,10 @@ class GatewayService:
             )
             return
         except Exception:
-            _log.error("Unhandled DSH gateway worker failure request_id=%s", request_id)
-            self._ready.clear()
+            _log.error("Unhandled DSH gateway worker failure request_id=%s", record.request_id)
             self.runner.cancel_current()
             self._finish_failure(
-                request_id,
+                record.request_id,
                 ErrorDetail(
                     code=ErrorCode.INTERNAL_ERROR,
                     message="AI service failed internally",
@@ -316,37 +256,32 @@ class GatewayService:
             )
             return
 
-        with self._lock:
-            record = self._records[request_id]
-            if record.status == RequestStatus.CANCELLED:
-                return
-            now = utc_now()
-            if request.deadline_at <= now:
-                record.status = RequestStatus.EXPIRED
-                record.updated_at = now
-                return
-            action = ReplyAction(
-                action_id=f"act_{uuid.uuid4().hex}",
-                text=result.text,
-                reply_to_message_id=request.source_message_id,
-                expires_at=request.deadline_at,
+        action = ReplyAction(
+            action_id=f"act_{uuid.uuid4().hex}",
+            text=result.text,
+            reply_to_message_id=request.source_message_id,
+            expires_at=request.deadline_at,
+        )
+        try:
+            self.store.finish_success(record.request_id, action, now=utc_now())
+            self._storage_ready.set()
+        except GatewayStorageError:
+            self._storage_ready.clear()
+            _log.error(
+                "Failed to persist DSH gateway result request_id=%s",
+                record.request_id,
             )
-            record.status = RequestStatus.SUCCEEDED
-            record.action = action
-            record.updated_at = now
-            self._actions[action.action_id] = request_id
 
     def _finish_failure(self, request_id: str, error: ErrorDetail) -> None:
-        with self._lock:
-            record = self._records[request_id]
-            if record.status == RequestStatus.CANCELLED:
-                return
-            record.status = RequestStatus.FAILED
-            record.error = error
-            record.updated_at = utc_now()
+        try:
+            self.store.finish_failure(request_id, error, now=utc_now())
+            self._storage_ready.set()
+        except GatewayStorageError:
+            self._storage_ready.clear()
+            _log.error("Failed to persist DSH gateway failure request_id=%s", request_id)
 
     @staticmethod
-    def _accepted(record: _RequestRecord) -> RequestAccepted:
+    def _accepted(record: StoredRequest) -> RequestAccepted:
         return RequestAccepted(
             request_id=record.request_id,
             status=record.status,
@@ -354,7 +289,7 @@ class GatewayService:
         )
 
     @staticmethod
-    def _view(record: _RequestRecord) -> RequestView:
+    def _view(record: StoredRequest) -> RequestView:
         return RequestView(
             request_id=record.request_id,
             status=record.status,
@@ -363,3 +298,17 @@ class GatewayService:
             action=record.action,
             error=record.error,
         )
+
+
+__all__ = [
+    "ActionNotFoundError",
+    "DeliveryConflictError",
+    "GatewayService",
+    "GatewayStorageError",
+    "IdempotencyConflictError",
+    "QueueCapacityError",
+    "RequestNotFoundError",
+    "prompt_for",
+    "request_fingerprint",
+    "session_id_for",
+]
