@@ -66,3 +66,38 @@ python -m services.dsh_gateway
 ```
 
 服务默认只监听 `127.0.0.1:8765`，使用一个 Uvicorn worker。不要通过增加 worker 数量扩容；一期的 DSH SDK 生命周期、SQLite 队列认领和单并发执行由当前服务进程独占。
+
+## QQBot 接入配置
+
+QQBot 与 gateway 必须使用同一个令牌环境变量，但令牌值不得写入 `config.json`。推荐的 QQBot 配置为：
+
+```json
+{
+  "ai": {
+    "enabled": true,
+    "backend": "dsh",
+    "dsh_gateway_url": "http://127.0.0.1:8765",
+    "dsh_gateway_token_env": "NYAR_DSH_GATEWAY_TOKEN",
+    "dsh_bot_id": "nyar-qqbot",
+    "dsh_poll_interval_seconds": 0.25,
+    "dsh_http_timeout_seconds": 10,
+    "timeout_seconds": 300,
+    "trigger_keywords": ["奈亚子"],
+    "proactive_reply_enabled": false
+  }
+}
+```
+
+- `dsh_gateway_url` 只允许无路径、查询参数和片段的 HTTP loopback 地址；客户端不会继承系统 HTTP 代理。
+- `timeout_seconds` 是从提交到得到最终动作的总等待时间；超时或 QQBot 任务取消时，客户端会请求 gateway 取消任务。
+- 原有 `.ai` 开关、私聊、群聊 `@` 与群聊关键词触发规则继续生效；一期 DSH 模式不启用主动发言。
+- 客户端会再次校验 `reply_to_message_id` 等于原始 QQ 消息 ID，然后发送引用回复。发送成功记录 `sent`；发送结果不确定记录 `uncertain`。
+- DSH 错误只按稳定错误码映射到已有安全回复模板，不把远端错误正文或内部异常发送到 QQ。
+
+可先运行不依赖真实模型和 QQ 凭据的客户端联调检查，它会启动真实 loopback HTTP 服务并覆盖提交、轮询、固定回复目标与投递回执：
+
+```powershell
+.\.venv\Scripts\python.exe tools\smoke_dsh_qqbot_client.py
+```
+
+随后用 `tools/smoke_dsh_gateway.py` 验证 gateway、DSH SDK 与实际模型链路。两项通过后，再进入真实 QQ 账号灰度。

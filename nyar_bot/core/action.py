@@ -24,10 +24,15 @@ class Action:
 
     image_path: str = ""
     image_url: str = ""
+    delivery_action_id: str = ""
 
     @staticmethod
-    def reply_text(content: str) -> "Action":
-        return Action(type="reply_text", content=content)
+    def reply_text(content: str, *, delivery_action_id: str = "") -> "Action":
+        return Action(
+            type="reply_text",
+            content=content,
+            delivery_action_id=delivery_action_id,
+        )
 
     @staticmethod
     def send_text(

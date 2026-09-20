@@ -1,10 +1,15 @@
 import asyncio
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from nyar_bot.ai.chat_service import build_ai_reply_action
+from nyar_bot.ai.dsh_gateway_client import (
+    DshGatewayReply,
+    DshGatewayUnavailableError,
+)
 from nyar_bot.ai.knowledge_rag import KnowledgeCitation
 from nyar_bot.ai.llama_cpp_client import ChatMessage, LlamaCppError
 from nyar_bot.ai.memory import SensoryMemoryStore, ShortTermMemoryStore
@@ -290,6 +295,70 @@ class AiChatServiceTest(unittest.TestCase):
         action = asyncio.run(build_ai_reply_action(make_context(), services))
 
         self.assertIn("没有返回", action.content)
+
+    def test_dsh_backend_returns_delivery_bound_reply_action(self):
+        gateway = Mock()
+        gateway.generate_reply = AsyncMock(
+            return_value=DshGatewayReply(
+                request_id="req_001",
+                action_id="act_001",
+                text="DSH 回复",
+                reply_to_message_id="message-1",
+                expires_at=datetime.now(timezone.utc) + timedelta(minutes=1),
+            )
+        )
+        recorder = Mock()
+        recorder.get_display_name_info.return_value = {"display_name": "测试昵称"}
+        services = CommandServices(
+            message_recorder=recorder,
+            reply_templates=self.reply_templates,
+            ai_config=AiConfig(enabled=True, backend="dsh"),
+            dsh_gateway_client=gateway,
+        )
+
+        action = asyncio.run(build_ai_reply_action(make_context(), services))
+
+        self.assertEqual(action.content, "DSH 回复")
+        self.assertEqual(action.delivery_action_id, "act_001")
+        gateway.generate_reply.assert_awaited_once_with(
+            make_context(),
+            display_name="测试昵称",
+        )
+
+    def test_dsh_backend_maps_unavailable_gateway_to_safe_reply(self):
+        gateway = Mock()
+        gateway.generate_reply = AsyncMock(
+            side_effect=DshGatewayUnavailableError("gateway unavailable")
+        )
+        services = CommandServices(
+            reply_templates=self.reply_templates,
+            ai_config=AiConfig(enabled=True, backend="dsh"),
+            dsh_gateway_client=gateway,
+        )
+
+        action = asyncio.run(build_ai_reply_action(make_context(), services))
+
+        self.assertIn("暂时不可用", action.content)
+
+    def test_dsh_backend_never_generates_proactive_reply(self):
+        gateway = Mock()
+        gateway.generate_reply = AsyncMock()
+        services = CommandServices(
+            reply_templates=self.reply_templates,
+            ai_config=AiConfig(enabled=True, backend="dsh"),
+            dsh_gateway_client=gateway,
+        )
+
+        action = asyncio.run(
+            build_ai_reply_action(
+                make_context(),
+                services,
+                rag_request_kind="proactive",
+            )
+        )
+
+        self.assertEqual(action.type, "none")
+        gateway.generate_reply.assert_not_awaited()
 
     def test_runtime_appends_program_generated_citations_to_reply(self):
         client = FakeAiClient(reply="根据资料，侦查需要检定。")

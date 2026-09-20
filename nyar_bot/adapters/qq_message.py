@@ -1,5 +1,6 @@
 import base64
-from collections.abc import Callable
+import inspect
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from botpy.message import C2CMessage, GroupMessage
@@ -272,7 +273,12 @@ async def execute_actions(
     api,
     context: MessageContext,
     actions: list[Action],
-    on_sent: Callable[[Action, TargetType, str], None] | None = None,
+    on_sent: Callable[[Action, TargetType, str], Awaitable[None] | None] | None = None,
+    on_failed: Callable[
+        [Action, TargetType, str, Exception],
+        Awaitable[None] | None,
+    ]
+    | None = None,
 ) -> None:
     """按顺序将业务动作转换为 QQ API 调用。"""
     reply_sequence = 1
@@ -282,16 +288,30 @@ async def execute_actions(
             continue
 
         if action.type == "reply_text":
-            await _send_text(
-                api=api,
-                target_type=context.chat_type,
-                target_id=context.chat_id,
-                content=action.content,
-                reply_message_id=context.message_id,
-                reply_sequence=reply_sequence,
+            try:
+                await _send_text(
+                    api=api,
+                    target_type=context.chat_type,
+                    target_id=context.chat_id,
+                    content=action.content,
+                    reply_message_id=context.message_id,
+                    reply_sequence=reply_sequence,
+                )
+            except Exception as error:
+                await _call_action_callback(
+                    on_failed,
+                    action,
+                    context.chat_type,
+                    context.chat_id,
+                    error,
+                )
+                raise
+            await _call_action_callback(
+                on_sent,
+                action,
+                context.chat_type,
+                context.chat_id,
             )
-            if on_sent is not None:
-                on_sent(action, context.chat_type, context.chat_id)
             # 同一来源消息的多次回复必须使用不同序号，否则 QQ 会判定重复。
             reply_sequence += 1
             continue
@@ -300,34 +320,65 @@ async def execute_actions(
             if not action.target_type:
                 raise ActionExecutionError("主动文字动作缺少目标类型")
 
-            await _send_text(
-                api=api,
-                target_type=action.target_type,
-                target_id=action.target_id,
-                content=action.content,
+            try:
+                await _send_text(
+                    api=api,
+                    target_type=action.target_type,
+                    target_id=action.target_id,
+                    content=action.content,
+                )
+            except Exception as error:
+                await _call_action_callback(
+                    on_failed,
+                    action,
+                    action.target_type,
+                    action.target_id,
+                    error,
+                )
+                raise
+            await _call_action_callback(
+                on_sent,
+                action,
+                action.target_type,
+                action.target_id,
             )
-            if on_sent is not None:
-                on_sent(action, action.target_type, action.target_id)
             continue
 
         if action.type == "send_image":
             is_active_send = bool(action.target_type)
             target_type = action.target_type or context.chat_type
             target_id = action.target_id if is_active_send else context.chat_id
-            await _send_image(
-                api=api,
-                target_type=target_type,
-                target_id=target_id,
-                image_url=action.image_url,
-                image_path=action.image_path,
-                content=action.content,
-                reply_message_id="" if is_active_send else context.message_id,
-                reply_sequence=reply_sequence,
-            )
-            if on_sent is not None:
-                on_sent(action, target_type, target_id)
+            try:
+                await _send_image(
+                    api=api,
+                    target_type=target_type,
+                    target_id=target_id,
+                    image_url=action.image_url,
+                    image_path=action.image_path,
+                    content=action.content,
+                    reply_message_id="" if is_active_send else context.message_id,
+                    reply_sequence=reply_sequence,
+                )
+            except Exception as error:
+                await _call_action_callback(
+                    on_failed,
+                    action,
+                    target_type,
+                    target_id,
+                    error,
+                )
+                raise
+            await _call_action_callback(on_sent, action, target_type, target_id)
             if not is_active_send:
                 reply_sequence += 1
             continue
 
         raise ActionExecutionError(f"尚未实现的动作类型：{action.type}")
+
+
+async def _call_action_callback(callback, *args) -> None:
+    if callback is None:
+        return
+    result = callback(*args)
+    if inspect.isawaitable(result):
+        await result

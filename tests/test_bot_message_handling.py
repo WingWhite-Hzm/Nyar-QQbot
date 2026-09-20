@@ -1,11 +1,14 @@
 import asyncio
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock, patch
 
+from nyar_bot.adapters.qq_message import TextSendError
 from nyar_bot.ai.chat_state import AiChatStateStore, AiChatTrigger
+from nyar_bot.ai.dsh_gateway_client import DshGatewayReply
 from nyar_bot.ai.proactive import AiProactiveGroupTracker
 from nyar_bot.bot import NyarClient, build_command_event_summary
 from nyar_bot.config import AiConfig
@@ -308,6 +311,87 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
                 identity=ANY,
             )
             client.ai_sensory_memory.append_event.assert_not_called()
+
+    async def test_dsh_reply_is_sent_to_original_message_and_receipted(self):
+        client = self.make_client()
+        with tempfile.TemporaryDirectory() as temp_directory:
+            state_store = AiChatStateStore(Path(temp_directory) / "state.json")
+            context = make_group_context(
+                "message-dsh-1",
+                content="奈亚子在吗",
+                is_at=True,
+            )
+            state_store.set_enabled(context, True)
+            gateway = Mock()
+            gateway.generate_reply = AsyncMock(
+                return_value=DshGatewayReply(
+                    request_id="req_001",
+                    action_id="act_001",
+                    text="DSH 生成回复",
+                    reply_to_message_id=context.message_id,
+                    expires_at=datetime.now(timezone.utc) + timedelta(minutes=1),
+                )
+            )
+            gateway.record_delivery = AsyncMock()
+            client.ai_config = AiConfig(enabled=True, backend="dsh")
+            client.command_services = CommandServices(
+                message_recorder=client.message_recorder,
+                ai_config=client.ai_config,
+                ai_chat_state_store=state_store,
+                ai_chat_trigger=AiChatTrigger(state_store, keywords=("奈亚子",)),
+                dsh_gateway_client=gateway,
+            )
+            client.ai_sensory_memory = Mock()
+            api = AsyncMock()
+
+            await client._handle_message(api, context)
+
+        api.post_group_message.assert_awaited_once_with(
+            group_openid="group-1",
+            msg_type=0,
+            content="DSH 生成回复",
+            msg_id="message-dsh-1",
+            msg_seq=1,
+        )
+        gateway.record_delivery.assert_awaited_once_with(
+            "act_001",
+            status="sent",
+            error_code=None,
+            error_message=None,
+        )
+
+    async def test_dsh_send_failure_records_uncertain_delivery(self):
+        client = self.make_client()
+        gateway = Mock()
+        gateway.record_delivery = AsyncMock()
+        client.command_services.dsh_gateway_client = gateway
+        api = AsyncMock()
+        api.post_group_message.return_value = None
+        action = Action.reply_text("DSH 回复", delivery_action_id="act_001")
+
+        with self.assertRaises(TextSendError):
+            await client._execute_actions(
+                api,
+                make_group_context("message-dsh-1", is_at=True),
+                [action],
+            )
+
+        gateway.record_delivery.assert_awaited_once_with(
+            "act_001",
+            status="uncertain",
+            error_code="qq_TextSendError",
+            error_message="QQ delivery outcome is uncertain",
+        )
+
+    def test_dsh_backend_disables_proactive_group_tracker(self):
+        client = self.make_client()
+        client.ai_config = AiConfig(
+            enabled=True,
+            backend="dsh",
+            proactive_reply_enabled=True,
+        )
+
+        self.assertIsNone(client._build_ai_proactive_group_tracker())
 
     async def test_proactive_reply_runs_once_only_after_new_group_message(self):
         class FakeRuntime:

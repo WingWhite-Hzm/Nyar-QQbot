@@ -40,6 +40,11 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.qq_http_timeout_seconds, 30)
         self.assertFalse(config.ai.enabled)
         self.assertEqual(config.ai.backend, "llama_cpp")
+        self.assertEqual(config.ai.dsh_gateway_url, "http://127.0.0.1:8765")
+        self.assertEqual(config.ai.dsh_gateway_token_env, "NYAR_DSH_GATEWAY_TOKEN")
+        self.assertEqual(config.ai.dsh_bot_id, "nyar-qqbot")
+        self.assertEqual(config.ai.dsh_poll_interval_seconds, 0.25)
+        self.assertEqual(config.ai.dsh_http_timeout_seconds, 10.0)
         self.assertEqual(config.ai.base_url, "http://127.0.0.1:8080/v1")
         self.assertEqual(config.ai.model, "qwen3-8b-q4_k_m")
         self.assertEqual(config.ai.api_key, "")
@@ -430,6 +435,35 @@ class ConfigTest(unittest.TestCase):
         ai_config = load_ai_config(self.settings_path)
 
         self.assertEqual(ai_config.top_p, 0.95)
+        self.assertIsNone(ai_config.top_k)
+        self.assertIsNone(ai_config.min_p)
+        self.assertIsNone(ai_config.repeat_penalty)
+
+    def test_loads_dsh_gateway_client_settings(self):
+        self.write_json(
+            self.settings_path,
+            {
+                "admin_openid": "admin-1",
+                "ai": {
+                    "enabled": True,
+                    "backend": "dsh",
+                    "dsh_gateway_url": "http://localhost:9876",
+                    "dsh_gateway_token_env": "TEST_GATEWAY_TOKEN",
+                    "dsh_bot_id": "nyar-test",
+                    "dsh_poll_interval_seconds": 0.1,
+                    "dsh_http_timeout_seconds": 3,
+                },
+            },
+        )
+
+        ai_config = load_ai_config(self.settings_path)
+
+        self.assertEqual(ai_config.backend, "dsh")
+        self.assertEqual(ai_config.dsh_gateway_url, "http://localhost:9876")
+        self.assertEqual(ai_config.dsh_gateway_token_env, "TEST_GATEWAY_TOKEN")
+        self.assertEqual(ai_config.dsh_bot_id, "nyar-test")
+        self.assertEqual(ai_config.dsh_poll_interval_seconds, 0.1)
+        self.assertEqual(ai_config.dsh_http_timeout_seconds, 3.0)
         self.assertIsNone(ai_config.top_k)
         self.assertIsNone(ai_config.min_p)
         self.assertIsNone(ai_config.repeat_penalty)

@@ -107,6 +107,38 @@ class ActionExecutionTest(unittest.IsolatedAsyncioTestCase):
 
         on_sent.assert_not_called()
 
+    async def test_async_sent_callback_is_awaited(self):
+        api = AsyncMock()
+        on_sent = AsyncMock()
+        action = Action.reply_text("回复内容", delivery_action_id="act_001")
+
+        await execute_actions(
+            api,
+            make_context("group"),
+            [action],
+            on_sent=on_sent,
+        )
+
+        on_sent.assert_awaited_once_with(action, "group", "group-1")
+
+    async def test_failed_callback_receives_uncertain_send_error(self):
+        api = AsyncMock()
+        api.post_group_message.return_value = None
+        on_failed = AsyncMock()
+        action = Action.reply_text("回复内容", delivery_action_id="act_001")
+
+        with self.assertRaises(TextSendError):
+            await execute_actions(
+                api,
+                make_context("group"),
+                [action],
+                on_failed=on_failed,
+            )
+
+        callback_args = on_failed.await_args.args
+        self.assertEqual(callback_args[:3], (action, "group", "group-1"))
+        self.assertIsInstance(callback_args[3], TextSendError)
+
     async def test_reply_image_uploads_group_url_then_sends_media(self):
         api = AsyncMock()
         media = {"file_uuid": "file-1", "file_info": "info", "ttl": 3600}

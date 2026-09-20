@@ -14,6 +14,11 @@ class AiConfig:
 
     enabled: bool = False
     backend: str = "llama_cpp"
+    dsh_gateway_url: str = "http://127.0.0.1:8765"
+    dsh_gateway_token_env: str = "NYAR_DSH_GATEWAY_TOKEN"
+    dsh_bot_id: str = "nyar-qqbot"
+    dsh_poll_interval_seconds: float = 0.25
+    dsh_http_timeout_seconds: float = 10.0
     base_url: str = "http://127.0.0.1:8080/v1"
     model: str = "qwen3-8b-q4_k_m"
     api_key: str = ""
@@ -366,7 +371,7 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
         raw_ai_config,
         "backend",
         defaults.backend,
-        {"llama_cpp", "api"},
+        {"llama_cpp", "api", "dsh"},
         source,
     )
     # llama.cpp 支持 top_k/min_p/repeat_penalty；外部 API 默认只发送更通用的 top_p，
@@ -376,6 +381,36 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
     return AiConfig(
         enabled=_optional_bool(raw_ai_config, "enabled", defaults.enabled, source),
         backend=backend,
+        dsh_gateway_url=_optional_string(
+            raw_ai_config,
+            "dsh_gateway_url",
+            defaults.dsh_gateway_url,
+            source,
+        ),
+        dsh_gateway_token_env=_optional_string(
+            raw_ai_config,
+            "dsh_gateway_token_env",
+            defaults.dsh_gateway_token_env,
+            source,
+        ),
+        dsh_bot_id=_optional_string(
+            raw_ai_config,
+            "dsh_bot_id",
+            defaults.dsh_bot_id,
+            source,
+        ),
+        dsh_poll_interval_seconds=_optional_positive_number(
+            raw_ai_config,
+            "dsh_poll_interval_seconds",
+            defaults.dsh_poll_interval_seconds,
+            source,
+        ),
+        dsh_http_timeout_seconds=_optional_positive_number(
+            raw_ai_config,
+            "dsh_http_timeout_seconds",
+            defaults.dsh_http_timeout_seconds,
+            source,
+        ),
         base_url=_optional_string(raw_ai_config, "base_url", defaults.base_url, source),
         model=_optional_string(raw_ai_config, "model", defaults.model, source),
         api_key=_optional_string(

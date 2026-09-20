@@ -24,6 +24,7 @@ from nyar_bot.ai.memory import (
 )
 from nyar_bot.ai.chat_service import build_ai_reply_action
 from nyar_bot.ai.chat_state import AiChatStateStore, AiChatTrigger, is_command_message
+from nyar_bot.ai.dsh_gateway_client import DshGatewayClient
 from nyar_bot.ai.long_term_memory import (
     LongTermMemoryCandidateReviewer,
     LongTermMemoryCompactor,
@@ -98,6 +99,7 @@ class NyarClient(botpy.Client):
         ai_task_manager = self._build_ai_task_manager()
         ai_chat_state_store = self._build_ai_chat_state_store()
         ai_chat_trigger = self._build_ai_chat_trigger(ai_chat_state_store)
+        dsh_gateway_client = self._build_dsh_gateway_client()
         self.ai_proactive_group_tracker = self._build_ai_proactive_group_tracker()
         self.ai_group_apis = {}
         self.ai_memory_maintenance = self._build_memory_maintenance()
@@ -115,6 +117,7 @@ class NyarClient(botpy.Client):
             ai_task_manager=ai_task_manager,
             ai_chat_state_store=ai_chat_state_store,
             ai_chat_trigger=ai_chat_trigger,
+            dsh_gateway_client=dsh_gateway_client,
         )
 
     async def _bot_login(self, token):
@@ -291,9 +294,18 @@ class NyarClient(botpy.Client):
         )
 
     def _build_ai_proactive_group_tracker(self) -> AiProactiveGroupTracker | None:
-        if not self.ai_config.enabled or not self.ai_config.proactive_reply_enabled:
+        if (
+            not self.ai_config.enabled
+            or self.ai_config.backend == "dsh"
+            or not self.ai_config.proactive_reply_enabled
+        ):
             return None
         return AiProactiveGroupTracker()
+
+    def _build_dsh_gateway_client(self) -> DshGatewayClient | None:
+        if not self.ai_config.enabled or self.ai_config.backend != "dsh":
+            return None
+        return DshGatewayClient.from_ai_config(self.ai_config)
 
     async def _build_ai_chat_actions(self, context: MessageContext) -> list[Action]:
         trigger = self.command_services.ai_chat_trigger
@@ -402,17 +414,56 @@ class NyarClient(botpy.Client):
         actions: list[Action],
     ) -> None:
         """执行动作，并在每条消息确认发送后写入目标聊天域的回放。"""
+        async def on_sent(action: Action, target_type: TargetType, target_id: str) -> None:
+            self._record_replay_reply(context, action, target_type, target_id)
+            await self._record_dsh_delivery(action, status="sent")
+
+        async def on_failed(
+            action: Action,
+            _target_type: TargetType,
+            _target_id: str,
+            error: Exception,
+        ) -> None:
+            await self._record_dsh_delivery(
+                action,
+                status="uncertain",
+                error_code=f"qq_{type(error).__name__}"[:128],
+                error_message="QQ delivery outcome is uncertain",
+            )
+
         await execute_actions(
             api,
             context,
             actions,
-            on_sent=lambda action, target_type, target_id: self._record_replay_reply(
-                context,
-                action,
-                target_type,
-                target_id,
-            ),
+            on_sent=on_sent,
+            on_failed=on_failed,
         )
+
+    async def _record_dsh_delivery(
+        self,
+        action: Action,
+        *,
+        status: str,
+        error_code: str | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        action_id = action.delivery_action_id.strip()
+        client = self.command_services.dsh_gateway_client
+        if not action_id or client is None:
+            return
+        try:
+            await client.record_delivery(
+                action_id,
+                status=status,
+                error_code=error_code,
+                error_message=error_message,
+            )
+        except Exception as error:
+            _log.warning(
+                "DSH 投递回执写入失败：action_id=%s error_type=%s",
+                action_id,
+                type(error).__name__,
+            )
 
     def _record_replay_reply(
         self,

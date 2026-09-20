@@ -1,5 +1,14 @@
 import logging
 
+from nyar_bot.ai.dsh_gateway_client import (
+    DshGatewayClient,
+    DshGatewayConfigurationError,
+    DshGatewayError,
+    DshGatewayProtocolError,
+    DshGatewayRequestError,
+    DshGatewayTimeoutError,
+    DshGatewayUnavailableError,
+)
 from nyar_bot.ai.runtime import (
     AiChatFailedError,
     AiChatTimeoutError,
@@ -11,7 +20,7 @@ from nyar_bot.ai.runtime import (
     AiServerUnavailableError,
 )
 from nyar_bot.ai.task_state import AiTaskBusyError
-from nyar_bot.ai.rag_rollout import RAG_REQUEST_AUTOMATIC
+from nyar_bot.ai.rag_rollout import RAG_REQUEST_AUTOMATIC, RAG_REQUEST_PROACTIVE
 from nyar_bot.core.action import Action
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.services import CommandServices
@@ -39,6 +48,15 @@ async def build_ai_reply_action(
     if not prompt:
         return Action.none()
 
+    if services.ai_config.backend == "dsh":
+        if rag_request_kind == RAG_REQUEST_PROACTIVE:
+            return Action.none()
+        return await _build_dsh_reply_action(
+            context,
+            services,
+            suppress_errors=suppress_errors,
+        )
+
     runtime = _runtime_from_services(services)
     try:
         result = await _chat_with_task_status_async(
@@ -60,6 +78,77 @@ async def build_ai_reply_action(
         return _runtime_error_action(error, services)
 
     return Action.reply_text(result.reply)
+
+
+async def _build_dsh_reply_action(
+    context: MessageContext,
+    services: CommandServices,
+    *,
+    suppress_errors: bool,
+) -> Action:
+    client = services.dsh_gateway_client
+    if client is None:
+        client = DshGatewayClient.from_ai_config(services.ai_config)
+    try:
+        result = await client.generate_reply(
+            context,
+            display_name=_display_name(context, services),
+        )
+    except DshGatewayError as error:
+        if suppress_errors:
+            _log.warning("DSH gateway 回复被静默跳过：%s", error)
+            return Action.none()
+        return _dsh_error_action(error, services)
+    return Action.reply_text(
+        result.text,
+        delivery_action_id=result.action_id,
+    )
+
+
+def _display_name(context: MessageContext, services: CommandServices) -> str:
+    recorder = services.message_recorder
+    if recorder is None:
+        return ""
+    try:
+        info = recorder.get_display_name_info(context)
+    except Exception:
+        return ""
+    if not isinstance(info, dict):
+        return ""
+    return str(info.get("display_name", "")).strip()
+
+
+def _dsh_error_action(error: DshGatewayError, services: CommandServices) -> Action:
+    if isinstance(error, DshGatewayTimeoutError):
+        return Action.reply_text(
+            services.reply_templates.render(
+                "ai.timeout",
+                timeout_seconds=int(services.ai_config.timeout_seconds),
+                error=error,
+            )
+        )
+    if isinstance(error, (DshGatewayConfigurationError, DshGatewayUnavailableError)):
+        return Action.reply_text(
+            services.reply_templates.render("ai.server_unavailable", error=error)
+        )
+    if isinstance(error, DshGatewayRequestError):
+        if error.code in {
+            "not_ready",
+            "queue_full",
+            "dsh_unavailable",
+            "storage_unavailable",
+            "http_502",
+            "http_503",
+            "http_504",
+        }:
+            return Action.reply_text(
+                services.reply_templates.render("ai.server_unavailable", error=error)
+            )
+        if error.code == "empty_response":
+            return Action.reply_text(services.reply_templates.render("ai.empty_reply"))
+    if isinstance(error, DshGatewayProtocolError):
+        _log.warning("DSH gateway 协议校验失败：%s", error)
+    return Action.reply_text(services.reply_templates.render("ai.failed", error=error))
 
 
 def _runtime_from_services(services: CommandServices) -> AiRuntime:
