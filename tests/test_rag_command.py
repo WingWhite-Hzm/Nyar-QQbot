@@ -90,6 +90,17 @@ class RagCommandTest(unittest.TestCase):
 
         self.assertIn("外部模型", actions[0].content)
 
+    def test_dsh_backend_never_uses_legacy_file_rag(self):
+        services, runtime = self.make_services(
+            backend="dsh",
+            rag_allow_external_api=True,
+        )
+
+        actions = handle_rag_command(make_context(".rag 追逐规则"), services)
+
+        self.assertIn("尚未启用", actions[0].content)
+        self.assertEqual(runtime.calls, [])
+
     def test_explicit_mode_sends_only_query_with_explicit_policy(self):
         services, runtime = self.make_services()
 

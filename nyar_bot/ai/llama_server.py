@@ -54,7 +54,7 @@ class LlamaServerManager:
         if not self.config.enabled:
             return
         if self.config.backend != "llama_cpp":
-            _log.info("AI 使用外部模型 API，跳过 llama-server 自动启动")
+            _log.info("AI 后端不使用本地 llama.cpp，跳过 llama-server 自动启动")
             return
 
         if not self.config.auto_start_server:

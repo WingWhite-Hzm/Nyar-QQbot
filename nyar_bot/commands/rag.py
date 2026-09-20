@@ -25,6 +25,8 @@ def handle_rag_command(
     config = services.ai_config
     if not config.enabled:
         return [Action.reply_text(services.reply_templates.render("ai.disabled"))]
+    if config.backend == "dsh":
+        return [Action.reply_text(services.reply_templates.render("rag.disabled"))]
     if not config.rag_enabled or config.rag_prompt_chars <= 0:
         return [Action.reply_text(services.reply_templates.render("rag.disabled"))]
     if config.rag_activation_mode not in {"explicit", "auto"}:

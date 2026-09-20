@@ -92,7 +92,7 @@ class NyarClient(botpy.Client):
         self.ai_config = ai_config or AiConfig()
         self.message_recorder = message_recorder or MessageRecorder()
         self.deduplicator = deduplicator or MessageDeduplicator()
-        self.ai_task_lock = RLock()
+        self.ai_task_lock = RLock() if self._uses_legacy_ai_pipeline() else None
         self.ai_sensory_memory = self._build_sensory_memory()
         self.ai_short_term_memory = self._build_short_term_memory()
         ai_runtime = self._build_ai_runtime()
@@ -169,8 +169,9 @@ class NyarClient(botpy.Client):
             self._remember_group_api(api, context)
             self._mark_ai_proactive_group_activity(context)
             self.message_recorder.record(context)
-            memory_identity = self._memory_identity(context)
-            self._record_ai_sensory_memory(context, memory_identity)
+            if not self._is_dsh_backend():
+                memory_identity = self._memory_identity(context)
+                self._record_ai_sensory_memory(context, memory_identity)
         except Exception as error:
             _log.exception("消息准备阶段失败")
             await self._send_failure_reply(
@@ -216,7 +217,12 @@ class NyarClient(botpy.Client):
             )
             return
 
-        self._record_ai_command_event_memory(context, actions, self._memory_identity(context))
+        if not self._is_dsh_backend():
+            self._record_ai_command_event_memory(
+                context,
+                actions,
+                self._memory_identity(context),
+            )
 
     async def _send_failure_reply(
         self,
@@ -252,17 +258,17 @@ class NyarClient(botpy.Client):
             _log.exception("错误提示发送失败，无法继续向当前会话回复")
 
     def _build_sensory_memory(self) -> SensoryMemoryStore | None:
-        if not self.ai_config.enabled:
+        if not self._uses_legacy_ai_pipeline():
             return None
         return build_sensory_memory_store(self.ai_config)
 
     def _build_short_term_memory(self) -> ShortTermMemoryStore | None:
-        if not self.ai_config.enabled:
+        if not self._uses_legacy_ai_pipeline():
             return None
         return build_short_term_memory_store(self.ai_config)
 
     def _build_ai_runtime(self) -> AiRuntime | None:
-        if not self.ai_config.enabled:
+        if not self._uses_legacy_ai_pipeline():
             return None
         return AiRuntime(
             config=self.ai_config,
@@ -273,9 +279,15 @@ class NyarClient(botpy.Client):
         )
 
     def _build_ai_task_manager(self) -> AiTaskManager | None:
-        if not self.ai_config.enabled:
+        if not self._uses_legacy_ai_pipeline():
             return None
         return AiTaskManager()
+
+    def _uses_legacy_ai_pipeline(self) -> bool:
+        return self.ai_config.enabled and not self._is_dsh_backend()
+
+    def _is_dsh_backend(self) -> bool:
+        return self.ai_config.backend == "dsh"
 
     def _build_ai_chat_state_store(self) -> AiChatStateStore | None:
         if not self.ai_config.enabled:
@@ -322,7 +334,11 @@ class NyarClient(botpy.Client):
         return [action]
 
     def _remember_group_api(self, api, context: MessageContext) -> None:
-        if not context.is_group_chat():
+        if (
+            self._is_dsh_backend()
+            or self.ai_proactive_group_tracker is None
+            or not context.is_group_chat()
+        ):
             return
         group_id = context.group_id or context.chat_id
         if group_id:
@@ -346,7 +362,7 @@ class NyarClient(botpy.Client):
             tracker.mark_replied(group_id, context.message_id)
 
     def _start_ai_proactive_replies(self) -> None:
-        if self.ai_proactive_group_tracker is None:
+        if self._is_dsh_backend() or self.ai_proactive_group_tracker is None:
             return
         task = self.ai_proactive_reply_task
         if task is not None and not task.done():
@@ -356,6 +372,8 @@ class NyarClient(botpy.Client):
         )
 
     async def _run_ai_proactive_replies(self) -> None:
+        if self._is_dsh_backend():
+            return
         while True:
             await asyncio.sleep(self.ai_config.proactive_reply_interval_seconds)
             await self._run_ai_proactive_reply_once()
@@ -500,7 +518,10 @@ class NyarClient(botpy.Client):
             _log.warning("机器人回复写入回放失败：%s", error)
 
     def _build_memory_maintenance(self) -> MemoryMaintenanceService | None:
-        if not self.ai_config.enabled or not self.ai_config.memory_maintenance_enabled:
+        if (
+            not self._uses_legacy_ai_pipeline()
+            or not self.ai_config.memory_maintenance_enabled
+        ):
             return None
         if self.ai_sensory_memory is None or self.ai_short_term_memory is None:
             return None
@@ -617,6 +638,8 @@ class NyarClient(botpy.Client):
         )
 
     def _start_memory_maintenance(self) -> None:
+        if self._is_dsh_backend():
+            return
         maintenance = self.ai_memory_maintenance
         if maintenance is None:
             return
@@ -628,6 +651,8 @@ class NyarClient(botpy.Client):
         )
 
     def _mark_memory_activity(self) -> None:
+        if self._is_dsh_backend():
+            return
         maintenance = self.ai_memory_maintenance
         if maintenance is not None:
             maintenance.mark_activity()
@@ -673,7 +698,7 @@ class NyarClient(botpy.Client):
         identity: MemoryIdentity,
     ) -> None:
         """AI 启用时记录感觉记忆；写入失败不影响骰娘主流程。"""
-        if self.ai_sensory_memory is None:
+        if self._is_dsh_backend() or self.ai_sensory_memory is None:
             return
         if _command_name(context.clean_content) == "ai":
             # .ai 的问答上下文由短时记忆保存，感觉记忆不重复记录命令文本。
@@ -699,7 +724,7 @@ class NyarClient(botpy.Client):
         identity: MemoryIdentity,
     ) -> None:
         """把命令执行结果摘要写入感觉记忆，供后续 AI 理解刚发生的事。"""
-        if self.ai_sensory_memory is None:
+        if self._is_dsh_backend() or self.ai_sensory_memory is None:
             return
         if not self._should_collect_ai_memory(context):
             return
@@ -715,6 +740,8 @@ class NyarClient(botpy.Client):
 
     def _should_collect_ai_memory(self, context: MessageContext) -> bool:
         """AI 域开关关闭时不采集 AI 记忆；维护工具仍可读取已有数据。"""
+        if self._is_dsh_backend():
+            return False
         if not self.ai_config.memory_collect_only_when_chat_enabled:
             return True
         return self._is_ai_chat_enabled(context)

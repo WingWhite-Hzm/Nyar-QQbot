@@ -359,6 +359,7 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
             error_code=None,
             error_message=None,
         )
+        client.message_recorder.get_display_name_info.assert_called_once_with(context)
 
     async def test_dsh_send_failure_records_uncertain_delivery(self):
         client = self.make_client()

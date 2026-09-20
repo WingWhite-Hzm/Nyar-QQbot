@@ -101,3 +101,15 @@ QQBot 与 gateway 必须使用同一个令牌环境变量，但令牌值不得�
 ```
 
 随后用 `tools/smoke_dsh_gateway.py` 验证 gateway、DSH SDK 与实际模型链路。两项通过后，再进入真实 QQ 账号灰度。
+
+## DSH 模式与旧 AI 链路隔离
+
+当 `ai.enabled=true` 且 `ai.backend="dsh"` 时，QQBot 只保留接入 DSH 必需的能力：
+
+- 保留 `.ai` 的聊天域开关、私聊/群聊触发判断、业务消息记录、回复回放和投递回执。
+- 不构造旧 `AiRuntime`、`AiTaskManager`、任务锁、感觉记忆、短时记忆、长时记忆仓储或记忆维护服务。
+- 不启动旧记忆维护和群聊主动回复任务，不缓存用于主动回复的 QQ 群 API 对象。
+- 不探测或启动 llama.cpp；`auto_start_server` 等旧后端配置在 DSH 模式下不产生运行时副作用。
+- `.rag` 属于 QQBot 旧文件检索入口，在 DSH 模式下固定返回未启用，不读取或外发旧 RAG 数据。
+
+这些限制由后端类型强制执行；即使旧记忆、主动回复或 RAG 配置仍为 `true`，也不能重新开启旧链路。DSH gateway 的会话与请求状态继续只写入它自己的 SQLite 数据库。
