@@ -4,6 +4,8 @@
 
 本文用于把已通过自动化测试的 DSH 链路接入真实 QQ 账号。整个过程保持 gateway 只监听本机回环地址，QQBot 与 gateway 使用独立 Python 环境，真实聊天域逐个开启。
 
+本次测试的确定配置、流量上限、观察字段和量化阈值见 [phase1-release-config.md](phase1-release-config.md)。
+
 ## 1. 发布前准备
 
 保留现有 QQBot 环境 `.venv`，为 gateway 创建独立环境：

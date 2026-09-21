@@ -1,0 +1,5 @@
+# Copy to data/dsh_gateway/bot-env.ps1.
+# This value must exactly match NYAR_DSH_GATEWAY_TOKEN in gateway-env.ps1.
+# Do not add the model credential or other gateway-only variables here.
+
+$env:NYAR_DSH_GATEWAY_TOKEN = "replace-with-the-same-random-gateway-token"

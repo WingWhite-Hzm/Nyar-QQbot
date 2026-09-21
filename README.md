@@ -185,7 +185,7 @@ python tools\test_llama_chat.py --backend api --base-url "https://api.example.co
 
 DSH 后端通过只监听本机回环地址的独立 gateway 接入，不复用旧 AI Runtime、记忆、RAG 或主动回复任务。QQBot 与 gateway 应使用不同虚拟环境，凭据只通过环境变量传递。
 
-首次接入或扩大真实聊天范围前，必须按 [DSH 一期部署、灰度与回滚](docs/dsh/phase1-operations.md) 完成 Profile 校验、部署门禁、私聊/群聊隔离验证和回滚准备。接口与数据边界见 [DSH 一期接口契约](docs/dsh/phase1-contract.md)。
+首次接入或扩大真实聊天范围前，必须按 [DSH 一期正式上线测试配置](docs/dsh/phase1-release-config.md) 和 [部署、灰度与回滚手册](docs/dsh/phase1-operations.md) 完成 Profile 校验、部署门禁、私聊/群聊隔离验证和回滚准备。接口与数据边界见 [DSH 一期接口契约](docs/dsh/phase1-contract.md)。
 
 ## 6. 启用本地文件 RAG 与记忆向量检索
 

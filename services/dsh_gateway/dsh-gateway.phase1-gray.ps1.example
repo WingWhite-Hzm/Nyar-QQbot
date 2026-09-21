@@ -1,0 +1,25 @@
+# Copy to data/dsh_gateway/gateway-env.ps1 and replace local values.
+# Never commit the copied file or print its secrets.
+
+$env:NYAR_DSH_GATEWAY_TOKEN = "replace-with-a-random-token-at-least-32-characters"
+
+$env:NYAR_DSH_HOME = "E:/coding/python/Nyar-QQbot/data/dsh_sdk_home"
+$env:NYAR_DSH_WORKSPACE = "E:/coding/python/Nyar-QQbot/data/dsh_gateway_workspace"
+$env:NYAR_DSH_DATABASE_PATH = "E:/coding/python/Nyar-QQbot/data/dsh_gateway/gateway.sqlite3"
+$env:NYAR_DSH_PATCH = "E:/coding/python/Nyar-QQbot/services/dsh_gateway/profile/nyar-chat.patch.yml"
+$env:NYAR_DSH_PROVIDER = "qwen"
+$env:NYAR_DSH_MODEL = "Qwen3-14B-Q4_K_M-GGUF"
+$env:NYAR_DSH_CREDENTIAL_ENV = "QWEN_API_KEY"
+$env:QWEN_API_KEY = "local"
+$env:NYAR_DSH_SYSTEM_PROMPT = "你是 Nyar QQBot 的对话助手。只生成准备回复当前聊天的文本，不要声称执行了工具、命令或外部操作。"
+
+$env:NYAR_DSH_ENVIRONMENT = "phase1-gray"
+$env:NYAR_DSH_DEBUG = "false"
+$env:NYAR_DSH_HOST = "127.0.0.1"
+$env:NYAR_DSH_PORT = "8765"
+$env:NYAR_DSH_QUEUE_CAPACITY = "8"
+$env:NYAR_DSH_MAX_TOKENS = "1024"
+$env:NYAR_DSH_INITIALIZE_TIMEOUT_SECONDS = "60"
+$env:NYAR_DSH_REQUEST_TIMEOUT_SECONDS = "240"
+$env:NYAR_DSH_SHUTDOWN_TIMEOUT_SECONDS = "10"
+$env:NYAR_DSH_RUNNER_RETRY_SECONDS = "5"
