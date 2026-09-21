@@ -75,6 +75,8 @@ QWEN_API_KEY=local
 
 `NYAR_DSH_GATEWAY_TOKEN` 使用至少 32 字节随机数生成，并让 QQBot 只获得这个令牌，不要让 QQBot 进程继承 `QWEN_API_KEY`。路径使用模板中的独立 DSH home、workspace 和 gateway SQLite；不得指向旧 AI 记忆数据库。
 
+Gateway 模板刻意保持纯 ASCII，以兼容会把无 BOM UTF-8 脚本按本地代码页读取的 Windows PowerShell 5.1。模板不设置可选的 `NYAR_DSH_SYSTEM_PROMPT`，gateway 会使用代码中相同的默认中文提示词；如需自定义中文提示词，请改用 PowerShell 7，或将本地脚本明确保存为带 BOM 的 UTF-8。
+
 ## 4. QQBot 配置
 
 在现有 `config.json` 的 `ai` 对象中覆盖以下字段，不要用此片段替换整个文件：

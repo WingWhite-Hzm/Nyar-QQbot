@@ -11,8 +11,6 @@ $env:NYAR_DSH_PROVIDER = "qwen"
 $env:NYAR_DSH_MODEL = "Qwen3-14B-Q4_K_M-GGUF"
 $env:NYAR_DSH_CREDENTIAL_ENV = "QWEN_API_KEY"
 $env:QWEN_API_KEY = "local"
-$env:NYAR_DSH_SYSTEM_PROMPT = "你是 Nyar QQBot 的对话助手。只生成准备回复当前聊天的文本，不要声称执行了工具、命令或外部操作。"
-
 $env:NYAR_DSH_ENVIRONMENT = "phase1-gray"
 $env:NYAR_DSH_DEBUG = "false"
 $env:NYAR_DSH_HOST = "127.0.0.1"
