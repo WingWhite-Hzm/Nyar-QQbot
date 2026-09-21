@@ -39,10 +39,17 @@ Copy-Item services\dsh_gateway\dsh-gateway.phase1-gray.ps1.example `
   data\dsh_gateway\gateway-env.ps1
 Copy-Item services\dsh_gateway\dsh-bot.phase1-gray.ps1.example `
   data\dsh_gateway\bot-env.ps1
-$generatedGatewayToken = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
+$tokenBytes = New-Object byte[] 32
+$tokenGenerator = [Security.Cryptography.RandomNumberGenerator]::Create()
+try {
+  $tokenGenerator.GetBytes($tokenBytes)
+} finally {
+  $tokenGenerator.Dispose()
+}
+$generatedGatewayToken = -join ($tokenBytes | ForEach-Object { $_.ToString("x2") })
 ```
 
-将 `$generatedGatewayToken` 的值写入两个本地脚本后清除变量；不要把令牌输出到共享终端记录。推荐值如下：
+将 `$generatedGatewayToken` 的值写入两个本地脚本后执行 `Remove-Variable generatedGatewayToken, tokenBytes, tokenGenerator`；不要把令牌输出到共享终端记录。以上写法兼容 Windows PowerShell 5.1 和 PowerShell 7。推荐值如下：
 
 | 配置 | 本次值 | 原因 |
 |---|---:|---|
