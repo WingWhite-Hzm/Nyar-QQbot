@@ -68,6 +68,17 @@ class DshGatewaySettingsTest(unittest.TestCase):
         with self.assertRaisesRegex(GatewaySettingsError, "NYAR_DSH_DEBUG"):
             GatewaySettings.from_env(values, project_root=self.root)
 
+    def test_gateway_host_must_remain_on_loopback(self):
+        values = self.valid_env()
+        values["NYAR_DSH_HOST"] = "0.0.0.0"
+
+        with self.assertRaisesRegex(GatewaySettingsError, "loopback"):
+            GatewaySettings.from_env(values, project_root=self.root)
+
+        values["NYAR_DSH_HOST"] = "::1"
+        settings = GatewaySettings.from_env(values, project_root=self.root)
+        self.assertEqual(settings.host, "::1")
+
     def test_runtime_workspace_is_created_only_when_prepared(self):
         values = self.valid_env()
         settings = GatewaySettings.from_env(values, project_root=self.root)

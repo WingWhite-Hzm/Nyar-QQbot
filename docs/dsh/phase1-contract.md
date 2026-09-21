@@ -105,6 +105,8 @@ QQBot 与 gateway 必须使用同一个令牌环境变量，但令牌值不得�
 
 随后用 `tools/smoke_dsh_gateway.py` 验证 gateway、DSH SDK 与实际模型链路。两项通过后，再进入真实 QQ 账号灰度。
 
+完整的双环境部署顺序、上线前门禁、真实 QQ 检查表和回滚条件见 [phase1-operations.md](phase1-operations.md)。
+
 ## DSH 模式与旧 AI 链路隔离
 
 当 `ai.enabled=true` 且 `ai.backend="dsh"` 时，QQBot 只保留接入 DSH 必需的能力：

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,6 +44,15 @@ def _boolean(value: str, name: str) -> bool:
     if normalized in {"0", "false", "no", "off"}:
         return False
     raise GatewaySettingsError(f"{name} must be a boolean")
+
+
+def _is_loopback_host(value: str) -> bool:
+    if value.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(value).is_loopback
+    except ValueError:
+        return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,6 +170,10 @@ class GatewaySettings:
             raise GatewaySettingsError("NYAR_DSH_SYSTEM_PROMPT cannot be empty")
         if not self.host:
             raise GatewaySettingsError("NYAR_DSH_HOST cannot be empty")
+        if not _is_loopback_host(self.host):
+            raise GatewaySettingsError(
+                "NYAR_DSH_HOST must use localhost or a loopback IP"
+            )
         if self.port > 65535:
             raise GatewaySettingsError("NYAR_DSH_PORT must be at most 65535")
         for name, value in (
