@@ -35,6 +35,19 @@
 - 执行超时、SDK 不可用、普通失败、空回复和未分类异常均有固定终态、错误码和重试语义；API 未预期异常统一返回安全 `internal_error`。
 - gateway 启动配置强制使用 loopback；部署门禁会交叉验证 QQBot/gateway 令牌、端口、数据库隔离、debug 和历史 `.ai on` 域数量。
 - 上线观察工具只读汇总请求状态、终态延迟、错误码、待处理任务、投递覆盖率和作用域类型计数，不读取或输出消息与身份字段。
-- 当前完整回归为 543 项；QQBot 客户端真实 loopback HTTP 联调、gateway 到 DSH SDK/本地模型冒烟均已通过。
+- 当前完整回归为 544 项；QQBot 客户端真实 loopback HTTP 联调、gateway 到 DSH SDK/本地模型冒烟均已通过。
 
 下一步由用户按 [phase1-release-config.md](phase1-release-config.md) 和 [phase1-operations.md](phase1-operations.md) 执行真实 QQ 上线测试，并完成正式在线模型回归；T1 的长上下文边界测试继续独立补齐。
+
+## 一期后演进：统一生命周期监督
+
+正式灰度基线冻结后，增加一个统一监督入口，使操作员只需启动一次，不再手工分别启动 gateway 和 QQBot。该入口仍应把二者作为独立子进程运行，保留 HTTP 边界、独立虚拟环境和故障隔离，不把 DSH SDK 直接导入 QQBot 进程。
+
+- 分别构造 gateway 与 QQBot 的子进程环境；QQBot 只获得 gateway 令牌，模型凭据只进入 gateway，任何环境值都不写日志。
+- 启动顺序固定为 gateway 启动、readiness 门禁通过、QQBot 启动；gateway 未就绪时不连接 QQ。
+- 正常退出顺序固定为先停止 QQBot，再等待或取消在途请求，最后在超时内停止 gateway。
+- gateway 意外退出时按受限退避策略重启，期间 QQBot 保持非 AI 功能可用并返回安全降级提示；执行中请求仍按 `gateway_restarted` 终结，禁止自动重放。
+- Windows 下必须保证控制台中断、主监督进程崩溃和系统退出都不会留下孤儿 gateway，并保留 gateway 与 QQBot 的独立日志。
+- 自动化验收覆盖 ready 超时、端口占用、令牌不匹配、正常退出、强制退出、崩溃重启、在途请求恢复和子进程环境隔离。
+
+这一演进属于一期后的运维简化，不在当前真实 QQ 灰度期间切换，以免改变正在验证的进程与故障边界。

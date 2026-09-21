@@ -9,7 +9,7 @@ def main():
     config = load_config()
 
     with LlamaServerManager(config.ai):
-        # 当前仅订阅 QQ 单聊、群聊 @ 消息及相关关系事件。
+        # 订阅 QQ 单聊与群消息；群全量消息解析器在客户端登录后补充安装。
         intents = botpy.Intents(public_messages=True)
         client = NyarClient(
             intents=intents,
