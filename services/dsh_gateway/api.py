@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import secrets
 from contextlib import asynccontextmanager
 from typing import Annotated
@@ -27,6 +28,9 @@ from services.dsh_gateway.service import (
     RequestNotFoundError,
 )
 from services.dsh_gateway.settings import GatewaySettings
+
+
+_log = logging.getLogger(__name__)
 
 
 def _error_response(
@@ -71,6 +75,18 @@ def create_app(
     )
     app.state.gateway_service = service
 
+    @app.middleware("http")
+    async def safe_unhandled_errors(request: Request, call_next):
+        try:
+            return await call_next(request)
+        except Exception:
+            _log.error("event=dsh_http_unhandled status=500 error_code=internal_error")
+            return _error_response(
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                ErrorCode.INTERNAL_ERROR,
+                "gateway failed internally",
+            )
+
     async def authenticate(
         authorization: Annotated[str | None, Header()] = None,
     ) -> None:
@@ -86,6 +102,9 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def validation_error_handler(_request: Request, _error: RequestValidationError):
+        _log.warning(
+            "event=dsh_http_rejected status=422 error_code=invalid_request"
+        )
         return _error_response(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             ErrorCode.INVALID_REQUEST,
@@ -94,6 +113,7 @@ def create_app(
 
     @app.exception_handler(401)
     async def unauthorized_handler(_request: Request, _error: Exception):
+        _log.warning("event=dsh_http_rejected status=401 error_code=unauthorized")
         return _error_response(
             status.HTTP_401_UNAUTHORIZED,
             ErrorCode.UNAUTHORIZED,
@@ -103,6 +123,7 @@ def create_app(
 
     @app.exception_handler(GatewayStorageError)
     async def storage_error_handler(_request: Request, _error: GatewayStorageError):
+        _log.error("event=dsh_http_failed status=503 error_code=not_ready")
         return _error_response(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             ErrorCode.NOT_READY,
@@ -136,6 +157,7 @@ def create_app(
     )
     async def submit_request(payload: SubmitRequest):
         if not service.ready:
+            _log.warning("event=dsh_http_rejected status=503 error_code=not_ready")
             return _error_response(
                 status.HTTP_503_SERVICE_UNAVAILABLE,
                 ErrorCode.NOT_READY,
@@ -172,6 +194,7 @@ def create_app(
         try:
             return service.get(request_id)
         except RequestNotFoundError:
+            _log.warning("event=dsh_http_rejected status=404 error_code=not_found")
             return _error_response(
                 status.HTTP_404_NOT_FOUND,
                 ErrorCode.NOT_FOUND,
@@ -192,6 +215,7 @@ def create_app(
         try:
             return service.cancel(request_id)
         except RequestNotFoundError:
+            _log.warning("event=dsh_http_rejected status=404 error_code=not_found")
             return _error_response(
                 status.HTTP_404_NOT_FOUND,
                 ErrorCode.NOT_FOUND,

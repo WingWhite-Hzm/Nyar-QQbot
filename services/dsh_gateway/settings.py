@@ -36,19 +36,29 @@ def _positive_float(value: str, name: str) -> float:
     return parsed
 
 
+def _boolean(value: str, name: str) -> bool:
+    normalized = value.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise GatewaySettingsError(f"{name} must be a boolean")
+
+
 @dataclass(frozen=True, slots=True)
 class GatewaySettings:
     auth_token: str = field(repr=False)
-    dsh_home: Path
-    workspace_root: Path
-    database_path: Path
-    profile_patch: Path
+    dsh_home: Path = field(repr=False)
+    workspace_root: Path = field(repr=False)
+    database_path: Path = field(repr=False)
+    profile_patch: Path = field(repr=False)
     provider: str
     model: str
     credential_env: str
     credential_value: str = field(repr=False)
     environment: str = "development"
-    system_prompt: str = DEFAULT_SYSTEM_PROMPT
+    debug: bool = False
+    system_prompt: str = field(default=DEFAULT_SYSTEM_PROMPT, repr=False)
     host: str = "127.0.0.1"
     port: int = 8765
     queue_capacity: int = 32
@@ -101,6 +111,7 @@ class GatewaySettings:
             credential_env=credential_env,
             credential_value=required(credential_env),
             environment=values.get("NYAR_DSH_ENVIRONMENT", "development").strip(),
+            debug=_boolean(values.get("NYAR_DSH_DEBUG", "false"), "NYAR_DSH_DEBUG"),
             system_prompt=values.get("NYAR_DSH_SYSTEM_PROMPT", DEFAULT_SYSTEM_PROMPT).strip(),
             host=values.get("NYAR_DSH_HOST", "127.0.0.1").strip(),
             port=_positive_int(values.get("NYAR_DSH_PORT", "8765"), "NYAR_DSH_PORT"),

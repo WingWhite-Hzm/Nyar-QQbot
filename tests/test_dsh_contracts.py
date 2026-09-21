@@ -98,3 +98,17 @@ class DshGatewayContractTest(unittest.TestCase):
 
         with self.assertRaises(ValidationError):
             DeliveryReceipt.model_validate(payload)
+
+    def test_delivery_error_code_rejects_log_injection_characters(self):
+        payload = self.load_fixture("delivery_receipt.json")
+        payload.update(
+            {
+                "status": "uncertain",
+                "platform_message_id": None,
+                "error_code": "network_error\nforged_log_entry",
+                "error_message": "safe detail",
+            }
+        )
+
+        with self.assertRaises(ValidationError):
+            DeliveryReceipt.model_validate(payload)

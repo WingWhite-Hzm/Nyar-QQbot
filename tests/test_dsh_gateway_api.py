@@ -3,6 +3,7 @@ import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import Mock
 
 from fastapi.testclient import TestClient
 
@@ -173,6 +174,27 @@ class DshGatewayApiTest(unittest.TestCase):
             self.assertEqual(response.json()["code"], "invalid_request")
             self.assertNotIn("sensitive-message", response.text)
             self.assertNotIn("must-not-be-echoed", response.text)
+
+    def test_unhandled_error_returns_safe_response_and_redacted_log(self):
+        app = create_app(self.settings, runner=ApiFakeRunner())
+        with TestClient(app) as client:
+            self.wait_ready(client)
+            app.state.gateway_service.submit = Mock(
+                side_effect=RuntimeError("sensitive-internal-exception")
+            )
+            with self.assertLogs("services.dsh_gateway.api", level="ERROR") as logs:
+                response = client.post(
+                    "/v1/requests",
+                    json=self.payload(),
+                    headers=self.headers(),
+                )
+
+        output = "\n".join(logs.output)
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.json()["code"], "internal_error")
+        self.assertNotIn("sensitive-internal-exception", response.text)
+        self.assertNotIn("sensitive-internal-exception", output)
+        self.assertIn("event=dsh_http_unhandled", output)
 
     def test_openapi_contains_all_phase_one_routes(self):
         app = create_app(self.settings, runner=ApiFakeRunner())

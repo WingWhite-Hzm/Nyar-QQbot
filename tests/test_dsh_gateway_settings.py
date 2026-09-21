@@ -49,6 +49,24 @@ class DshGatewaySettingsTest(unittest.TestCase):
 
         self.assertNotIn(values["NYAR_DSH_GATEWAY_TOKEN"], rendered)
         self.assertNotIn(values["QWEN_API_KEY"], rendered)
+        self.assertNotIn(str(self.root), rendered)
+        self.assertNotIn(settings.system_prompt, rendered)
+
+    def test_debug_defaults_to_false_and_accepts_explicit_true(self):
+        defaults = GatewaySettings.from_env(self.valid_env(), project_root=self.root)
+        values = self.valid_env()
+        values["NYAR_DSH_DEBUG"] = "true"
+        enabled = GatewaySettings.from_env(values, project_root=self.root)
+
+        self.assertFalse(defaults.debug)
+        self.assertTrue(enabled.debug)
+
+    def test_debug_rejects_ambiguous_values(self):
+        values = self.valid_env()
+        values["NYAR_DSH_DEBUG"] = "sometimes"
+
+        with self.assertRaisesRegex(GatewaySettingsError, "NYAR_DSH_DEBUG"):
+            GatewaySettings.from_env(values, project_root=self.root)
 
     def test_runtime_workspace_is_created_only_when_prepared(self):
         values = self.valid_env()

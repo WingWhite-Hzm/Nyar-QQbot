@@ -33,7 +33,7 @@ Authorization: Bearer <NYAR_DSH_GATEWAY_TOKEN>
 4. `deadline_at` 覆盖排队和生成时间，并为 QQ 投递预留时间。过期结果不得发送。
 5. 同一聊天域按接收顺序执行；一期本地模型全局生成并发为 `1`。
 6. AI 生成完成和 QQ 投递完成是两个状态。发送结果不确定时记录 `uncertain`，不得更换动作 ID 后盲目重发。
-7. 请求状态和会话映射是业务状态；`debug=false` 只关闭额外内容级诊断日志。
+7. 请求状态和会话映射是业务状态；`debug=false` 只关闭额外诊断元数据，不改变队列、恢复或错误语义。
 8. SQLite 是网关请求、会话映射、结果和投递回执的唯一事实源；内存只负责唤醒单 worker，不承载业务状态。
 9. 服务重启后，排队请求继续按数据库插入顺序执行；执行中的请求结果不确定，统一转为 `failed / gateway_restarted / retryable=true`，不得自动重放。
 
@@ -49,6 +49,9 @@ Authorization: Bearer <NYAR_DSH_GATEWAY_TOKEN>
 - 时间必须包含时区；服务内部统一转换为 UTC。
 - 返回给 QQBot 的错误不得包含堆栈、模型密钥、系统提示词或本机绝对路径。
 - 日志默认只记录请求 ID、作用域类型、状态、耗时和错误码，不记录消息正文。
+- `NYAR_DSH_DEBUG=true` 只提升 gateway 自身日志并增加触发类型、正文长度、是否有显示名和剩余 deadline 等白名单字段；任何模式都不记录原始身份、正文、提示词、令牌、密钥、异常正文或数据路径。
+- Uvicorn access log 固定关闭；投递错误码必须符合安全标识符格式，避免换行等日志注入字符。
+- 一期故障语义、重试规则、日志事件和排查顺序见 [phase1-failure-matrix.md](phase1-failure-matrix.md)。
 
 ## SQLite 持久化与恢复
 

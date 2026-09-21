@@ -169,7 +169,7 @@ class DeliveryReceipt(StrictContractModel):
     status: DeliveryStatus
     recorded_at: datetime
     platform_message_id: str | None = Field(default=None, max_length=256)
-    error_code: str | None = Field(default=None, max_length=128)
+    error_code: str | None = Field(default=None, max_length=128, pattern=_ID_PATTERN)
     error_message: str | None = Field(default=None, max_length=512)
 
     @field_validator("recorded_at")
