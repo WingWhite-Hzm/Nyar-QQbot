@@ -102,8 +102,14 @@ $env:NYAR_DSH_GATEWAY_TOKEN="<与 gateway 完全相同的随机令牌>"
 4. `live` 与 `ready` 均通过后，在只加载 `bot-env.ps1` 的终端启动 QQBot：
 
    ```powershell
+   . .\data\dsh_gateway\bot-env.ps1
+   if ($env:NYAR_DSH_GATEWAY_TOKEN.Length -lt 32) {
+     throw "NYAR_DSH_GATEWAY_TOKEN is missing or too short"
+   }
    .\.venv\Scripts\python.exe main.py
    ```
+
+   环境变量只对当前 PowerShell 进程及其子进程生效；不能在一个终端加载 `bot-env.ps1`，再到另一个终端启动 QQBot。
 
 gateway 必须先启动、后停止；QQBot 必须后启动、先停止。不要把 Uvicorn worker 数量提高到 `1` 以上，也不要把监听地址改为 `0.0.0.0` 或局域网地址。
 

@@ -95,8 +95,11 @@ async def _build_dsh_reply_action(
             display_name=_display_name(context, services),
         )
     except DshGatewayError as error:
+        _log.warning(
+            "event=dsh_bot_request_failed category=%s",
+            _dsh_error_category(error),
+        )
         if suppress_errors:
-            _log.warning("DSH gateway 回复被静默跳过：%s", error)
             return Action.none()
         return _dsh_error_action(error, services)
     return Action.reply_text(
@@ -149,6 +152,20 @@ def _dsh_error_action(error: DshGatewayError, services: CommandServices) -> Acti
     if isinstance(error, DshGatewayProtocolError):
         _log.warning("DSH gateway 协议校验失败：%s", error)
     return Action.reply_text(services.reply_templates.render("ai.failed", error=error))
+
+
+def _dsh_error_category(error: DshGatewayError) -> str:
+    if isinstance(error, DshGatewayRequestError):
+        return error.code
+    if isinstance(error, DshGatewayConfigurationError):
+        return "configuration"
+    if isinstance(error, DshGatewayTimeoutError):
+        return "timeout"
+    if isinstance(error, DshGatewayUnavailableError):
+        return "unavailable"
+    if isinstance(error, DshGatewayProtocolError):
+        return "protocol"
+    return "unknown"
 
 
 def _runtime_from_services(services: CommandServices) -> AiRuntime:

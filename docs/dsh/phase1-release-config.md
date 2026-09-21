@@ -122,7 +122,18 @@ New-Item -ItemType Directory -Force data\logs | Out-Null
 另一个加载 gateway 环境的管理终端执行：
 
 ```powershell
+. .\data\dsh_gateway\gateway-env.ps1
 .\.venv-dsh\Scripts\python.exe tools\check_dsh_deployment.py --require-ready
+```
+
+门禁通过后，在一个全新终端中只加载机器人令牌并启动 QQBot。环境变量只对当前 PowerShell 进程及其子进程生效，因此加载脚本和启动命令必须在同一个终端执行：
+
+```powershell
+. .\data\dsh_gateway\bot-env.ps1
+if ($env:NYAR_DSH_GATEWAY_TOKEN.Length -lt 32) {
+  throw "NYAR_DSH_GATEWAY_TOKEN is missing or too short"
+}
+& .\.venv\Scripts\python.exe main.py
 ```
 
 每轮测试后生成不含消息与身份的聚合快照：

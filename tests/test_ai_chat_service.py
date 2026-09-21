@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from nyar_bot.ai.chat_service import build_ai_reply_action
 from nyar_bot.ai.dsh_gateway_client import (
+    DshGatewayConfigurationError,
     DshGatewayReply,
     DshGatewayUnavailableError,
 )
@@ -338,6 +339,25 @@ class AiChatServiceTest(unittest.TestCase):
 
         action = asyncio.run(build_ai_reply_action(make_context(), services))
 
+        self.assertIn("暂时不可用", action.content)
+
+    def test_dsh_backend_logs_safe_configuration_failure_category(self):
+        gateway = Mock()
+        gateway.generate_reply = AsyncMock(
+            side_effect=DshGatewayConfigurationError("secret-marker")
+        )
+        services = CommandServices(
+            reply_templates=self.reply_templates,
+            ai_config=AiConfig(enabled=True, backend="dsh"),
+            dsh_gateway_client=gateway,
+        )
+
+        with self.assertLogs("nyar_bot.ai.chat_service", level="WARNING") as logs:
+            action = asyncio.run(build_ai_reply_action(make_context(), services))
+
+        output = "\n".join(logs.output)
+        self.assertIn("event=dsh_bot_request_failed category=configuration", output)
+        self.assertNotIn("secret-marker", output)
         self.assertIn("暂时不可用", action.content)
 
     def test_dsh_backend_never_generates_proactive_reply(self):
