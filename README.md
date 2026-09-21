@@ -121,7 +121,7 @@ Copy-Item help_topics.example.json help_topics.json
 
 ## 5. 使用 AI 对话
 
-AI 有两层开关：`config.json` 中的全局 `ai.enabled`，以及每个聊天域中的 `.ai on`。群聊通常还需要 `@机器人` 或命中配置的触发词；私聊中的非命令消息可直接进入 AI。
+AI 有两层开关：`config.json` 中的全局 `ai.enabled`，以及每个聊天域中的 `.ai on`。私聊中的非命令消息可直接进入 AI。启用群全量消息事件后，事件内容不提供可供程序判断的机器人 `@` 标记，因此群聊正文必须命中配置的触发词；仅 `@机器人` 而正文没有触发词时不会进入 AI。
 
 ### 5.1 本地 llama.cpp
 

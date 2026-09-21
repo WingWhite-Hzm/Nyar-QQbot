@@ -138,6 +138,7 @@ class NyarClient(botpy.Client):
 
     async def on_group_message_create(self, message: GroupMessage):
         """处理群主授权后的 QQ 群全量消息。"""
+        # 全量消息事件不提供可可靠识别的机器人 @ 标记，不能把 @ 当作独立触发条件。
         context = build_group_message_context(
             message,
             event_type="group_message_create",
