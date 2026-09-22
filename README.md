@@ -134,14 +134,22 @@ AI 有两层开关：`config.json` 中的全局 `ai.enabled`，以及每个聊�
     "backend": "llama_cpp",
     "base_url": "http://127.0.0.1:8080/v1",
     "model": "qwen3-8b-q4_k_m",
-    "auto_start_server": true,
+    "auto_start_server": false,
     "server_path": "llama.cpp/llama-server.exe",
     "model_path": "E:/Model/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf"
   }
 }
 ```
 
-这是配置片段，不要用它覆盖完整的 `config.json`。若模型服务已由其他程序管理，可将 `auto_start_server` 设为 `false`。
+这是配置片段，不要用它覆盖完整的 `config.json`。`main.py` 现在只启动 QQBot，不会探测、启动或停止 llama-server；`auto_start_server` 仅保留一个迁移周期，默认为 `false`，在 `main.py` 中设为 `true` 也不再生效。
+
+需要由项目管理本地 llama-server 时，使用显式的开发/离线入口：
+
+```powershell
+.\.venv\Scripts\python.exe tools\run_with_local_llama.py
+```
+
+该入口只接受已启用的 `llama_cpp` 后端，会先复用可访问的现有服务，否则启动配置的本地进程，并在 QQBot 退出时只停止它自己创建的进程。
 
 单独测试模型链路：
 

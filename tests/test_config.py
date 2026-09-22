@@ -59,7 +59,7 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.ai.top_k, 40)
         self.assertEqual(config.ai.min_p, 0.05)
         self.assertEqual(config.ai.repeat_penalty, 1.05)
-        self.assertTrue(config.ai.auto_start_server)
+        self.assertFalse(config.ai.auto_start_server)
         self.assertEqual(config.ai.prompt_context_safety_tokens, 768)
         self.assertEqual(config.ai.prompt_chars_per_token, 2)
         self.assertEqual(config.ai.prompt_memory_min_chars, 1200)

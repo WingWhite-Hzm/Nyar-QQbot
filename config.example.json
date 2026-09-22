@@ -26,7 +26,7 @@
     "prompt_context_safety_tokens": 768,
     "prompt_chars_per_token": 2,
     "prompt_memory_min_chars": 1200,
-    "auto_start_server": true,
+    "auto_start_server": false,
     "server_path": "llama.cpp/llama-server.exe",
     "model_path": "E:/Model/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf",
     "ctx_size": 4096,

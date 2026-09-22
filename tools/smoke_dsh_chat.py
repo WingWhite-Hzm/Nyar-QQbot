@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
 from deepseek_harness import DeepSeekHarness
@@ -41,7 +42,17 @@ def main() -> int:
         raise RuntimeError(f"DSH profile patch does not exist: {patch}")
     workspace.mkdir(parents=True, exist_ok=True)
 
-    model_manager = LlamaServerManager(ai_config) if args.manage_local_model else contextlib.nullcontext()
+    local_model_config = replace(
+        ai_config,
+        enabled=True,
+        backend="llama_cpp",
+        auto_start_server=True,
+    )
+    model_manager = (
+        LlamaServerManager(local_model_config)
+        if args.manage_local_model
+        else contextlib.nullcontext()
+    )
     env = {
         "DSH_PERMISSION_MODE": "read-only",
         "DSH_SYSTEM_PROMPT": (

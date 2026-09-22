@@ -36,7 +36,8 @@ class AiConfig:
     prompt_context_safety_tokens: int = 768
     prompt_chars_per_token: int = 2
     prompt_memory_min_chars: int = 1200
-    auto_start_server: bool = True
+    # 仅保留用于旧配置迁移与显式本地启动器；main.py 不再执行它。
+    auto_start_server: bool = False
     server_path: str = "llama.cpp/llama-server.exe"
     model_path: str = "E:/Model/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf"
     ctx_size: int = 4096

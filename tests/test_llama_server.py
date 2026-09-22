@@ -78,6 +78,7 @@ class LlamaServerManagerTest(unittest.TestCase):
             "server_log_path": str(self.log_path),
             "server_startup_timeout_seconds": 3,
             "server_probe_timeout_seconds": 1,
+            "auto_start_server": True,
         }
         values.update(overrides)
         return AiConfig(**values)

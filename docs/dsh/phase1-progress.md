@@ -37,7 +37,7 @@
 - 执行超时、SDK 不可用、普通失败、空回复和未分类异常均有固定终态、错误码和重试语义；API 未预期异常统一返回安全 `internal_error`。
 - gateway 启动配置强制使用 loopback；部署门禁会交叉验证 QQBot/gateway 令牌、端口、数据库隔离、debug 和历史 `.ai on` 域数量。
 - 上线观察工具只读汇总请求状态、终态延迟、错误码、待处理任务、投递覆盖率和作用域类型计数，不读取或输出消息与身份字段。
-- 当前完整回归为 572 项；QQBot 客户端真实 loopback HTTP 联调、gateway 到 DSH SDK/本地模型冒烟均已通过。
+- 当前完整回归为 581 项；QQBot 客户端真实 loopback HTTP 联调、gateway 到 DSH SDK/本地模型冒烟均已通过。
 
 真实 QQ 上线测试与正式在线模型回归已按用户决定后置；届时仍按 [phase1-release-config.md](phase1-release-config.md) 和 [phase1-operations.md](phase1-operations.md) 执行。当前继续独立补齐 T1 长上下文边界测试和一期后生命周期演进的自动化设计。
 
@@ -52,13 +52,13 @@
 - Windows 下必须保证控制台中断、主监督进程崩溃和系统退出都不会留下孤儿 gateway，并保留 gateway 与 QQBot 的独立日志。
 - 自动化验收覆盖 ready 超时、端口占用、令牌不匹配、正常退出、强制退出、崩溃重启、在途请求恢复和子进程环境隔离。
 
-线上 API 将作为后续主要模型来源，`main.py` 应同时解除对 llama.cpp 进程生命周期的管理：
+线上 API 将作为后续主要模型来源，`main.py` 已解除对 llama.cpp 进程生命周期的管理：
 
-- 生产主入口只连接 DSH gateway，不再探测、启动或停止 `llama-server`，也不再直接持有模型路径、显存层数和本地服务启动参数。
-- `LlamaServerManager`、`auto_start_server` 及本地模型进程参数迁移到显式选择的开发/离线启动器；本地 GGUF 仍可作为测试与离线部署能力，但不再是生产默认路径。
+- 生产主入口只构造和运行 QQBot，不再导入、探测、启动或停止 `llama-server`；DSH、在线 API 和旧 `llama_cpp` 后端经该入口均不会创建模型子进程。
+- `LlamaServerManager` 与本地模型进程参数已迁移到 `tools/run_with_local_llama.py` 显式开发/离线启动器；它会复用现有服务，或启动并只回收自己创建的服务。
 - 在线供应商的 API key 只进入 gateway 子进程；QQBot 继续只获得 gateway 令牌，不能直接获得模型供应商凭据。
-- 配置迁移分两步完成：先默认关闭并弃用主进程自动启动能力，保留一个版本的兼容提示；随后从生产配置示例和 `main.py` 中移除生命周期耦合。
-- 回归测试必须证明任何生产后端都不会从 QQBot 主进程创建模型服务子进程，同时验证在线 API 不可用时 gateway 和 QQBot 的既有安全降级行为。
+- `auto_start_server` 默认值和生产配置示例已改为 `false`；字段保留一个迁移周期，旧配置为 `true` 时 `main.py` 只输出迁移提示而不执行。
+- 回归测试已证明三种后端均不会从 QQBot 主入口创建模型服务子进程，并保留在线 API 不可用时的既有安全降级覆盖。
 
 这一演进属于一期后的运维简化，不在当前真实 QQ 灰度期间切换，以免改变正在验证的进程与故障边界。
 
@@ -69,4 +69,4 @@
 - 自动化已覆盖 gateway ready 前不启动 Bot、ready 超时、子进程强制终止、退出顺序以及 gateway 崩溃后 Bot 不重启的受限恢复。
 - Windows 子进程已加入启用 `KILL_ON_JOB_CLOSE` 的 Job Object，防止监督器强制退出后遗留孤儿进程；子进程无法加入安全边界时监督器拒绝继续启动。
 - 正常退出已在停止 Bot 后只读轮询 gateway SQLite 的 `queued/running` 聚合数量，在可配置宽限期内排空；超时则回到既有安全取消与重启恢复语义。
-- 尚未切换现行上线基线；下一步是将 llama.cpp 自动启动迁移到显式的开发/离线入口，以及后置的真实环境回归。
+- llama.cpp 自动启动已迁移到显式开发/离线入口；尚未切换现行上线基线，余下是按用户决定后置的真实环境回归。
