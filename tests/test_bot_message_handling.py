@@ -60,6 +60,7 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
         client.ai_memory_maintenance = None
         client.ai_memory_maintenance_task = None
         client.ai_proactive_reply_task = None
+        client._dsh_ai_tasks = {}
         return client
 
     async def test_bot_message_is_ignored(self):
@@ -360,6 +361,100 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
             error_message=None,
         )
         client.message_recorder.get_display_name_info.assert_called_once_with(context)
+
+    async def test_dsh_reply_is_suppressed_after_chat_state_changes(self):
+        client = self.make_client()
+        with tempfile.TemporaryDirectory() as temp_directory:
+            state_store = AiChatStateStore(Path(temp_directory) / "state.json")
+            context = make_group_context(
+                "message-dsh-state-change",
+                content="奈亚子在吗",
+            )
+            state_store.set_enabled(context, True)
+            generation_started = asyncio.Event()
+            release_generation = asyncio.Event()
+
+            async def generate_reply(*_args, **_kwargs):
+                generation_started.set()
+                await release_generation.wait()
+                return DshGatewayReply(
+                    request_id="req_state_change",
+                    action_id="act_state_change",
+                    text="不应发送的旧回复",
+                    reply_to_message_id=context.message_id,
+                    expires_at=datetime.now(timezone.utc) + timedelta(minutes=1),
+                )
+
+            gateway = Mock()
+            gateway.generate_reply = AsyncMock(side_effect=generate_reply)
+            gateway.record_delivery = AsyncMock()
+            client.ai_config = AiConfig(enabled=True, backend="dsh")
+            client.command_services = CommandServices(
+                message_recorder=client.message_recorder,
+                ai_config=client.ai_config,
+                ai_chat_state_store=state_store,
+                ai_chat_trigger=AiChatTrigger(state_store, keywords=("奈亚子",)),
+                dsh_gateway_client=gateway,
+            )
+            api = AsyncMock()
+
+            pending = asyncio.create_task(client._handle_message(api, context))
+            await asyncio.wait_for(generation_started.wait(), timeout=1)
+            state_store.set_enabled(context, False)
+            state_store.set_enabled(context, True)
+            release_generation.set()
+            await asyncio.wait_for(pending, timeout=1)
+
+        api.post_group_message.assert_not_awaited()
+        gateway.record_delivery.assert_awaited_once_with(
+            "act_state_change",
+            status="failed",
+            error_code="chat_state_changed",
+            error_message="AI chat state changed before delivery",
+        )
+
+    async def test_ai_off_cancels_pending_dsh_reply(self):
+        client = self.make_client()
+        with tempfile.TemporaryDirectory() as temp_directory:
+            state_store = AiChatStateStore(Path(temp_directory) / "state.json")
+            context = make_group_context(
+                "message-dsh-cancel",
+                content="奈亚子在吗",
+            )
+            state_store.set_enabled(context, True)
+            generation_started = asyncio.Event()
+
+            async def generate_reply(*_args, **_kwargs):
+                generation_started.set()
+                await asyncio.Event().wait()
+
+            gateway = Mock()
+            gateway.generate_reply = AsyncMock(side_effect=generate_reply)
+            gateway.record_delivery = AsyncMock()
+            client.ai_config = AiConfig(enabled=True, backend="dsh")
+            client.command_services = CommandServices(
+                message_recorder=client.message_recorder,
+                ai_config=client.ai_config,
+                ai_chat_state_store=state_store,
+                ai_chat_trigger=AiChatTrigger(state_store, keywords=("奈亚子",)),
+                ai_chat_cancel_pending=client._cancel_pending_ai_chat_tasks,
+                dsh_gateway_client=gateway,
+            )
+            api = AsyncMock()
+
+            pending = asyncio.create_task(client._handle_message(api, context))
+            await asyncio.wait_for(generation_started.wait(), timeout=1)
+            await client._handle_message(
+                api,
+                make_group_context("message-ai-off", content=".ai off"),
+            )
+            with self.assertRaises(asyncio.CancelledError):
+                await pending
+
+        self.assertFalse(state_store.is_enabled(context))
+        self.assertEqual(api.post_group_message.await_count, 1)
+        self.assertIn("已关闭", api.post_group_message.await_args.kwargs["content"])
+        gateway.record_delivery.assert_not_awaited()
 
     async def test_dsh_send_failure_records_uncertain_delivery(self):
         client = self.make_client()

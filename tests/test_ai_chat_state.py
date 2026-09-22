@@ -55,12 +55,20 @@ class AiChatStateTest(unittest.TestCase):
         context = make_context(chat_type="group")
         store = AiChatStateStore(self.path)
 
-        self.assertFalse(store.is_enabled(context))
+        initial = store.snapshot(context)
+        self.assertEqual((initial.enabled, initial.revision), (False, 0))
 
+        store.set_enabled(context, True)
+        enabled = store.snapshot(context)
+        self.assertEqual((enabled.enabled, enabled.revision), (True, 1))
+        store.set_enabled(context, False)
+        disabled = store.snapshot(context)
+        self.assertEqual((disabled.enabled, disabled.revision), (False, 2))
         store.set_enabled(context, True)
         reloaded_store = AiChatStateStore(self.path)
 
         self.assertTrue(reloaded_store.is_enabled(context))
+        self.assertEqual(reloaded_store.snapshot(context).revision, 3)
 
     def test_private_chat_triggers_all_non_command_messages_when_enabled(self):
         context = make_context("你好")

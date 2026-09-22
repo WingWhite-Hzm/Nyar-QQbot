@@ -109,6 +109,18 @@ class DshGatewayClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["scope"], {"kind": "private", "scope_id": "user-1"})
         self.assertEqual(payload["trigger"], "private_message")
 
+    def test_repeated_event_builds_a_stable_deadline(self):
+        client = self.make_client(request_timeout_seconds=30)
+        context = make_context()
+
+        first = client._submit_payload(context, display_name="测试昵称")
+        second = client._submit_payload(context, display_name="测试昵称")
+
+        self.assertEqual(first["deadline_at"], second["deadline_at"])
+        occurred_at = datetime.fromisoformat(first["occurred_at"])
+        deadline_at = datetime.fromisoformat(first["deadline_at"])
+        self.assertEqual(deadline_at - occurred_at, timedelta(seconds=30))
+
     async def test_rejects_gateway_reply_for_a_different_message(self):
         client = self.make_client()
         transport = Mock(

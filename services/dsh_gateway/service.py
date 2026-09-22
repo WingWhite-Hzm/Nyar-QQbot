@@ -56,7 +56,7 @@ def utc_now() -> datetime:
 
 def request_fingerprint(request: SubmitRequest) -> str:
     canonical = json.dumps(
-        request.model_dump(mode="json"),
+        request.model_dump(mode="json", exclude={"occurred_at", "deadline_at"}),
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),

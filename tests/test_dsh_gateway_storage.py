@@ -122,6 +122,40 @@ class DshGatewayStorageTest(unittest.TestCase):
         finally:
             restarted.stop()
 
+    def test_legacy_fingerprint_accepts_same_payload_with_new_timestamps(self):
+        store = SqliteGatewayStore(self.settings.database_path)
+        request = self.make_request()
+        now = datetime.now(timezone.utc)
+        created = store.create_request(
+            request,
+            fingerprint="legacy-fingerprint-with-deadline",
+            proposed_session_id=session_id_for(request, self.settings.environment),
+            environment=self.settings.environment,
+            queue_capacity=self.settings.queue_capacity,
+            now=now,
+        )
+        retried_request = request.model_copy(
+            update={
+                "occurred_at": request.occurred_at + timedelta(seconds=1),
+                "deadline_at": request.deadline_at + timedelta(minutes=1),
+            }
+        )
+
+        repeated = store.create_request(
+            retried_request,
+            fingerprint=request_fingerprint(retried_request),
+            proposed_session_id=session_id_for(
+                retried_request,
+                self.settings.environment,
+            ),
+            environment=self.settings.environment,
+            queue_capacity=self.settings.queue_capacity,
+            now=now + timedelta(seconds=1),
+        )
+
+        self.assertEqual(repeated.request_id, created.request_id)
+        self.assertEqual(repeated.request.deadline_at, request.deadline_at)
+
     def test_idempotency_conflict_survives_restart(self):
         first = GatewayService(self.settings, PersistentFakeRunner())
         first.submit(self.make_request())

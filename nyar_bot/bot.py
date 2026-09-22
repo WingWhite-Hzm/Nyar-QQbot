@@ -23,7 +23,12 @@ from nyar_bot.ai.memory import (
     memory_identity_from_context,
 )
 from nyar_bot.ai.chat_service import build_ai_reply_action
-from nyar_bot.ai.chat_state import AiChatStateStore, AiChatTrigger, is_command_message
+from nyar_bot.ai.chat_state import (
+    AiChatStateStore,
+    AiChatTrigger,
+    chat_domain_key,
+    is_command_message,
+)
 from nyar_bot.ai.dsh_gateway_client import DshGatewayClient
 from nyar_bot.ai.long_term_memory import (
     LongTermMemoryCandidateReviewer,
@@ -105,6 +110,7 @@ class NyarClient(botpy.Client):
         self.ai_memory_maintenance = self._build_memory_maintenance()
         self.ai_memory_maintenance_task: asyncio.Task | None = None
         self.ai_proactive_reply_task: asyncio.Task | None = None
+        self._dsh_ai_tasks: dict[str, set[asyncio.Task]] = {}
         self.command_services = CommandServices(
             message_recorder=self.message_recorder,
             reply_templates=ReplyTemplates("reply_templates.json"),
@@ -117,6 +123,7 @@ class NyarClient(botpy.Client):
             ai_task_manager=ai_task_manager,
             ai_chat_state_store=ai_chat_state_store,
             ai_chat_trigger=ai_chat_trigger,
+            ai_chat_cancel_pending=self._cancel_pending_ai_chat_tasks,
             dsh_gateway_client=dsh_gateway_client,
         )
 
@@ -329,10 +336,71 @@ class NyarClient(botpy.Client):
         if not decision.should_reply:
             return []
 
-        action = await build_ai_reply_action(context, self.command_services)
+        current_task = asyncio.current_task()
+        task_key = chat_domain_key(context)
+        if self._is_dsh_backend() and current_task is not None:
+            self._dsh_ai_tasks.setdefault(task_key, set()).add(current_task)
+        try:
+            action = await build_ai_reply_action(context, self.command_services)
+        finally:
+            if self._is_dsh_backend() and current_task is not None:
+                tasks = self._dsh_ai_tasks.get(task_key)
+                if tasks is not None:
+                    tasks.discard(current_task)
+                    if not tasks:
+                        self._dsh_ai_tasks.pop(task_key, None)
+        try:
+            current_state = trigger.state_store.snapshot(context)
+            state_changed = (
+                not current_state.enabled
+                or current_state.revision != decision.state_revision
+            )
+        except Exception as error:
+            _log.warning(
+                "event=ai_reply_suppressed reason=chat_state_unavailable "
+                "scope_kind=%s error_type=%s",
+                context.chat_type,
+                type(error).__name__,
+            )
+            await self._record_dsh_delivery(
+                action,
+                status="failed",
+                error_code="chat_state_unavailable",
+                error_message="AI chat state could not be verified before delivery",
+            )
+            return []
+        if state_changed:
+            _log.info(
+                "event=ai_reply_suppressed reason=chat_state_changed scope_kind=%s",
+                context.chat_type,
+            )
+            await self._record_dsh_delivery(
+                action,
+                status="failed",
+                error_code="chat_state_changed",
+                error_message="AI chat state changed before delivery",
+            )
+            return []
         if action.type != "none":
             self._mark_ai_proactive_reply_done(context)
         return [action]
+
+    def _cancel_pending_ai_chat_tasks(self, context: MessageContext) -> None:
+        task_key = chat_domain_key(context)
+        current_task = asyncio.current_task()
+        cancelled = 0
+        for task in tuple(getattr(self, "_dsh_ai_tasks", {}).get(task_key, ())):
+            if task is current_task or task.done():
+                continue
+            task.cancel()
+            cancelled += 1
+        if cancelled:
+            _log.info(
+                "event=ai_requests_cancelled reason=chat_disabled "
+                "scope_kind=%s count=%s",
+                context.chat_type,
+                cancelled,
+            )
 
     def _remember_group_api(self, api, context: MessageContext) -> None:
         if (

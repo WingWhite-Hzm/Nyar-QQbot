@@ -25,4 +25,5 @@ class CommandServices:
     ai_task_manager: Any = None
     ai_chat_state_store: Any = None
     ai_chat_trigger: Any = None
+    ai_chat_cancel_pending: Any = None
     dsh_gateway_client: Any = None

@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 from nyar_bot.ai.chat_state import AiChatStateStore
 from nyar_bot.commands.ai import handle_ai_command
@@ -57,6 +58,7 @@ class AiCommandTest(unittest.TestCase):
 
     def test_ai_command_can_turn_current_chat_on_and_off(self):
         services, state_store = self.make_services()
+        services.ai_chat_cancel_pending = Mock()
         context = make_context(".ai on")
 
         actions = handle_ai_command(context, services)
@@ -68,6 +70,7 @@ class AiCommandTest(unittest.TestCase):
 
         self.assertIn("已关闭", actions[0].content)
         self.assertFalse(state_store.is_enabled(context))
+        services.ai_chat_cancel_pending.assert_called_once()
 
     def test_ai_command_reports_usage_for_invalid_argument(self):
         services, _ = self.make_services()

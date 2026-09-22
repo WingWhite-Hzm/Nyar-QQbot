@@ -125,6 +125,21 @@ def _timestamp(value: datetime) -> str:
     return value.isoformat()
 
 
+def _same_idempotency_payload(left: SubmitRequest, right: SubmitRequest) -> bool:
+    ignored_fields = {"occurred_at", "deadline_at"}
+    return left.model_dump(mode="json", exclude=ignored_fields) == right.model_dump(
+        mode="json",
+        exclude=ignored_fields,
+    )
+
+
+def _same_delivery_outcome(left: DeliveryReceipt, right: DeliveryReceipt) -> bool:
+    return left.model_dump(mode="json", exclude={"recorded_at"}) == right.model_dump(
+        mode="json",
+        exclude={"recorded_at"},
+    )
+
+
 class SqliteGatewayStore:
     """SQLite data-access boundary for gateway-owned operational state."""
 
@@ -196,7 +211,10 @@ class SqliteGatewayStore:
             ).fetchone()
             if existing is not None:
                 record = self._record_from_row(existing)
-                if record.fingerprint != fingerprint:
+                if (
+                    record.fingerprint != fingerprint
+                    and not _same_idempotency_payload(record.request, request)
+                ):
                     raise IdempotencyConflictError("idempotency key payload mismatch")
                 return record
 
@@ -464,7 +482,7 @@ class SqliteGatewayStore:
             ).fetchone()
             if existing is not None:
                 stored = DeliveryReceipt.model_validate_json(existing["receipt_json"])
-                if stored != receipt:
+                if not _same_delivery_outcome(stored, receipt):
                     raise DeliveryConflictError("delivery receipt already recorded")
                 return stored
             connection.execute(

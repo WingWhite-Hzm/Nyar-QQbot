@@ -304,8 +304,10 @@ class DshGatewayClient:
         if not sender_id or len(sender_id) > 256:
             raise DshGatewayProtocolError("QQ sender ID is missing or too long")
 
-        now = datetime.now(timezone.utc)
-        occurred_at = _context_timestamp(context.timestamp, fallback=now)
+        occurred_at = _context_timestamp(
+            context.timestamp,
+            fallback=datetime.now(timezone.utc),
+        )
         digest = hashlib.sha256(
             f"{self.config.bot_id}\x1f{context.event_type}\x1f{message_id}".encode("utf-8")
         ).hexdigest()
@@ -323,7 +325,7 @@ class DshGatewayClient:
             "source_message_id": message_id,
             "occurred_at": occurred_at.isoformat(),
             "deadline_at": (
-                now + timedelta(seconds=self.config.request_timeout_seconds)
+                occurred_at + timedelta(seconds=self.config.request_timeout_seconds)
             ).isoformat(),
             "trigger": trigger,
             "text": text,

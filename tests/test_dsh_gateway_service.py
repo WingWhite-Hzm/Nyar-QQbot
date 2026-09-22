@@ -245,6 +245,21 @@ class DshGatewayServiceTest(unittest.TestCase):
 
         self.assertEqual(first.request_id, repeated.request_id)
 
+    def test_same_idempotency_key_ignores_retry_timestamps(self):
+        service = GatewayService(self.settings, FakeRunner())
+        request = self.make_request()
+        first = service.submit(request)
+        repeated = service.submit(
+            request.model_copy(
+                update={
+                    "occurred_at": request.occurred_at + timedelta(seconds=1),
+                    "deadline_at": request.deadline_at + timedelta(minutes=1),
+                }
+            )
+        )
+
+        self.assertEqual(first.request_id, repeated.request_id)
+
     def test_idempotency_key_rejects_changed_payload(self):
         service = GatewayService(self.settings, FakeRunner())
         service.submit(self.make_request())
@@ -293,6 +308,13 @@ class DshGatewayServiceTest(unittest.TestCase):
             )
             self.assertEqual(service.record_delivery(view.action.action_id, receipt), receipt)
             self.assertEqual(service.record_delivery(view.action.action_id, receipt), receipt)
+            retried = receipt.model_copy(
+                update={"recorded_at": receipt.recorded_at + timedelta(seconds=1)}
+            )
+            self.assertEqual(
+                service.record_delivery(view.action.action_id, retried),
+                receipt,
+            )
 
             changed = receipt.model_copy(update={"platform_message_id": "qq-reply-002"})
             with self.assertRaises(DeliveryConflictError):

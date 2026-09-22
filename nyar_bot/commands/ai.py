@@ -51,6 +51,9 @@ def handle_ai_command(
 
         if argument == "off":
             state_store.set_enabled(context, False)
+            cancel_pending = services.ai_chat_cancel_pending
+            if callable(cancel_pending):
+                cancel_pending(context)
             return [
                 Action.reply_text(
                     services.reply_templates.render("ai.switch.disabled")

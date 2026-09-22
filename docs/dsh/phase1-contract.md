@@ -27,7 +27,7 @@ Authorization: Bearer <NYAR_DSH_GATEWAY_TOKEN>
 
 ## 运行语义
 
-1. `idempotency_key` 对同一 Bot 必须唯一。相同键和相同请求返回原任务；相同键但内容不同返回 `idempotency_conflict`。
+1. `idempotency_key` 对同一 Bot 必须唯一。相同键和相同请求返回原任务；相同键但内容不同返回 `idempotency_conflict`。`occurred_at` 和 `deadline_at` 是可能在重试中变化的时间元数据，不参与幂等内容判定；已存在任务始终保留第一次提交的时间和 deadline。
 2. `scope.kind + scope.scope_id` 是会话隔离边界。私聊、群聊以及同一用户所在的不同群不得共享 DSH 会话。
 3. 回复目标只能来自原始请求。结果只有 `reply_to_message_id`，不能携带模型选择的群号或用户 ID。
 4. `deadline_at` 覆盖排队和生成时间，并为 QQ 投递预留时间。过期结果不得发送。
@@ -58,7 +58,7 @@ Authorization: Bearer <NYAR_DSH_GATEWAY_TOKEN>
 - 网关数据库由 `NYAR_DSH_DATABASE_PATH` 指定，默认位于 `data/dsh_gateway/gateway.sqlite3`，不得与 AI 记忆库或其他业务数据库混用。
 - 数据库启用 WAL、外键和 schema 版本检查；高于当前服务版本的数据库会拒绝启动，避免旧程序破坏新数据。
 - 会话表仅保存作用域哈希，不保存原始 `scope_id`；请求表为了恢复排队任务会保存完整请求正文，因此数据库属于本地敏感数据，必须保持在 Git 忽略目录并纳入本机访问控制与备份策略。
-- 已成功生成的动作 ID 和投递回执跨重启保持不变；相同回执可安全重试，不同回执会返回 `delivery_conflict`。
+- 已成功生成的动作 ID 和投递回执跨重启保持不变；状态、平台消息 ID 和错误字段相同的回执可安全重试，`recorded_at` 不参与冲突判定；不同投递结果会返回 `delivery_conflict`。
 
 ## 本地启动
 
@@ -94,6 +94,7 @@ QQBot 与 gateway 必须使用同一个令牌环境变量，但令牌值不得�
 - `dsh_gateway_url` 只允许无路径、查询参数和片段的 HTTP loopback 地址；客户端不会继承系统 HTTP 代理。
 - `timeout_seconds` 是从提交到得到最终动作的总等待时间；超时或 QQBot 任务取消时，客户端会请求 gateway 取消任务。
 - 原有 `.ai` 开关、私聊和群聊关键词触发规则继续生效；一期 DSH 模式不启用主动发言。协议仍兼容独立 `GROUP_AT_MESSAGE_CREATE` 事件的 `group_at` 类型，但正式部署启用群全量消息后，事件内容没有可供程序判断的机器人 `@` 标记，因此仅 `@机器人` 而正文不含关键词时不触发。
+- `.ai off` 会取消同一聊天域的在途 DSH 生成；即使取消与生成结束同时发生，QQBot 也会在投递前复核持久化开关的版本，并抑制旧版本生成的回复。
 - 客户端会再次校验 `reply_to_message_id` 等于原始 QQ 消息 ID，然后发送引用回复。发送成功记录 `sent`；发送结果不确定记录 `uncertain`。
 - DSH 错误只按稳定错误码映射到已有安全回复模板，不把远端错误正文或内部异常发送到 QQ。
 
