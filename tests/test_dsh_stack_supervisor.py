@@ -1,6 +1,8 @@
 import subprocess
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,6 +15,7 @@ from tools.run_dsh_stack import (
     DshStackSupervisor,
     build_child_environments,
     load_powershell_environment,
+    pending_gateway_request_count,
 )
 
 
@@ -52,6 +55,20 @@ class FakeClock:
 
     def sleep(self, seconds):
         self.value += seconds
+
+
+class FakeProcessJob:
+    def __init__(self, events, *, assign_error=None):
+        self.events = events
+        self.assign_error = assign_error
+
+    def assign(self, process):
+        self.events.append(f"assign:{process.name}")
+        if self.assign_error is not None:
+            raise self.assign_error
+
+    def close(self):
+        self.events.append("job:close")
 
 
 class DshStackEnvironmentTest(unittest.TestCase):
@@ -139,6 +156,23 @@ class DshStackEnvironmentTest(unittest.TestCase):
                 {"MODEL_KEY": "leaked-secret"},
             )
 
+    def test_pending_request_count_is_read_only_and_aggregate(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            database = Path(temporary_directory) / "gateway.sqlite3"
+            with closing(sqlite3.connect(database)) as connection:
+                connection.execute(
+                    "CREATE TABLE dsh_gateway_requests (status TEXT NOT NULL)"
+                )
+                connection.executemany(
+                    "INSERT INTO dsh_gateway_requests VALUES (?)",
+                    [("queued",), ("running",), ("succeeded",)],
+                )
+                connection.commit()
+
+            count = pending_gateway_request_count(database)
+
+        self.assertEqual(count, 2)
+
 
 class DshStackSupervisorTest(unittest.TestCase):
     def setUp(self):
@@ -157,6 +191,7 @@ class DshStackSupervisorTest(unittest.TestCase):
             "gateway_environment": {"ROLE": "gateway"},
             "bot_environment": {"ROLE": "bot"},
             "gateway_base_url": "http://127.0.0.1:8765",
+            "gateway_database_path": self.root / "gateway.sqlite3",
             "gateway_log_path": self.root / "logs" / "gateway.log",
             "bot_log_path": self.root / "logs" / "bot.log",
             "startup_timeout_seconds": 1.0,
@@ -164,6 +199,7 @@ class DshStackSupervisorTest(unittest.TestCase):
             "poll_interval_seconds": 0.1,
             "gateway_restart_limit": 1,
             "gateway_restart_backoff_seconds": 0.1,
+            "drain_timeout_seconds": 0,
         }
         values.update(overrides)
         return DshStackConfig(**values)
@@ -204,12 +240,17 @@ class DshStackSupervisorTest(unittest.TestCase):
     def test_readiness_timeout_never_starts_bot_and_stops_gateway(self):
         gateway = FakeProcess("gateway", [None] * 20, self.events)
         clock = FakeClock()
+        pending_calls = []
         supervisor = DshStackSupervisor(
-            self.make_config(startup_timeout_seconds=0.2),
+            self.make_config(
+                startup_timeout_seconds=0.2,
+                drain_timeout_seconds=1.0,
+            ),
             popen_factory=self.popen_factory([gateway]),
             ready_probe=lambda _url, _timeout: (_ for _ in ()).throw(
                 DshStackStartupError("not ready")
             ),
+            pending_counter=lambda path: pending_calls.append(path),
             monotonic=clock.monotonic,
             sleep=clock.sleep,
         )
@@ -219,6 +260,7 @@ class DshStackSupervisorTest(unittest.TestCase):
 
         self.assertNotIn("start:bot", self.events)
         self.assertIn("terminate:gateway", self.events)
+        self.assertEqual(pending_calls, [])
 
     def test_gateway_is_restarted_without_restarting_bot(self):
         gateway_one = FakeProcess("gateway-1", [None, 1], self.events)
@@ -319,6 +361,93 @@ class DshStackSupervisorTest(unittest.TestCase):
             supervisor._stop_process(process)
 
         self.assertEqual(self.events, ["signal:21", "wait:gateway"])
+
+    def test_children_are_assigned_to_process_job_and_job_closes_last(self):
+        gateway = FakeProcess("gateway", [None, None], self.events)
+        bot = FakeProcess("bot", [0], self.events)
+        process_job = FakeProcessJob(self.events)
+        supervisor = DshStackSupervisor(
+            self.make_config(),
+            popen_factory=self.popen_factory([gateway, bot]),
+            ready_probe=lambda _url, _timeout: None,
+            process_job=process_job,
+        )
+
+        supervisor.run()
+
+        self.assertIn("assign:gateway", self.events)
+        self.assertIn("assign:bot", self.events)
+        self.assertGreater(
+            self.events.index("job:close"),
+            self.events.index("terminate:gateway"),
+        )
+
+    def test_containment_failure_kills_uncontained_child(self):
+        gateway = FakeProcess("gateway", [None], self.events)
+        process_job = FakeProcessJob(
+            self.events,
+            assign_error=stack_module.ProcessContainmentError("denied"),
+        )
+        supervisor = DshStackSupervisor(
+            self.make_config(),
+            popen_factory=self.popen_factory([gateway]),
+            process_job=process_job,
+        )
+
+        with self.assertRaisesRegex(DshStackStartupError, "containment"):
+            supervisor.run()
+
+        self.assertIn("kill:gateway", self.events)
+        self.assertIn("job:close", self.events)
+
+    def test_shutdown_waits_for_pending_gateway_requests(self):
+        gateway = FakeProcess("gateway", [None, None, None, None], self.events)
+        bot = FakeProcess("bot", [0], self.events)
+        pending = [2, 1, 0]
+        clock = FakeClock()
+
+        def pending_counter(_path):
+            count = pending.pop(0)
+            self.events.append(f"pending:{count}")
+            return count
+
+        supervisor = DshStackSupervisor(
+            self.make_config(drain_timeout_seconds=1.0),
+            popen_factory=self.popen_factory([gateway, bot]),
+            ready_probe=lambda _url, _timeout: None,
+            pending_counter=pending_counter,
+            monotonic=clock.monotonic,
+            sleep=clock.sleep,
+        )
+
+        supervisor.run()
+
+        self.assertEqual(
+            [event for event in self.events if event.startswith("pending:")],
+            ["pending:2", "pending:1", "pending:0"],
+        )
+        self.assertLess(
+            self.events.index("pending:0"),
+            self.events.index("terminate:gateway"),
+        )
+
+    def test_drain_timeout_still_stops_gateway(self):
+        gateway = FakeProcess("gateway", [None] * 20, self.events)
+        bot = FakeProcess("bot", [0], self.events)
+        clock = FakeClock()
+        supervisor = DshStackSupervisor(
+            self.make_config(drain_timeout_seconds=0.2),
+            popen_factory=self.popen_factory([gateway, bot]),
+            ready_probe=lambda _url, _timeout: None,
+            pending_counter=lambda _path: 1,
+            monotonic=clock.monotonic,
+            sleep=clock.sleep,
+        )
+
+        supervisor.run()
+
+        self.assertGreaterEqual(clock.value, 0.2)
+        self.assertIn("terminate:gateway", self.events)
 
 
 if __name__ == "__main__":

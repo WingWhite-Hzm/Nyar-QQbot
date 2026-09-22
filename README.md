@@ -193,7 +193,7 @@ DSH 后端通过只监听本机回环地址的独立 gateway 接入，不复用�
 .\.venv\Scripts\python.exe tools\run_dsh_stack.py --allow-enabled-domains 0
 ```
 
-它会安全读取 `data/dsh_gateway/gateway-env.ps1` 和 `bot-env.ps1`，先等 gateway ready 再启动 QQBot，并保持模型凭据不进入 Bot 子进程。具体限制和参数见部署手册的“可选的统一监督预览”。
+它会安全读取 `data/dsh_gateway/gateway-env.ps1` 和 `bot-env.ps1`，先等 gateway ready 再启动 QQBot，保持模型凭据不进入 Bot 子进程，并在退出时排空在途请求。Windows 下使用 kill-on-close Job Object 防止监督器异常退出后遗留孤儿进程。具体限制和参数见部署手册的“可选的统一监督预览”。
 
 ## 6. 启用本地文件 RAG 与记忆向量检索
 

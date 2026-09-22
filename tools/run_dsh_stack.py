@@ -5,12 +5,14 @@ import json
 import os
 import re
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
@@ -26,6 +28,12 @@ from nyar_bot.ai.dsh_gateway_client import (
     DshGatewayConfigurationError,
 )
 from nyar_bot.config import ConfigError, load_ai_config
+from nyar_bot.process_job import (
+    NullProcessJob,
+    ProcessContainmentError,
+    ProcessJob,
+    create_process_job,
+)
 from services.dsh_gateway.settings import GatewaySettings, GatewaySettingsError
 from tools.check_dsh_deployment import DeploymentCheckError, validate_deployment
 
@@ -168,6 +176,26 @@ def probe_gateway_ready(base_url: str, timeout_seconds: float) -> None:
         raise DshStackStartupError("gateway readiness check failed") from error
 
 
+def pending_gateway_request_count(database_path: str | Path) -> int:
+    """Read only the aggregate count needed for graceful supervised shutdown."""
+    path = Path(database_path).expanduser().resolve()
+    uri = f"{path.as_uri()}?mode=ro"
+    try:
+        with closing(sqlite3.connect(uri, uri=True, timeout=1.0)) as connection:
+            row = connection.execute(
+                """
+                SELECT COUNT(*)
+                FROM dsh_gateway_requests
+                WHERE status IN ('queued', 'running')
+                """
+            ).fetchone()
+    except sqlite3.Error as error:
+        raise DshStackRuntimeError(
+            "gateway pending request count could not be read"
+        ) from error
+    return int(row[0]) if row is not None else 0
+
+
 @dataclass(frozen=True, slots=True)
 class DshStackConfig:
     project_root: Path
@@ -176,6 +204,7 @@ class DshStackConfig:
     gateway_environment: Mapping[str, str] = field(repr=False)
     bot_environment: Mapping[str, str] = field(repr=False)
     gateway_base_url: str
+    gateway_database_path: Path
     gateway_log_path: Path
     bot_log_path: Path
     startup_timeout_seconds: float = 90.0
@@ -183,6 +212,7 @@ class DshStackConfig:
     poll_interval_seconds: float = 0.25
     gateway_restart_limit: int = 3
     gateway_restart_backoff_seconds: float = 2.0
+    drain_timeout_seconds: float = 30.0
 
     def validate(self) -> None:
         if not self.gateway_command or not self.bot_command:
@@ -197,6 +227,8 @@ class DshStackConfig:
                 raise DshStackConfigurationError(f"{name} must be positive")
         if self.gateway_restart_limit < 0:
             raise DshStackConfigurationError("gateway restart limit cannot be negative")
+        if self.drain_timeout_seconds < 0:
+            raise DshStackConfigurationError("drain timeout cannot be negative")
 
 
 class DshStackSupervisor:
@@ -208,6 +240,8 @@ class DshStackSupervisor:
         *,
         popen_factory: Callable[..., subprocess.Popen] = subprocess.Popen,
         ready_probe: Callable[[str, float], None] = probe_gateway_ready,
+        pending_counter: Callable[[str | Path], int] = pending_gateway_request_count,
+        process_job: ProcessJob | None = None,
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ):
@@ -215,8 +249,15 @@ class DshStackSupervisor:
         self.config = config
         self.popen_factory = popen_factory
         self.ready_probe = ready_probe
+        self.pending_counter = pending_counter
         self.monotonic = monotonic
         self.sleep = sleep
+        if process_job is not None:
+            self.process_job = process_job
+        elif popen_factory is subprocess.Popen:
+            self.process_job = create_process_job()
+        else:
+            self.process_job = NullProcessJob()
         self.gateway_process: subprocess.Popen | None = None
         self.bot_process: subprocess.Popen | None = None
         self._gateway_log = None
@@ -264,8 +305,12 @@ class DshStackSupervisor:
                 self.sleep(self.config.poll_interval_seconds)
         finally:
             self._stop_process(self.bot_process)
-            self._stop_process(self.gateway_process)
-            self._close_logs()
+            try:
+                self._wait_for_gateway_drain()
+            finally:
+                self._stop_process(self.gateway_process)
+                self.process_job.close()
+                self._close_logs()
 
     def _open_logs(self) -> None:
         self.config.gateway_log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -301,9 +346,18 @@ class DshStackSupervisor:
         else:
             kwargs["start_new_session"] = True
         try:
-            return self.popen_factory(list(command), **kwargs)
+            process = self.popen_factory(list(command), **kwargs)
         except OSError as error:
             raise DshStackStartupError("child process could not be started") from error
+        try:
+            self.process_job.assign(process)
+        except ProcessContainmentError as error:
+            process.kill()
+            process.wait(timeout=self.config.shutdown_timeout_seconds)
+            raise DshStackStartupError(
+                "child process containment could not be established"
+            ) from error
+        return process
 
     def _wait_for_gateway(self, process: subprocess.Popen) -> None:
         deadline = self.monotonic() + self.config.startup_timeout_seconds
@@ -344,6 +398,30 @@ class DshStackSupervisor:
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=self.config.shutdown_timeout_seconds)
+
+    def _wait_for_gateway_drain(self) -> bool:
+        process = self.gateway_process
+        timeout = self.config.drain_timeout_seconds
+        if (
+            self.bot_process is None
+            or process is None
+            or process.poll() is not None
+            or timeout <= 0
+        ):
+            return False
+
+        deadline = self.monotonic() + timeout
+        while True:
+            try:
+                if self.pending_counter(self.config.gateway_database_path) == 0:
+                    return True
+            except (OSError, DshStackError, sqlite3.Error):
+                pass
+
+            remaining = deadline - self.monotonic()
+            if remaining <= 0 or process.poll() is not None:
+                return False
+            self.sleep(min(self.config.poll_interval_seconds, remaining))
 
 
 def _default_gateway_python(project_root: Path) -> Path:
@@ -409,6 +487,7 @@ def build_stack_config(args: argparse.Namespace) -> DshStackConfig:
         gateway_environment=gateway_environment,
         bot_environment=bot_environment,
         gateway_base_url=client_config.base_url,
+        gateway_database_path=gateway_settings.database_path.expanduser().resolve(),
         gateway_log_path=args.gateway_log.resolve(),
         bot_log_path=args.bot_log.resolve(),
         startup_timeout_seconds=args.startup_timeout,
@@ -416,6 +495,7 @@ def build_stack_config(args: argparse.Namespace) -> DshStackConfig:
         poll_interval_seconds=args.poll_interval,
         gateway_restart_limit=args.gateway_restart_limit,
         gateway_restart_backoff_seconds=args.gateway_restart_backoff,
+        drain_timeout_seconds=args.drain_timeout,
     )
 
 
@@ -458,6 +538,12 @@ def main() -> int:
     parser.add_argument("--poll-interval", type=float, default=0.25)
     parser.add_argument("--gateway-restart-limit", type=int, default=3)
     parser.add_argument("--gateway-restart-backoff", type=float, default=2.0)
+    parser.add_argument(
+        "--drain-timeout",
+        type=float,
+        default=30.0,
+        help="Seconds to let queued/running requests finish after QQBot stops.",
+    )
     parser.add_argument(
         "--allow-debug",
         action="store_true",
