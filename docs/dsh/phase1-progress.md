@@ -37,7 +37,7 @@
 - 执行超时、SDK 不可用、普通失败、空回复和未分类异常均有固定终态、错误码和重试语义；API 未预期异常统一返回安全 `internal_error`。
 - gateway 启动配置强制使用 loopback；部署门禁会交叉验证 QQBot/gateway 令牌、端口、数据库隔离、debug 和历史 `.ai on` 域数量。
 - 上线观察工具只读汇总请求状态、终态延迟、错误码、待处理任务、投递覆盖率和作用域类型计数，不读取或输出消息与身份字段。
-- 当前完整回归为 549 项；QQBot 客户端真实 loopback HTTP 联调、gateway 到 DSH SDK/本地模型冒烟均已通过。
+- 当前完整回归为 561 项；QQBot 客户端真实 loopback HTTP 联调、gateway 到 DSH SDK/本地模型冒烟均已通过。
 
 真实 QQ 上线测试与正式在线模型回归已按用户决定后置；届时仍按 [phase1-release-config.md](phase1-release-config.md) 和 [phase1-operations.md](phase1-operations.md) 执行。当前继续独立补齐 T1 长上下文边界测试和一期后生命周期演进的自动化设计。
 
@@ -61,3 +61,10 @@
 - 回归测试必须证明任何生产后端都不会从 QQBot 主进程创建模型服务子进程，同时验证在线 API 不可用时 gateway 和 QQBot 的既有安全降级行为。
 
 这一演进属于一期后的运维简化，不在当前真实 QQ 灰度期间切换，以免改变正在验证的进程与故障边界。
+
+### 已完成的第一个自动化切片
+
+- 新增 `tools/run_dsh_stack.py` 可选预览入口，不执行 PowerShell 脚本即可读取两组字面环境赋值。
+- 预检复用现有部署门禁；网关令牌必须匹配，且模型凭据与其他 gateway 专用变量不会进入 QQBot 子进程。
+- 自动化已覆盖 gateway ready 前不启动 Bot、ready 超时、子进程强制终止、退出顺序以及 gateway 崩溃后 Bot 不重启的受限恢复。
+- 尚未切换现行上线基线；下一步是 Windows Job Object 防孤儿保护、在途请求排空，以及将 llama.cpp 自动启动迁移到显式的开发/离线入口。

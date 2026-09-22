@@ -1,0 +1,492 @@
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Mapping, Sequence
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+
+from nyar_bot.ai.dsh_gateway_client import (
+    DshGatewayClientConfig,
+    DshGatewayConfigurationError,
+)
+from nyar_bot.config import ConfigError, load_ai_config
+from services.dsh_gateway.settings import GatewaySettings, GatewaySettingsError
+from tools.check_dsh_deployment import DeploymentCheckError, validate_deployment
+
+
+_ENV_ASSIGNMENT = re.compile(
+    r"^\s*\$env:([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([\"'])(.*)\2\s*(?:#.*)?$"
+)
+_GATEWAY_TOKEN_ENV = "NYAR_DSH_GATEWAY_TOKEN"
+
+
+class DshStackError(RuntimeError):
+    """The supervised DSH stack cannot start or continue safely."""
+
+
+class DshStackConfigurationError(DshStackError):
+    """The supervisor configuration is invalid."""
+
+
+class DshStackStartupError(DshStackError):
+    """A supervised child failed before the stack became ready."""
+
+
+class DshStackRuntimeError(DshStackError):
+    """A supervised child exhausted its runtime recovery policy."""
+
+
+def load_powershell_environment(path: str | Path) -> dict[str, str]:
+    """Read literal ``$env:NAME = "value"`` assignments without executing them."""
+    source = Path(path)
+    try:
+        lines = source.read_text(encoding="utf-8-sig").splitlines()
+    except OSError as error:
+        raise DshStackConfigurationError(
+            f"environment file could not be read: {source}"
+        ) from error
+
+    values: dict[str, str] = {}
+    for line_number, line in enumerate(lines, start=1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = _ENV_ASSIGNMENT.fullmatch(line)
+        if match is None:
+            raise DshStackConfigurationError(
+                f"unsupported environment assignment at {source}:{line_number}"
+            )
+        name, _quote, value = match.groups()
+        values[name] = value
+    return values
+
+
+def build_child_environments(
+    parent: Mapping[str, str],
+    gateway_overrides: Mapping[str, str],
+    bot_overrides: Mapping[str, str],
+    *,
+    bot_token_env: str = _GATEWAY_TOKEN_ENV,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Build child environments while keeping the model credential out of QQBot."""
+    gateway_environment = dict(parent)
+    gateway_environment.update(gateway_overrides)
+
+    gateway_token = gateway_environment.get(_GATEWAY_TOKEN_ENV, "").strip()
+    if len(gateway_token) < 32:
+        raise DshStackConfigurationError("gateway token is missing or too short")
+
+    credential_name = gateway_environment.get(
+        "NYAR_DSH_CREDENTIAL_ENV",
+        "QWEN_API_KEY",
+    ).strip()
+    if not credential_name:
+        raise DshStackConfigurationError("gateway credential environment name is empty")
+    if credential_name == bot_token_env:
+        raise DshStackConfigurationError(
+            "gateway model credential cannot share the QQBot token environment name"
+        )
+
+    configured_bot_token = bot_overrides.get(bot_token_env, "").strip()
+    if configured_bot_token and configured_bot_token != gateway_token:
+        raise DshStackConfigurationError("gateway and QQBot tokens do not match")
+    if credential_name in bot_overrides:
+        raise DshStackConfigurationError(
+            "QQBot environment must not contain the gateway model credential"
+        )
+
+    gateway_only_names = set(gateway_overrides) - {_GATEWAY_TOKEN_ENV}
+    bot_environment = dict(parent)
+    for name in tuple(bot_environment):
+        if (
+            name.startswith("NYAR_DSH_")
+            or name == credential_name
+            or name in gateway_only_names
+        ):
+            bot_environment.pop(name, None)
+
+    for name, value in bot_overrides.items():
+        if (
+            name != bot_token_env
+            and (name.startswith("NYAR_DSH_") or name in gateway_only_names)
+        ):
+            raise DshStackConfigurationError(
+                f"QQBot environment contains gateway-only setting: {name}"
+            )
+        bot_environment[name] = value
+    bot_environment[bot_token_env] = gateway_token
+    if bot_token_env != _GATEWAY_TOKEN_ENV:
+        bot_environment.pop(_GATEWAY_TOKEN_ENV, None)
+
+    return gateway_environment, bot_environment
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, file_pointer, code, message, headers, new_url):
+        return None
+
+
+def probe_gateway_ready(base_url: str, timeout_seconds: float) -> None:
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        _NoRedirectHandler(),
+    )
+    request = urllib.request.Request(
+        f"{base_url.rstrip('/')}/health/ready",
+        method="GET",
+    )
+    try:
+        with opener.open(request, timeout=timeout_seconds) as response:
+            payload = json.loads(response.read(4097))
+            if response.status != 200 or payload != {"status": "ready"}:
+                raise DshStackStartupError("gateway readiness check failed")
+    except DshStackStartupError:
+        raise
+    except (
+        OSError,
+        UnicodeError,
+        urllib.error.URLError,
+        json.JSONDecodeError,
+        ValueError,
+    ) as error:
+        raise DshStackStartupError("gateway readiness check failed") from error
+
+
+@dataclass(frozen=True, slots=True)
+class DshStackConfig:
+    project_root: Path
+    gateway_command: tuple[str, ...]
+    bot_command: tuple[str, ...]
+    gateway_environment: Mapping[str, str] = field(repr=False)
+    bot_environment: Mapping[str, str] = field(repr=False)
+    gateway_base_url: str
+    gateway_log_path: Path
+    bot_log_path: Path
+    startup_timeout_seconds: float = 90.0
+    shutdown_timeout_seconds: float = 10.0
+    poll_interval_seconds: float = 0.25
+    gateway_restart_limit: int = 3
+    gateway_restart_backoff_seconds: float = 2.0
+
+    def validate(self) -> None:
+        if not self.gateway_command or not self.bot_command:
+            raise DshStackConfigurationError("child command cannot be empty")
+        for name, value in (
+            ("startup timeout", self.startup_timeout_seconds),
+            ("shutdown timeout", self.shutdown_timeout_seconds),
+            ("poll interval", self.poll_interval_seconds),
+            ("gateway restart backoff", self.gateway_restart_backoff_seconds),
+        ):
+            if value <= 0:
+                raise DshStackConfigurationError(f"{name} must be positive")
+        if self.gateway_restart_limit < 0:
+            raise DshStackConfigurationError("gateway restart limit cannot be negative")
+
+
+class DshStackSupervisor:
+    """Supervise gateway and QQBot as isolated child processes."""
+
+    def __init__(
+        self,
+        config: DshStackConfig,
+        *,
+        popen_factory: Callable[..., subprocess.Popen] = subprocess.Popen,
+        ready_probe: Callable[[str, float], None] = probe_gateway_ready,
+        monotonic: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ):
+        config.validate()
+        self.config = config
+        self.popen_factory = popen_factory
+        self.ready_probe = ready_probe
+        self.monotonic = monotonic
+        self.sleep = sleep
+        self.gateway_process: subprocess.Popen | None = None
+        self.bot_process: subprocess.Popen | None = None
+        self._gateway_log = None
+        self._bot_log = None
+
+    def run(self) -> int:
+        """Run until QQBot exits; always stop QQBot before the gateway."""
+        try:
+            self._open_logs()
+            self.gateway_process = self._spawn(
+                self.config.gateway_command,
+                self.config.gateway_environment,
+                self._gateway_log,
+            )
+            self._wait_for_gateway(self.gateway_process)
+            self.bot_process = self._spawn(
+                self.config.bot_command,
+                self.config.bot_environment,
+                self._bot_log,
+            )
+
+            restart_count = 0
+            while True:
+                bot_status = self.bot_process.poll()
+                if bot_status is not None:
+                    return int(bot_status)
+
+                gateway_status = self.gateway_process.poll()
+                if gateway_status is not None:
+                    restart_count += 1
+                    if restart_count > self.config.gateway_restart_limit:
+                        raise DshStackRuntimeError(
+                            "gateway restart limit was exhausted"
+                        )
+                    self.sleep(
+                        self.config.gateway_restart_backoff_seconds * restart_count
+                    )
+                    self.gateway_process = self._spawn(
+                        self.config.gateway_command,
+                        self.config.gateway_environment,
+                        self._gateway_log,
+                    )
+                    self._wait_for_gateway(self.gateway_process)
+
+                self.sleep(self.config.poll_interval_seconds)
+        finally:
+            self._stop_process(self.bot_process)
+            self._stop_process(self.gateway_process)
+            self._close_logs()
+
+    def _open_logs(self) -> None:
+        self.config.gateway_log_path.parent.mkdir(parents=True, exist_ok=True)
+        self.config.bot_log_path.parent.mkdir(parents=True, exist_ok=True)
+        self._gateway_log = self.config.gateway_log_path.open("a", encoding="utf-8")
+        self._bot_log = self.config.bot_log_path.open("a", encoding="utf-8")
+
+    def _close_logs(self) -> None:
+        for handle_name in ("_bot_log", "_gateway_log"):
+            handle = getattr(self, handle_name)
+            if handle is not None:
+                handle.close()
+                setattr(self, handle_name, None)
+
+    def _spawn(
+        self,
+        command: Sequence[str],
+        environment: Mapping[str, str],
+        log_handle,
+    ) -> subprocess.Popen:
+        kwargs = {
+            "cwd": str(self.config.project_root),
+            "env": dict(environment),
+            "stdout": log_handle,
+            "stderr": subprocess.STDOUT,
+        }
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(
+                subprocess,
+                "CREATE_NEW_PROCESS_GROUP",
+                0,
+            )
+        else:
+            kwargs["start_new_session"] = True
+        try:
+            return self.popen_factory(list(command), **kwargs)
+        except OSError as error:
+            raise DshStackStartupError("child process could not be started") from error
+
+    def _wait_for_gateway(self, process: subprocess.Popen) -> None:
+        deadline = self.monotonic() + self.config.startup_timeout_seconds
+        while True:
+            status = process.poll()
+            if status is not None:
+                raise DshStackStartupError(
+                    f"gateway exited before readiness with status {status}"
+                )
+
+            remaining = deadline - self.monotonic()
+            if remaining <= 0:
+                raise DshStackStartupError("gateway readiness timed out")
+            try:
+                self.ready_probe(
+                    self.config.gateway_base_url,
+                    min(2.0, remaining),
+                )
+                return
+            except DshStackError:
+                pass
+            self.sleep(min(self.config.poll_interval_seconds, remaining))
+
+    def _stop_process(self, process: subprocess.Popen | None) -> None:
+        if process is None or process.poll() is not None:
+            return
+        interrupted = False
+        if os.name == "nt" and hasattr(signal, "CTRL_BREAK_EVENT"):
+            try:
+                process.send_signal(signal.CTRL_BREAK_EVENT)
+                interrupted = True
+            except (AttributeError, OSError, ValueError):
+                pass
+        if not interrupted:
+            process.terminate()
+        try:
+            process.wait(timeout=self.config.shutdown_timeout_seconds)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=self.config.shutdown_timeout_seconds)
+
+
+def _default_gateway_python(project_root: Path) -> Path:
+    executable = "python.exe" if os.name == "nt" else "python"
+    bin_directory = "Scripts" if os.name == "nt" else "bin"
+    candidates = (
+        project_root.parent / ".venv-dsh" / bin_directory / executable,
+        project_root / ".venv-dsh" / bin_directory / executable,
+    )
+    return next((candidate for candidate in candidates if candidate.is_file()), candidates[0])
+
+
+def build_stack_config(args: argparse.Namespace) -> DshStackConfig:
+    ai_config = load_ai_config(args.config)
+    if not ai_config.enabled or ai_config.backend != "dsh":
+        raise DshStackConfigurationError("QQBot AI backend must be enabled as dsh")
+
+    client_config = DshGatewayClientConfig.from_ai_config(ai_config)
+    try:
+        client_config.validate()
+    except DshGatewayConfigurationError as error:
+        raise DshStackConfigurationError("QQBot gateway client is invalid") from error
+
+    gateway_overrides = load_powershell_environment(args.gateway_env)
+    bot_overrides = load_powershell_environment(args.bot_env)
+    gateway_environment, bot_environment = build_child_environments(
+        os.environ,
+        gateway_overrides,
+        bot_overrides,
+        bot_token_env=client_config.token_env,
+    )
+    gateway_settings = GatewaySettings.from_env(
+        gateway_environment,
+        project_root=PROJECT_ROOT,
+    )
+    parsed_gateway_url = urllib.parse.urlsplit(client_config.base_url)
+    if (parsed_gateway_url.port or 80) != gateway_settings.port:
+        raise DshStackConfigurationError(
+            "QQBot and gateway endpoints do not match"
+        )
+    validate_deployment(
+        ai_config,
+        gateway_settings,
+        bot_environment,
+        project_root=PROJECT_ROOT,
+        allow_debug=args.allow_debug,
+        allowed_enabled_domains=args.allow_enabled_domains,
+    )
+
+    gateway_python = Path(args.gateway_python).expanduser().resolve()
+    bot_python = Path(args.bot_python).expanduser().resolve()
+    for name, executable in (
+        ("gateway Python", gateway_python),
+        ("QQBot Python", bot_python),
+    ):
+        if not executable.is_file():
+            raise DshStackConfigurationError(f"{name} does not exist")
+
+    return DshStackConfig(
+        project_root=PROJECT_ROOT,
+        gateway_command=(str(gateway_python), "-m", "services.dsh_gateway"),
+        bot_command=(str(bot_python), str(PROJECT_ROOT / "main.py")),
+        gateway_environment=gateway_environment,
+        bot_environment=bot_environment,
+        gateway_base_url=client_config.base_url,
+        gateway_log_path=args.gateway_log.resolve(),
+        bot_log_path=args.bot_log.resolve(),
+        startup_timeout_seconds=args.startup_timeout,
+        shutdown_timeout_seconds=gateway_settings.shutdown_timeout_seconds,
+        poll_interval_seconds=args.poll_interval,
+        gateway_restart_limit=args.gateway_restart_limit,
+        gateway_restart_backoff_seconds=args.gateway_restart_backoff,
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Start and supervise the DSH gateway and QQBot together.",
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=PROJECT_ROOT / "config.json",
+    )
+    parser.add_argument(
+        "--gateway-env",
+        type=Path,
+        default=PROJECT_ROOT / "data" / "dsh_gateway" / "gateway-env.ps1",
+    )
+    parser.add_argument(
+        "--bot-env",
+        type=Path,
+        default=PROJECT_ROOT / "data" / "dsh_gateway" / "bot-env.ps1",
+    )
+    parser.add_argument(
+        "--gateway-python",
+        type=Path,
+        default=_default_gateway_python(PROJECT_ROOT),
+    )
+    parser.add_argument("--bot-python", type=Path, default=Path(sys.executable))
+    parser.add_argument(
+        "--gateway-log",
+        type=Path,
+        default=PROJECT_ROOT / "data" / "logs" / "dsh-gateway-supervised.log",
+    )
+    parser.add_argument(
+        "--bot-log",
+        type=Path,
+        default=PROJECT_ROOT / "data" / "logs" / "qqbot-supervised.log",
+    )
+    parser.add_argument("--startup-timeout", type=float, default=90.0)
+    parser.add_argument("--poll-interval", type=float, default=0.25)
+    parser.add_argument("--gateway-restart-limit", type=int, default=3)
+    parser.add_argument("--gateway-restart-backoff", type=float, default=2.0)
+    parser.add_argument(
+        "--allow-debug",
+        action="store_true",
+        help="Allow NYAR_DSH_DEBUG=true for a short diagnostic session.",
+    )
+    parser.add_argument(
+        "--allow-enabled-domains",
+        type=int,
+        default=0,
+        help="Require exactly this many pre-existing .ai-enabled chat domains.",
+    )
+    args = parser.parse_args()
+
+    try:
+        config = build_stack_config(args)
+        print("DSH stack preflight: OK")
+        return DshStackSupervisor(config).run()
+    except KeyboardInterrupt:
+        print("DSH stack stopped by operator")
+        return 130
+    except (
+        ConfigError,
+        DeploymentCheckError,
+        GatewaySettingsError,
+        DshStackError,
+    ) as error:
+        print(f"DSH stack failed: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

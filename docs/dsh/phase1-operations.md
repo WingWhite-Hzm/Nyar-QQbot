@@ -1,6 +1,6 @@
 # DSH 一期部署、灰度与回滚
 
-更新时间：2026-09-21
+更新时间：2026-09-22
 
 本文用于把已通过自动化测试的 DSH 链路接入真实 QQ 账号。整个过程保持 gateway 只监听本机回环地址，QQBot 与 gateway 使用独立 Python 环境，真实聊天域逐个开启。
 
@@ -112,6 +112,21 @@ $env:NYAR_DSH_GATEWAY_TOKEN="<与 gateway 完全相同的随机令牌>"
    环境变量只对当前 PowerShell 进程及其子进程生效；不能在一个终端加载 `bot-env.ps1`，再到另一个终端启动 QQBot。
 
 gateway 必须先启动、后停止；QQBot 必须后启动、先停止。不要把 Uvicorn worker 数量提高到 `1` 以上，也不要把监听地址改为 `0.0.0.0` 或局域网地址。
+
+### 3.1 可选的统一监督预览
+
+`tools/run_dsh_stack.py` 已提供一期后统一生命周期入口的首个可测试切片。它直接读取上述两个 PowerShell 环境文件中的字面量赋值，不执行脚本，因此无需先用点操作符加载环境：
+
+```powershell
+.\.venv\Scripts\python.exe tools\run_dsh_stack.py `
+  --allow-enabled-domains 2
+```
+
+`--allow-enabled-domains` 必须填写已人工确认的实际 `.ai on` 域数。默认会自动寻找项目同级或项目内的 `.venv-dsh`；其他位置可用 `--gateway-python` 显式指定。
+
+该入口会执行原有跨配置门禁，将模型凭据从 QQBot 子进程环境移除，等 gateway `ready` 后才启动 QQBot，并在退出时先停 QQBot、后停 gateway。gateway 异常退出时最多按退避策略重启 3 次，QQBot 不随之重启。两个子进程日志分别写入 `data/logs/dsh-gateway-supervised.log` 和 `data/logs/qqbot-supervised.log`。
+
+当前该入口仍是预览功能，不取代本节上方的正式手工启动基线。在 Windows Job Object 的主进程强制退出防孤儿保护、在途请求排空和真实环境回归完成前，不将它作为正式上线唯一入口。
 
 ## 4. 真实 QQ 灰度
 
