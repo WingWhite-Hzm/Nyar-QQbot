@@ -171,6 +171,18 @@ gateway 异常退出时最多按退避策略重启 3 次，QQBot 不随之重启
 
 私聊、群聊和故障演练全部通过，并稳定观察至少 30 分钟后，才可逐个聊天域扩大 `.ai on` 范围。每次扩大后重新运行在线门禁，并把 `--allow-enabled-domains` 设置为已经人工确认的准确数量。
 
+扩大前还必须运行只读阈值门禁，并把期望会话数改为当前已经批准的准确数量：
+
+```powershell
+.\.venv-dsh\Scripts\python.exe tools\check_dsh_rollout.py `
+  --database data\dsh_gateway\gateway.sqlite3 `
+  --minutes 30 `
+  --expected-private-sessions 1 `
+  --expected-group-sessions 1
+```
+
+只有 `decision=continue` 返回成功退出码；`collect` 表示样本不足，`pause` 或 `stop` 表示命中观察阈值。该结果不能替代跨域隔离、回复目标和日志白名单的人工验收。
+
 ## 5. 验收标准
 
 - gateway 始终只绑定 loopback，access log 关闭，常规运行 `debug=false`；

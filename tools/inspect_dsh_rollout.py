@@ -59,10 +59,13 @@ def build_rollout_snapshot(
     database_path: str | Path,
     *,
     window_minutes: int = 30,
+    receipt_grace_seconds: int = 15,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     if window_minutes <= 0:
         raise RolloutInspectionError("window_minutes_invalid")
+    if receipt_grace_seconds < 0:
+        raise RolloutInspectionError("receipt_grace_seconds_invalid")
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     since = current - timedelta(minutes=window_minutes)
     path = Path(database_path).expanduser().resolve()
@@ -115,6 +118,7 @@ def build_rollout_snapshot(
     terminal_latencies: list[int] = []
     pending_ages: list[int] = []
     succeeded_request_ids: set[str] = set()
+    receipt_due_request_ids: set[str] = set()
     for row in request_rows:
         status = str(row["status"])
         request_statuses[status] += 1
@@ -129,7 +133,10 @@ def build_rollout_snapshot(
                 max(0, round((updated_at - created_at).total_seconds() * 1000))
             )
             if status == "succeeded":
-                succeeded_request_ids.add(str(row["request_id"]))
+                request_id = str(row["request_id"])
+                succeeded_request_ids.add(request_id)
+                if updated_at <= current - timedelta(seconds=receipt_grace_seconds):
+                    receipt_due_request_ids.add(request_id)
         elif status in {"queued", "running"}:
             pending_ages.append(max(0, round((current - created_at).total_seconds())))
         if status == "failed":
@@ -180,6 +187,9 @@ def build_rollout_snapshot(
         "delivery_receipt_rate": (
             round(receipted_succeeded / succeeded, 4) if succeeded else None
         ),
+        "delivery_receipt_overdue": len(
+            receipt_due_request_ids - delivered_request_ids
+        ),
         "sessions": {
             "total": sum(session_counts.values()),
             "by_scope_kind": session_counts,
@@ -204,6 +214,7 @@ def _render_text(snapshot: dict[str, Any]) -> str:
         f"delivery_statuses={json.dumps(snapshot['delivery_statuses'], sort_keys=True)}",
         f"delivery_errors={json.dumps(snapshot['delivery_errors'], sort_keys=True)}",
         f"delivery_receipt_rate={snapshot['delivery_receipt_rate']}",
+        f"delivery_receipt_overdue={snapshot['delivery_receipt_overdue']}",
         f"sessions={json.dumps(snapshot['sessions'], sort_keys=True)}",
     ]
     return "\n".join(lines)
@@ -215,6 +226,7 @@ def main() -> int:
     )
     parser.add_argument("--database", type=Path, required=True)
     parser.add_argument("--minutes", type=int, default=30)
+    parser.add_argument("--receipt-grace-seconds", type=int, default=15)
     parser.add_argument("--format", choices=("text", "json"), default="text")
     args = parser.parse_args()
 
@@ -222,6 +234,7 @@ def main() -> int:
         snapshot = build_rollout_snapshot(
             args.database,
             window_minutes=args.minutes,
+            receipt_grace_seconds=args.receipt_grace_seconds,
         )
     except RolloutInspectionError as error:
         print(f"DSH rollout inspection failed: {error}", file=sys.stderr)

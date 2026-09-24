@@ -148,6 +148,18 @@ if ($env:NYAR_DSH_GATEWAY_TOKEN.Length -lt 32) {
 
 需要保存机器可读结果时添加 `--format json`。工具只读取状态、时间、稳定错误码和作用域类型计数，不输出请求 ID、动作 ID、消息、昵称、QQ 标识、回复或本机路径。
 
+完成一个观察窗口后，用同一数据库执行自动阈值门禁。以下示例对应已经批准 `1` 个私聊和 `1` 个群聊的阶段：
+
+```powershell
+.\.venv-dsh\Scripts\python.exe tools\check_dsh_rollout.py `
+  --database data\dsh_gateway\gateway.sqlite3 `
+  --minutes 30 `
+  --expected-private-sessions 1 `
+  --expected-group-sessions 1
+```
+
+`decision=collect` 表示终态样本不足 20 个，继续采集但不能扩大；`continue` 才允许进入下一阶段；`pause` 和 `stop` 均返回非零退出码并要求先排查。取消或 gateway 重启只有在明确执行对应故障演练时才能分别通过 `--allow-cancelled`、`--allow-gateway-restarted` 声明数量；声明豁免不会绕过成功率和延迟阈值。自动门禁无法判断跨域串话、回复目标、日志泄露或未持久化的 HTTP 拒绝，仍必须人工检查本节的安全指标和 gateway 日志。
+
 ## 6. 观察参数与阈值
 
 ### 必须为零的安全指标
@@ -172,6 +184,7 @@ if ($env:NYAR_DSH_GATEWAY_TOKEN.Length -lt 32) {
 | `pending.count` | `0–1` | `2–4` | `>= 5` 或 `queue_full` |
 | `pending.oldest_seconds` | `< 10` | `10–30` | `> 30` |
 | `delivery_receipt_rate` | `1.0`（发送后 15 秒观察） | 短时低于 1.0 | 15 秒后仍低于 1.0 |
+| `delivery_receipt_overdue` | `0` | — | `> 0` |
 
 `cancelled` 只允许出现在明确执行的取消演练中；`expired`、`internal_error`、`storage_unavailable`、非演练的 `gateway_restarted`、`idempotency_conflict` 和 `delivery_conflict` 都要求停止扩大范围并定位。`dsh_unavailable` 或 `not_ready` 连续出现两次时停止本轮。
 

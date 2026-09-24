@@ -135,6 +135,7 @@ class DshRolloutInspectionTest(unittest.TestCase):
         self.assertEqual(snapshot["request_errors"], {"timeout": 1})
         self.assertEqual(snapshot["delivery_statuses"], {"sent": 1})
         self.assertEqual(snapshot["delivery_receipt_rate"], 1.0)
+        self.assertEqual(snapshot["delivery_receipt_overdue"], 0)
         self.assertEqual(
             snapshot["sessions"],
             {"total": 2, "by_scope_kind": {"group": 1, "private": 1}},
@@ -148,6 +149,36 @@ class DshRolloutInspectionTest(unittest.TestCase):
             "database_unavailable",
         ):
             build_rollout_snapshot(self.root / "missing.sqlite3")
+
+    def test_overdue_receipt_count_excludes_recent_success(self):
+        connection = sqlite3.connect(self.database)
+        try:
+            self._insert_request(
+                connection,
+                status="succeeded",
+                request_id="req-overdue",
+                age_seconds=40,
+                duration_seconds=4,
+            )
+            self._insert_request(
+                connection,
+                status="succeeded",
+                request_id="req-recent",
+                age_seconds=5,
+                duration_seconds=4,
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        snapshot = build_rollout_snapshot(
+            self.database,
+            window_minutes=30,
+            receipt_grace_seconds=15,
+            now=self.now,
+        )
+
+        self.assertEqual(snapshot["delivery_receipt_overdue"], 1)
 
 
 if __name__ == "__main__":
