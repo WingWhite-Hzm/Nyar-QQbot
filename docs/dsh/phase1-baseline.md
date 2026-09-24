@@ -24,6 +24,7 @@
 - [requirements-dsh.txt](../../requirements-dsh.txt) 固定独立 DSH 环境的直接依赖。
 - [check_dsh_profile.py](../../tools/check_dsh_profile.py) 校验 SDK／运行时版本及安全覆盖层展开结果。
 - [smoke_dsh_chat.py](../../tools/smoke_dsh_chat.py) 通过安全覆盖层执行真实模型调用；本地开发时添加 `--manage-local-model`，会话连续性测试再添加 `--multi-turn`。
+- [probe_dsh_context_window.py](../../tools/probe_dsh_context_window.py) 使用独立会话在多个压力档位验证首轮标记保留；只输出轮次、累计测试提示字符数、耗时和状态，不输出提示词、标记或模型回复。
 - [smoke_dsh_gateway.py](../../tools/smoke_dsh_gateway.py) 验证 HTTP、SQLite 持久队列、SDK 和真实本地模型的完整 T3/T4 链路。
 - DSH 运行数据继续使用被 Git 忽略的独立目录，不写入源码或提交凭据。
 

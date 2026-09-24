@@ -71,6 +71,17 @@ $env:NYAR_DSH_GATEWAY_TOKEN="<与 gateway 完全相同的随机令牌>"
 .\.venv-dsh\Scripts\python.exe tools\smoke_dsh_gateway.py
 ```
 
+长上下文边界使用单独的、按用户决定后置执行的模型探针。运行时先停止 gateway，确认目标模型端点可用，再执行：
+
+```powershell
+.\.venv-dsh\Scripts\python.exe tools\probe_dsh_context_window.py `
+  --gateway-env data\dsh_gateway\gateway-env.ps1 `
+  --case-turns 2,6,10 `
+  --payload-chars 600
+```
+
+每个压力档位使用独立 DSH 会话，避免较短档位的回忆问题把首轮标记刷新到后续上下文。探针使用独立的 `data/dsh_context_probe_workspace`，只输出轮次、累计测试提示字符数、耗时和通过状态；不会输出随机标记、提示词、模型回复或凭据。三个档位全部通过才能把“连续最多 10 个用户轮次”从待验证限制改为已验证边界，不能根据本地模型结果推断另一个在线模型也通过。
+
 部署门禁会检查：
 
 - QQBot 已启用 `dsh` 且主动回复关闭；
