@@ -68,6 +68,19 @@ class DshGatewaySettingsTest(unittest.TestCase):
         with self.assertRaisesRegex(GatewaySettingsError, "NYAR_DSH_DEBUG"):
             GatewaySettings.from_env(values, project_root=self.root)
 
+    def test_instance_id_is_optional_and_must_be_safe(self):
+        defaults = GatewaySettings.from_env(self.valid_env(), project_root=self.root)
+        self.assertEqual(defaults.instance_id, "")
+
+        values = self.valid_env()
+        values["NYAR_DSH_INSTANCE_ID"] = "nyar-supervisor-abc123"
+        configured = GatewaySettings.from_env(values, project_root=self.root)
+        self.assertEqual(configured.instance_id, "nyar-supervisor-abc123")
+
+        values["NYAR_DSH_INSTANCE_ID"] = "unsafe instance"
+        with self.assertRaisesRegex(GatewaySettingsError, "safe identifier"):
+            GatewaySettings.from_env(values, project_root=self.root)
+
     def test_gateway_host_must_remain_on_loopback(self):
         values = self.valid_env()
         values["NYAR_DSH_HOST"] = "0.0.0.0"

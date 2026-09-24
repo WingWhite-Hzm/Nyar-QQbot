@@ -1,6 +1,6 @@
 # DSH 一期部署、灰度与回滚
 
-更新时间：2026-09-22
+更新时间：2026-09-24
 
 本文用于把已通过自动化测试的 DSH 链路接入真实 QQ 账号。整个过程保持 gateway 只监听本机回环地址，QQBot 与 gateway 使用独立 Python 环境，真实聊天域逐个开启。
 
@@ -124,7 +124,7 @@ gateway 必须先启动、后停止；QQBot 必须后启动、先停止。不要
 
 `--allow-enabled-domains` 必须填写已人工确认的实际 `.ai on` 域数。默认会自动寻找项目同级或项目内的 `.venv-dsh`；其他位置可用 `--gateway-python` 显式指定。
 
-该入口会执行原有跨配置门禁，将模型凭据从 QQBot 子进程环境移除，等 gateway `ready` 后才启动 QQBot，并在退出时先停 QQBot、后停 gateway。停止 Bot 后会只读轮询 gateway SQLite 中 `queued/running` 的聚合数量，默认给在途请求 30 秒完成时间；可用 `--drain-timeout` 调整，超时后仍会按 gateway 既有取消/恢复语义停止。
+该入口会执行原有跨配置门禁，将模型凭据从 QQBot 子进程环境移除，等 gateway `ready` 后才启动 QQBot，并在退出时先停 QQBot、后停 gateway。启动前若目标端口已经被占用，监督器会直接拒绝启动；每次监督运行还会生成随机实例标识并核对 readiness 回包，防止把旧 gateway 或其他进程误认成本次子进程。停止 Bot 后会只读轮询 gateway SQLite 中 `queued/running` 的聚合数量，默认给在途请求 30 秒完成时间；可用 `--drain-timeout` 调整，超时后仍会按 gateway 既有取消/恢复语义停止。
 
 gateway 异常退出时最多按退避策略重启 3 次，QQBot 不随之重启。Windows 子进程加入启用 `KILL_ON_JOB_CLOSE` 的 Job Object；即使监督器被强制终止，操作系统也会回收子进程，不留下孤儿 gateway。两个子进程日志分别写入 `data/logs/dsh-gateway-supervised.log` 和 `data/logs/qqbot-supervised.log`。
 

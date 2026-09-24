@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
@@ -67,6 +68,7 @@ class GatewaySettings:
     credential_env: str
     credential_value: str = field(repr=False)
     environment: str = "development"
+    instance_id: str = ""
     debug: bool = False
     system_prompt: str = field(default=DEFAULT_SYSTEM_PROMPT, repr=False)
     host: str = "127.0.0.1"
@@ -121,6 +123,7 @@ class GatewaySettings:
             credential_env=credential_env,
             credential_value=required(credential_env),
             environment=values.get("NYAR_DSH_ENVIRONMENT", "development").strip(),
+            instance_id=values.get("NYAR_DSH_INSTANCE_ID", "").strip(),
             debug=_boolean(values.get("NYAR_DSH_DEBUG", "false"), "NYAR_DSH_DEBUG"),
             system_prompt=values.get("NYAR_DSH_SYSTEM_PROMPT", DEFAULT_SYSTEM_PROMPT).strip(),
             host=values.get("NYAR_DSH_HOST", "127.0.0.1").strip(),
@@ -158,6 +161,13 @@ class GatewaySettings:
             raise GatewaySettingsError("NYAR_DSH_GATEWAY_TOKEN must contain at least 32 characters")
         if not self.environment:
             raise GatewaySettingsError("NYAR_DSH_ENVIRONMENT cannot be empty")
+        if self.instance_id and (
+            len(self.instance_id) > 128
+            or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]*", self.instance_id) is None
+        ):
+            raise GatewaySettingsError(
+                "NYAR_DSH_INSTANCE_ID must be a safe identifier"
+            )
         if not self.provider:
             raise GatewaySettingsError("NYAR_DSH_PROVIDER cannot be empty")
         if not self.model:

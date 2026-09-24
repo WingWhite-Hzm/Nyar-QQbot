@@ -1,6 +1,6 @@
 # DSH 一期故障矩阵与诊断
 
-更新时间：2026-09-22
+更新时间：2026-09-24
 
 本表定义一期可观测的失败语义。QQBot 只能依据稳定错误码决定是否提示用户，不得把 gateway、DSH SDK、模型或本机异常正文转发到 QQ。
 
@@ -46,6 +46,16 @@
 | 回执写入失败 | 只记录动作 ID 和异常类型；不因此重复发送 QQ 消息 |
 | gateway 返回非法 JSON、超大响应或危险错误码 | 按协议错误拒绝；正文不进入用户回复或日志 |
 
+## 统一监督预览
+
+| 场景 | 处理 |
+|---|---|
+| gateway 目标端口在启动前已被占用 | 不创建任何子进程，提示先停止旧实例或释放端口 |
+| readiness 返回的实例标识与本次监督运行不一致 | 停止刚创建的 gateway 子进程，不启动 QQBot |
+| gateway 未在时限内 ready 或提前退出 | 停止 gateway，不启动 QQBot |
+| gateway 运行中异常退出 | 在上限内退避重启 gateway；QQBot 不随之重启 |
+| 监督器被强制终止 | Windows Job Object 回收 gateway 与 QQBot 子进程 |
+
 ## 日志白名单
 
 常规日志允许出现：
@@ -68,4 +78,4 @@
 4. `uncertain`、`gateway_restarted` 和客户端超时都不得盲目重发；先核对原请求与投递状态。
 5. SQLite 含请求正文，只能在本机受控环境检查，不得复制到日志、工单或聊天记录。
 
-对应自动化覆盖位于 `tests/test_dsh_gateway_diagnostics.py`、`tests/test_dsh_gateway_api.py`、`tests/test_dsh_gateway_service.py`、`tests/test_dsh_gateway_client.py` 和 `tests/test_bot_message_handling.py`。
+对应自动化覆盖位于 `tests/test_dsh_gateway_diagnostics.py`、`tests/test_dsh_gateway_api.py`、`tests/test_dsh_gateway_service.py`、`tests/test_dsh_gateway_client.py`、`tests/test_dsh_stack_supervisor.py` 和 `tests/test_bot_message_handling.py`。

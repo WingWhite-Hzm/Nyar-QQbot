@@ -1,6 +1,6 @@
 # DSH 一期进度
 
-更新时间：2026-09-22
+更新时间：2026-09-24
 
 | 任务 | 状态 | 当前产物 | 剩余工作 |
 |---|---|---|---|
@@ -37,7 +37,7 @@
 - 执行超时、SDK 不可用、普通失败、空回复和未分类异常均有固定终态、错误码和重试语义；API 未预期异常统一返回安全 `internal_error`。
 - gateway 启动配置强制使用 loopback；部署门禁会交叉验证 QQBot/gateway 令牌、端口、数据库隔离、debug 和历史 `.ai on` 域数量。
 - 上线观察工具只读汇总请求状态、终态延迟、错误码、待处理任务、投递覆盖率和作用域类型计数，不读取或输出消息与身份字段。
-- 当前完整回归为 581 项；QQBot 客户端真实 loopback HTTP 联调、gateway 到 DSH SDK/本地模型冒烟均已通过。
+- 当前完整回归为 586 项；QQBot 客户端真实 loopback HTTP 联调、gateway 到 DSH SDK/本地模型冒烟均已通过。
 
 真实 QQ 上线测试与正式在线模型回归已按用户决定后置；届时仍按 [phase1-release-config.md](phase1-release-config.md) 和 [phase1-operations.md](phase1-operations.md) 执行。当前继续独立补齐 T1 长上下文边界测试和一期后生命周期演进的自动化设计。
 
@@ -69,4 +69,5 @@
 - 自动化已覆盖 gateway ready 前不启动 Bot、ready 超时、子进程强制终止、退出顺序以及 gateway 崩溃后 Bot 不重启的受限恢复。
 - Windows 子进程已加入启用 `KILL_ON_JOB_CLOSE` 的 Job Object，防止监督器强制退出后遗留孤儿进程；子进程无法加入安全边界时监督器拒绝继续启动。
 - 正常退出已在停止 Bot 后只读轮询 gateway SQLite 的 `queued/running` 聚合数量，在可配置宽限期内排空；超时则回到既有安全取消与重启恢复语义。
+- 启动前已检测 gateway 端口占用；每次监督运行向 gateway 注入随机实例标识并核对 readiness，旧实例或其他监听进程不能触发 QQBot 启动。
 - llama.cpp 自动启动已迁移到显式开发/离线入口；尚未切换现行上线基线，余下是按用户决定后置的真实环境回归。

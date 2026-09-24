@@ -1,6 +1,7 @@
 import tempfile
 import time
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock
@@ -104,6 +105,15 @@ class DshGatewayApiTest(unittest.TestCase):
             self.assertEqual(client.get("/health/live").json(), {"status": "ok"})
             self.wait_ready(client)
             self.assertEqual(client.get("/health/ready").json(), {"status": "ready"})
+
+    def test_ready_endpoint_exposes_only_supervisor_instance_identity(self):
+        settings = replace(self.settings, instance_id="nyar-supervisor-test")
+        with TestClient(create_app(settings, runner=ApiFakeRunner())) as client:
+            self.wait_ready(client)
+            self.assertEqual(
+                client.get("/health/ready").json(),
+                {"status": "ready", "instance_id": "nyar-supervisor-test"},
+            )
 
     def test_protected_endpoint_requires_constant_shape_bearer_auth(self):
         with TestClient(create_app(self.settings, runner=ApiFakeRunner())) as client:

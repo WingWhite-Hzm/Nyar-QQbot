@@ -1,5 +1,6 @@
-import subprocess
+import socket
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from contextlib import closing
@@ -14,6 +15,7 @@ from tools.run_dsh_stack import (
     DshStackStartupError,
     DshStackSupervisor,
     build_child_environments,
+    gateway_endpoint_occupied,
     load_powershell_environment,
     pending_gateway_request_count,
 )
@@ -72,6 +74,16 @@ class FakeProcessJob:
 
 
 class DshStackEnvironmentTest(unittest.TestCase):
+    def test_detects_an_occupied_gateway_endpoint(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            port = listener.getsockname()[1]
+
+            self.assertTrue(
+                gateway_endpoint_occupied(f"http://127.0.0.1:{port}")
+            )
+
     def test_reads_literal_powershell_environment_without_executing_it(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             path = Path(temporary_directory) / "gateway-env.ps1"
@@ -194,6 +206,7 @@ class DshStackSupervisorTest(unittest.TestCase):
             "gateway_database_path": self.root / "gateway.sqlite3",
             "gateway_log_path": self.root / "logs" / "gateway.log",
             "bot_log_path": self.root / "logs" / "bot.log",
+            "gateway_instance_id": "",
             "startup_timeout_seconds": 1.0,
             "shutdown_timeout_seconds": 1.0,
             "poll_interval_seconds": 0.1,
@@ -221,9 +234,10 @@ class DshStackSupervisorTest(unittest.TestCase):
 
         def ready_probe(_url, _timeout):
             self.events.append("gateway:ready")
+            return "expected-instance"
 
         supervisor = DshStackSupervisor(
-            self.make_config(),
+            self.make_config(gateway_instance_id="expected-instance"),
             popen_factory=self.popen_factory([gateway, bot]),
             ready_probe=ready_probe,
         )
@@ -235,6 +249,32 @@ class DshStackSupervisorTest(unittest.TestCase):
             self.events.index("gateway:ready"),
             self.events.index("start:bot"),
         )
+        self.assertIn("terminate:gateway", self.events)
+
+    def test_occupied_gateway_endpoint_prevents_any_child_start(self):
+        supervisor = DshStackSupervisor(
+            self.make_config(),
+            popen_factory=self.popen_factory([]),
+            endpoint_occupied=lambda _url: True,
+        )
+
+        with self.assertRaisesRegex(DshStackStartupError, "already occupied"):
+            supervisor.run()
+
+        self.assertFalse(any(event.startswith("start:") for event in self.events))
+
+    def test_readiness_from_another_gateway_never_starts_bot(self):
+        gateway = FakeProcess("gateway", [None, None], self.events)
+        supervisor = DshStackSupervisor(
+            self.make_config(gateway_instance_id="expected-instance"),
+            popen_factory=self.popen_factory([gateway]),
+            ready_probe=lambda _url, _timeout: "old-instance",
+        )
+
+        with self.assertRaisesRegex(DshStackStartupError, "another process"):
+            supervisor.run()
+
+        self.assertNotIn("start:bot", self.events)
         self.assertIn("terminate:gateway", self.events)
 
     def test_readiness_timeout_never_starts_bot_and_stops_gateway(self):

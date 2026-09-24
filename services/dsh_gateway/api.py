@@ -138,7 +138,10 @@ def create_app(
     @app.get("/health/ready")
     async def ready() -> JSONResponse:
         if service.ready:
-            return JSONResponse(status_code=200, content={"status": "ready"})
+            payload = {"status": "ready"}
+            if settings.instance_id:
+                payload["instance_id"] = settings.instance_id
+            return JSONResponse(status_code=200, content=payload)
         return JSONResponse(status_code=503, content={"status": "not_ready"})
 
     protected = [Depends(authenticate)]

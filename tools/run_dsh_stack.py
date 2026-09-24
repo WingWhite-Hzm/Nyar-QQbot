@@ -5,6 +5,7 @@ import json
 import os
 import re
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -12,6 +13,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -150,7 +152,7 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def probe_gateway_ready(base_url: str, timeout_seconds: float) -> None:
+def probe_gateway_ready(base_url: str, timeout_seconds: float) -> str:
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}),
         _NoRedirectHandler(),
@@ -162,8 +164,14 @@ def probe_gateway_ready(base_url: str, timeout_seconds: float) -> None:
     try:
         with opener.open(request, timeout=timeout_seconds) as response:
             payload = json.loads(response.read(4097))
-            if response.status != 200 or payload != {"status": "ready"}:
+            if (
+                response.status != 200
+                or not isinstance(payload, dict)
+                or payload.get("status") != "ready"
+                or not isinstance(payload.get("instance_id", ""), str)
+            ):
                 raise DshStackStartupError("gateway readiness check failed")
+            return payload.get("instance_id", "")
     except DshStackStartupError:
         raise
     except (
@@ -174,6 +182,25 @@ def probe_gateway_ready(base_url: str, timeout_seconds: float) -> None:
         ValueError,
     ) as error:
         raise DshStackStartupError("gateway readiness check failed") from error
+
+
+def gateway_endpoint_occupied(base_url: str, timeout_seconds: float = 0.25) -> bool:
+    """Return whether a process already accepts TCP connections at the endpoint."""
+    try:
+        parsed = urllib.parse.urlsplit(base_url)
+        if not parsed.hostname:
+            raise ValueError("missing gateway host")
+        port = parsed.port or 80
+    except ValueError as error:
+        raise DshStackConfigurationError("gateway endpoint is invalid") from error
+
+    try:
+        with closing(
+            socket.create_connection((parsed.hostname, port), timeout=timeout_seconds)
+        ):
+            return True
+    except OSError:
+        return False
 
 
 def pending_gateway_request_count(database_path: str | Path) -> int:
@@ -207,6 +234,7 @@ class DshStackConfig:
     gateway_database_path: Path
     gateway_log_path: Path
     bot_log_path: Path
+    gateway_instance_id: str = ""
     startup_timeout_seconds: float = 90.0
     shutdown_timeout_seconds: float = 10.0
     poll_interval_seconds: float = 0.25
@@ -239,7 +267,8 @@ class DshStackSupervisor:
         config: DshStackConfig,
         *,
         popen_factory: Callable[..., subprocess.Popen] = subprocess.Popen,
-        ready_probe: Callable[[str, float], None] = probe_gateway_ready,
+        ready_probe: Callable[[str, float], str | None] = probe_gateway_ready,
+        endpoint_occupied: Callable[[str], bool] | None = None,
         pending_counter: Callable[[str | Path], int] = pending_gateway_request_count,
         process_job: ProcessJob | None = None,
         monotonic: Callable[[], float] = time.monotonic,
@@ -249,6 +278,12 @@ class DshStackSupervisor:
         self.config = config
         self.popen_factory = popen_factory
         self.ready_probe = ready_probe
+        if endpoint_occupied is not None:
+            self.endpoint_occupied = endpoint_occupied
+        elif popen_factory is subprocess.Popen:
+            self.endpoint_occupied = gateway_endpoint_occupied
+        else:
+            self.endpoint_occupied = lambda _base_url: False
         self.pending_counter = pending_counter
         self.monotonic = monotonic
         self.sleep = sleep
@@ -266,6 +301,8 @@ class DshStackSupervisor:
     def run(self) -> int:
         """Run until QQBot exits; always stop QQBot before the gateway."""
         try:
+            if self.endpoint_occupied(self.config.gateway_base_url):
+                raise DshStackStartupError("gateway endpoint is already occupied")
             self._open_logs()
             self.gateway_process = self._spawn(
                 self.config.gateway_command,
@@ -372,13 +409,21 @@ class DshStackSupervisor:
             if remaining <= 0:
                 raise DshStackStartupError("gateway readiness timed out")
             try:
-                self.ready_probe(
+                observed_instance_id = self.ready_probe(
                     self.config.gateway_base_url,
                     min(2.0, remaining),
                 )
-                return
             except DshStackError:
                 pass
+            else:
+                if (
+                    self.config.gateway_instance_id
+                    and observed_instance_id != self.config.gateway_instance_id
+                ):
+                    raise DshStackStartupError(
+                        "gateway readiness belongs to another process"
+                    )
+                return
             self.sleep(min(self.config.poll_interval_seconds, remaining))
 
     def _stop_process(self, process: subprocess.Popen | None) -> None:
@@ -453,6 +498,8 @@ def build_stack_config(args: argparse.Namespace) -> DshStackConfig:
         bot_overrides,
         bot_token_env=client_config.token_env,
     )
+    gateway_instance_id = f"nyar-supervisor-{uuid.uuid4().hex}"
+    gateway_environment["NYAR_DSH_INSTANCE_ID"] = gateway_instance_id
     gateway_settings = GatewaySettings.from_env(
         gateway_environment,
         project_root=PROJECT_ROOT,
@@ -490,6 +537,7 @@ def build_stack_config(args: argparse.Namespace) -> DshStackConfig:
         gateway_database_path=gateway_settings.database_path.expanduser().resolve(),
         gateway_log_path=args.gateway_log.resolve(),
         bot_log_path=args.bot_log.resolve(),
+        gateway_instance_id=gateway_settings.instance_id,
         startup_timeout_seconds=args.startup_timeout,
         shutdown_timeout_seconds=gateway_settings.shutdown_timeout_seconds,
         poll_interval_seconds=args.poll_interval,
