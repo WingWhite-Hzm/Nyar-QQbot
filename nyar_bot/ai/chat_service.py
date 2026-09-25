@@ -105,6 +105,7 @@ async def _build_dsh_reply_action(
     return Action.reply_text(
         result.text,
         delivery_action_id=result.action_id,
+        expires_at=result.expires_at,
     )
 
 

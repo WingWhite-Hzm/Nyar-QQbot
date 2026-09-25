@@ -1,10 +1,12 @@
 import base64
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, call
 
 from nyar_bot.adapters.qq_message import (
+    ActionExpiredError,
     ActionExecutionError,
     ImageSendError,
     ImageUploadError,
@@ -138,6 +140,30 @@ class ActionExecutionTest(unittest.IsolatedAsyncioTestCase):
         callback_args = on_failed.await_args.args
         self.assertEqual(callback_args[:3], (action, "group", "group-1"))
         self.assertIsInstance(callback_args[3], TextSendError)
+
+    async def test_expired_reply_is_suppressed_before_qq_api_call(self):
+        api = AsyncMock()
+        on_sent = AsyncMock()
+        on_failed = AsyncMock()
+        action = Action.reply_text(
+            "已过期回复",
+            delivery_action_id="act_expired",
+            expires_at=datetime.now(timezone.utc) - timedelta(seconds=1),
+        )
+
+        await execute_actions(
+            api,
+            make_context("group"),
+            [action],
+            on_sent=on_sent,
+            on_failed=on_failed,
+        )
+
+        api.post_group_message.assert_not_awaited()
+        on_sent.assert_not_awaited()
+        callback_args = on_failed.await_args.args
+        self.assertEqual(callback_args[:3], (action, "group", "group-1"))
+        self.assertIsInstance(callback_args[3], ActionExpiredError)
 
     async def test_reply_image_uploads_group_url_then_sends_media(self):
         api = AsyncMock()

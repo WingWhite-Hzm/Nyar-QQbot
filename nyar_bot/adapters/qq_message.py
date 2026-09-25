@@ -1,6 +1,7 @@
 import base64
 import inspect
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 from pathlib import Path
 
 from botpy.message import C2CMessage, GroupMessage
@@ -16,6 +17,10 @@ class ActionExecutionError(Exception):
 
 class TextSendError(ActionExecutionError):
     """QQ 文字消息接口异常或未返回可确认的结果。"""
+
+
+class ActionExpiredError(ActionExecutionError):
+    """动作在调用 QQ 发送接口前已过期。"""
 
 
 class ImageActionError(ActionExecutionError):
@@ -289,6 +294,7 @@ async def execute_actions(
 
         if action.type == "reply_text":
             try:
+                _ensure_reply_not_expired(action)
                 await _send_text(
                     api=api,
                     target_type=context.chat_type,
@@ -297,6 +303,16 @@ async def execute_actions(
                     reply_message_id=context.message_id,
                     reply_sequence=reply_sequence,
                 )
+            except ActionExpiredError as error:
+                await _call_action_callback(
+                    on_failed,
+                    action,
+                    context.chat_type,
+                    context.chat_id,
+                    error,
+                )
+                # 过期是发送前的确定性抑制，不应触发通用发送失败回复。
+                continue
             except Exception as error:
                 await _call_action_callback(
                     on_failed,
@@ -374,6 +390,16 @@ async def execute_actions(
             continue
 
         raise ActionExecutionError(f"尚未实现的动作类型：{action.type}")
+
+
+def _ensure_reply_not_expired(action: Action) -> None:
+    expires_at = action.expires_at
+    if expires_at is None:
+        return
+    if expires_at.tzinfo is None or expires_at.utcoffset() is None:
+        raise ActionExecutionError("回复动作过期时间缺少时区")
+    if expires_at.astimezone(timezone.utc) <= datetime.now(timezone.utc):
+        raise ActionExpiredError("回复动作已过期")
 
 
 async def _call_action_callback(callback, *args) -> None:

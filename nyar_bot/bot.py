@@ -9,6 +9,7 @@ from botpy.message import C2CMessage, GroupMessage
 
 from nyar_bot.adapters.botpy_compat import install_group_message_parsers
 from nyar_bot.adapters.qq_message import (
+    ActionExpiredError,
     ImageActionError,
     build_c2c_message_context,
     build_group_message_context,
@@ -511,6 +512,14 @@ class NyarClient(botpy.Client):
             _target_id: str,
             error: Exception,
         ) -> None:
+            if isinstance(error, ActionExpiredError):
+                await self._record_dsh_delivery(
+                    action,
+                    status="expired",
+                    error_code="action_expired",
+                    error_message="DSH reply expired before QQ delivery",
+                )
+                return
             await self._record_dsh_delivery(
                 action,
                 status="uncertain",

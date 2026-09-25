@@ -413,6 +413,46 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
             error_message="AI chat state changed before delivery",
         )
 
+    async def test_dsh_expired_reply_is_suppressed_and_receipted(self):
+        client = self.make_client()
+        with tempfile.TemporaryDirectory() as temp_directory:
+            state_store = AiChatStateStore(Path(temp_directory) / "state.json")
+            context = make_group_context(
+                "message-dsh-expired",
+                content="奈亚子在吗",
+            )
+            state_store.set_enabled(context, True)
+            gateway = Mock()
+            gateway.generate_reply = AsyncMock(
+                return_value=DshGatewayReply(
+                    request_id="req_expired",
+                    action_id="act_expired",
+                    text="不应发送的过期回复",
+                    reply_to_message_id=context.message_id,
+                    expires_at=datetime.now(timezone.utc) - timedelta(seconds=1),
+                )
+            )
+            gateway.record_delivery = AsyncMock()
+            client.ai_config = AiConfig(enabled=True, backend="dsh")
+            client.command_services = CommandServices(
+                message_recorder=client.message_recorder,
+                ai_config=client.ai_config,
+                ai_chat_state_store=state_store,
+                ai_chat_trigger=AiChatTrigger(state_store, keywords=("奈亚子",)),
+                dsh_gateway_client=gateway,
+            )
+            api = AsyncMock()
+
+            await client._handle_message(api, context)
+
+        api.post_group_message.assert_not_awaited()
+        gateway.record_delivery.assert_awaited_once_with(
+            "act_expired",
+            status="expired",
+            error_code="action_expired",
+            error_message="DSH reply expired before QQ delivery",
+        )
+
     async def test_ai_off_cancels_pending_dsh_reply(self):
         client = self.make_client()
         with tempfile.TemporaryDirectory() as temp_directory:
