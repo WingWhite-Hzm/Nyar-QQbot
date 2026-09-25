@@ -249,6 +249,30 @@ class DshGatewayClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("text", payload)
         self.assertEqual(token, TOKEN)
 
+    async def test_session_reset_is_bound_to_current_scope(self):
+        client = self.make_client()
+        transport = Mock(
+            return_value={
+                "generation": 1,
+                "reset_at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        with (
+            patch.dict(os.environ, {"TEST_DSH_GATEWAY_TOKEN": TOKEN}),
+            patch.object(client, "_request_json", transport),
+        ):
+            generation = await client.reset_session(make_context())
+
+        self.assertEqual(generation, 1)
+        method, path, payload, token = transport.call_args.args
+        self.assertEqual(method, "POST")
+        self.assertEqual(path, "/v1/sessions/reset")
+        self.assertEqual(payload["bot_id"], "nyar-qqbot")
+        self.assertEqual(payload["scope"], {"kind": "group", "scope_id": "group-1"})
+        self.assertNotIn("sender", payload)
+        self.assertNotIn("text", payload)
+        self.assertEqual(token, TOKEN)
+
     async def test_missing_token_fails_before_http_call(self):
         client = self.make_client()
         transport = Mock()

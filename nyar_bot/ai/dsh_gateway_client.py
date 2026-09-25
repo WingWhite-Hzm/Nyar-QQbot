@@ -180,6 +180,34 @@ class DshGatewayClient:
         encoded_id = urllib.parse.quote(request_id, safe="")
         return await self._request("POST", f"/v1/requests/{encoded_id}/cancel")
 
+    async def reset_session(self, context: MessageContext) -> int:
+        scope_id = (
+            context.group_id or context.chat_id
+            if context.is_group_chat()
+            else context.private_id or context.user_id or context.chat_id
+        ).strip()
+        if not scope_id or len(scope_id) > 256:
+            raise DshGatewayProtocolError("QQ chat scope ID is missing or too long")
+        result = await self._request(
+            "POST",
+            "/v1/sessions/reset",
+            {
+                "bot_id": self.config.bot_id,
+                "scope": {"kind": context.chat_type, "scope_id": scope_id},
+            },
+        )
+        generation = result.get("generation")
+        if isinstance(generation, bool) or not isinstance(generation, int):
+            raise DshGatewayProtocolError(
+                "DSH gateway returned an invalid session generation"
+            )
+        if generation < 1:
+            raise DshGatewayProtocolError(
+                "DSH gateway returned an invalid session generation"
+            )
+        _aware_datetime(result.get("reset_at"), "reset_at")
+        return generation
+
     async def record_delivery(
         self,
         action_id: str,

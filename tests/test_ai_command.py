@@ -1,7 +1,8 @@
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 from nyar_bot.ai.chat_state import AiChatStateStore
 from nyar_bot.commands.ai import handle_ai_command
@@ -78,6 +79,36 @@ class AiCommandTest(unittest.TestCase):
         actions = handle_ai_command(make_context(".ai hello"), services)
 
         self.assertIn("AI 聊天开关用法", actions[0].content)
+
+    def test_dsh_session_reset_uses_current_chat_callback(self):
+        services, _ = self.make_services()
+        services.ai_config = AiConfig(enabled=True, backend="dsh")
+        services.ai_chat_reset_session = AsyncMock()
+        context = make_context(".ai reset")
+
+        actions = asyncio.run(handle_ai_command(context, services))
+
+        services.ai_chat_reset_session.assert_awaited_once_with(context)
+        self.assertIn("上下文已重置", actions[0].content)
+
+    def test_session_reset_failure_does_not_expose_gateway_error(self):
+        services, _ = self.make_services()
+        services.ai_config = AiConfig(enabled=True, backend="dsh")
+        services.ai_chat_reset_session = AsyncMock(
+            side_effect=RuntimeError("SENSITIVE_GATEWAY_DETAIL")
+        )
+
+        actions = asyncio.run(handle_ai_command(make_context(".ai reset"), services))
+
+        self.assertIn("重置失败", actions[0].content)
+        self.assertNotIn("SENSITIVE", actions[0].content)
+
+    def test_session_reset_is_rejected_for_legacy_backend(self):
+        services, _ = self.make_services()
+
+        actions = handle_ai_command(make_context(".ai reset"), services)
+
+        self.assertIn("不支持会话重置", actions[0].content)
 
     def test_non_ai_command_is_ignored(self):
         self.assertIsNone(handle_ai_command(make_context(".a 你好"), CommandServices()))

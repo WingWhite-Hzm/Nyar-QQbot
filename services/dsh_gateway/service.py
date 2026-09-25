@@ -16,6 +16,8 @@ from services.dsh_gateway.contracts import (
     RequestStatus,
     RequestView,
     ReplyAction,
+    SessionResetRequest,
+    SessionResetResult,
     SubmitRequest,
 )
 from services.dsh_gateway.runner import (
@@ -65,18 +67,33 @@ def request_fingerprint(request: SubmitRequest) -> str:
 
 
 def session_id_for(request: SubmitRequest, environment: str) -> str:
+    return session_id_for_scope(
+        bot_id=request.bot_id,
+        scope_kind=request.scope.kind,
+        scope_id=request.scope.scope_id,
+        environment=environment,
+    )
+
+
+def session_id_for_scope(
+    *,
+    bot_id: str,
+    scope_kind: str,
+    scope_id: str,
+    environment: str,
+) -> str:
     material = "\x1f".join(
         (
             "v1",
             environment,
-            request.bot_id,
-            request.scope.kind,
-            request.scope.scope_id,
+            bot_id,
+            scope_kind,
+            scope_id,
             "generation-0",
         )
     )
     digest = hashlib.sha256(material.encode("utf-8")).hexdigest()[:32]
-    return f"nyar-{environment}-{request.scope.kind}-{digest}"
+    return f"nyar-{environment}-{scope_kind}-{digest}"
 
 
 def prompt_for(request: SubmitRequest) -> str:
@@ -250,6 +267,32 @@ class GatewayService:
             recorded.error_code or "none",
         )
         return recorded
+
+    def reset_session(self, request: SessionResetRequest) -> SessionResetResult:
+        reset_at = utc_now()
+        state = self.store.reset_session(
+            environment=self.settings.environment,
+            bot_id=request.bot_id,
+            scope_kind=request.scope.kind,
+            scope_id=request.scope.scope_id,
+            proposed_session_id=session_id_for_scope(
+                bot_id=request.bot_id,
+                scope_kind=request.scope.kind,
+                scope_id=request.scope.scope_id,
+                environment=self.settings.environment,
+            ),
+            now=reset_at,
+        )
+        self._storage_ready.set()
+        _log.info(
+            "event=dsh_session_reset scope_kind=%s generation=%s",
+            request.scope.kind,
+            state.generation,
+        )
+        return SessionResetResult(
+            generation=state.generation,
+            reset_at=reset_at,
+        )
 
     def _run_worker(self) -> None:
         while not self._stop.is_set():
@@ -457,4 +500,5 @@ __all__ = [
     "prompt_for",
     "request_fingerprint",
     "session_id_for",
+    "session_id_for_scope",
 ]

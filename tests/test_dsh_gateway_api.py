@@ -17,6 +17,7 @@ class ApiFakeRunner:
     def __init__(self):
         self.started = False
         self.closed = False
+        self.calls: list[str] = []
 
     @property
     def ready(self) -> bool:
@@ -27,6 +28,7 @@ class ApiFakeRunner:
         self.closed = False
 
     def run(self, prompt: str, *, session_id: str) -> RunnerResult:
+        self.calls.append(session_id)
         return RunnerResult(text="API 测试回复", finish_reason="completed")
 
     def cancel_current(self) -> None:
@@ -172,6 +174,47 @@ class DshGatewayApiTest(unittest.TestCase):
             self.assertEqual(conflict.status_code, 409)
             self.assertEqual(conflict.json()["code"], "idempotency_conflict")
 
+    def test_reset_rotates_only_the_requested_scope_session(self):
+        runner = ApiFakeRunner()
+        with TestClient(create_app(self.settings, runner=runner)) as client:
+            self.wait_ready(client)
+            first_payload = self.payload()
+            first = client.post(
+                "/v1/requests",
+                json=first_payload,
+                headers=self.headers(),
+            )
+            self.wait_succeeded(client, first.json()["request_id"], self.headers())
+
+            reset = client.post(
+                "/v1/sessions/reset",
+                json={
+                    "bot_id": first_payload["bot_id"],
+                    "scope": first_payload["scope"],
+                },
+                headers=self.headers(),
+            )
+
+            second_payload = self.payload()
+            second_payload.update(
+                {
+                    "event_id": "event-api-002",
+                    "idempotency_key": "nyar-test:event-api-002",
+                    "source_message_id": "message-api-002",
+                }
+            )
+            second = client.post(
+                "/v1/requests",
+                json=second_payload,
+                headers=self.headers(),
+            )
+            self.wait_succeeded(client, second.json()["request_id"], self.headers())
+
+        self.assertEqual(reset.status_code, 200)
+        self.assertEqual(reset.json()["generation"], 1)
+        self.assertEqual(len(runner.calls), 2)
+        self.assertNotEqual(runner.calls[0], runner.calls[1])
+
     def test_validation_error_does_not_echo_message_content(self):
         with TestClient(create_app(self.settings, runner=ApiFakeRunner())) as client:
             self.wait_ready(client)
@@ -215,4 +258,5 @@ class DshGatewayApiTest(unittest.TestCase):
         self.assertIn("/v1/requests", paths)
         self.assertIn("/v1/requests/{request_id}", paths)
         self.assertIn("/v1/requests/{request_id}/cancel", paths)
+        self.assertIn("/v1/sessions/reset", paths)
         self.assertIn("/v1/deliveries/{action_id}/receipt", paths)

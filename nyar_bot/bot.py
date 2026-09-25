@@ -133,6 +133,7 @@ class NyarClient(botpy.Client):
             ai_chat_state_store=ai_chat_state_store,
             ai_chat_trigger=ai_chat_trigger,
             ai_chat_cancel_pending=self._cancel_pending_ai_chat_tasks,
+            ai_chat_reset_session=self._reset_dsh_session,
             dsh_gateway_client=dsh_gateway_client,
         )
 
@@ -418,6 +419,15 @@ class NyarClient(botpy.Client):
                 context.chat_type,
                 cancelled,
             )
+
+    async def _reset_dsh_session(self, context: MessageContext) -> None:
+        if not self._is_dsh_backend():
+            raise RuntimeError("DSH session reset is unavailable")
+        self._cancel_pending_ai_chat_tasks(context)
+        client = self.command_services.dsh_gateway_client
+        if client is None:
+            raise RuntimeError("DSH gateway client is unavailable")
+        await client.reset_session(context)
 
     def _remember_group_api(self, api, context: MessageContext) -> None:
         if (

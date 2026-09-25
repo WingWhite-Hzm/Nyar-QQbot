@@ -579,6 +579,20 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
         api.post_group_message.assert_not_awaited()
         gateway.record_delivery.assert_not_awaited()
 
+    async def test_dsh_session_reset_cancels_generation_before_gateway_reset(self):
+        client = self.make_client()
+        client.ai_config = AiConfig(enabled=True, backend="dsh")
+        client._cancel_pending_ai_chat_tasks = Mock()
+        gateway = Mock()
+        gateway.reset_session = AsyncMock(return_value=1)
+        client.command_services.dsh_gateway_client = gateway
+        context = make_group_context("message-reset", content=".ai reset")
+
+        await client._reset_dsh_session(context)
+
+        client._cancel_pending_ai_chat_tasks.assert_called_once_with(context)
+        gateway.reset_session.assert_awaited_once_with(context)
+
     def test_dsh_backend_disables_proactive_group_tracker(self):
         client = self.make_client()
         client.ai_config = AiConfig(

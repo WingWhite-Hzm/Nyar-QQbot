@@ -14,6 +14,7 @@ if PYDANTIC_AVAILABLE:
         DeliveryReceipt,
         RequestStatus,
         RequestView,
+        SessionResetRequest,
         SubmitRequest,
     )
 
@@ -112,3 +113,16 @@ class DshGatewayContractTest(unittest.TestCase):
 
         with self.assertRaises(ValidationError):
             DeliveryReceipt.model_validate(payload)
+
+    def test_session_reset_contract_is_scope_bound_and_strict(self):
+        payload = {
+            "bot_id": "nyar-test",
+            "scope": {"kind": "group", "scope_id": "group-001"},
+        }
+
+        request = SessionResetRequest.model_validate(payload)
+        self.assertEqual(request.scope.kind, "group")
+
+        payload["all_scopes"] = True
+        with self.assertRaises(ValidationError):
+            SessionResetRequest.model_validate(payload)

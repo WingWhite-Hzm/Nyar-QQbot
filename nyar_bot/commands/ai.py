@@ -1,4 +1,5 @@
 import re
+from collections.abc import Awaitable
 
 from nyar_bot.ai.chat_state import AiChatStateStore
 from nyar_bot.core.action import Action
@@ -13,7 +14,7 @@ AI_COMMAND_PATTERN = re.compile(r"^[./]ai(?:\s+|$)", re.IGNORECASE)
 def handle_ai_command(
     context: MessageContext,
     services: CommandServices,
-) -> list[Action] | None:
+) -> list[Action] | Awaitable[list[Action]] | None:
     """处理当前聊天域的 AI 聊天开关。"""
     argument = _extract_ai_argument(context)
     if argument is None:
@@ -25,6 +26,15 @@ def handle_ai_command(
                 services.reply_templates.render("ai.disabled")
             )
         ]
+
+    if argument == "reset":
+        if services.ai_config.backend != "dsh":
+            return [
+                Action.reply_text(
+                    services.reply_templates.render("ai.session.reset_unavailable")
+                )
+            ]
+        return _reset_dsh_session(context, services)
 
     try:
         state_store = _state_store_from_services(services)
@@ -70,6 +80,32 @@ def handle_ai_command(
         ]
 
     return [Action.reply_text(services.reply_templates.render("ai.switch.usage"))]
+
+
+async def _reset_dsh_session(
+    context: MessageContext,
+    services: CommandServices,
+) -> list[Action]:
+    reset_session = services.ai_chat_reset_session
+    if not callable(reset_session):
+        return [
+            Action.reply_text(
+                services.reply_templates.render("ai.session.reset_failed")
+            )
+        ]
+    try:
+        await reset_session(context)
+    except Exception:
+        return [
+            Action.reply_text(
+                services.reply_templates.render("ai.session.reset_failed")
+            )
+        ]
+    return [
+        Action.reply_text(
+            services.reply_templates.render("ai.session.reset_success")
+        )
+    ]
 
 
 def _extract_ai_argument(context: MessageContext) -> str | None:

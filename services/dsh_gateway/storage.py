@@ -21,7 +21,7 @@ from services.dsh_gateway.contracts import (
 )
 
 
-DATABASE_SCHEMA_VERSION = 1
+DATABASE_SCHEMA_VERSION = 2
 
 
 class GatewayStorageError(RuntimeError):
@@ -67,6 +67,12 @@ class RecoverySummary:
     expired: int
 
 
+@dataclass(frozen=True, slots=True)
+class SessionResetState:
+    generation: int
+    session_id: str
+
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS dsh_gateway_sessions (
     session_id TEXT PRIMARY KEY,
@@ -79,12 +85,20 @@ CREATE TABLE IF NOT EXISTS dsh_gateway_sessions (
     UNIQUE (environment, bot_id, scope_kind, scope_hash)
 );
 
+CREATE TABLE IF NOT EXISTS dsh_gateway_session_generations (
+    session_id TEXT PRIMARY KEY,
+    generation INTEGER NOT NULL CHECK (generation >= 0),
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (session_id) REFERENCES dsh_gateway_sessions(session_id)
+);
+
 CREATE TABLE IF NOT EXISTS dsh_gateway_requests (
     request_id TEXT PRIMARY KEY,
     bot_id TEXT NOT NULL,
     idempotency_key TEXT NOT NULL,
     fingerprint TEXT NOT NULL,
     session_id TEXT NOT NULL,
+    runtime_session_id TEXT,
     request_json TEXT NOT NULL,
     deadline_at TEXT NOT NULL,
     status TEXT NOT NULL CHECK (
@@ -123,6 +137,17 @@ def _model_json(model: SubmitRequest | ReplyAction | ErrorDetail | DeliveryRecei
 
 def _timestamp(value: datetime) -> str:
     return value.isoformat()
+
+
+def _runtime_session_id(mapping_session_id: str, generation: int) -> str:
+    if generation <= 0:
+        return mapping_session_id
+    prefix, separator, _digest = mapping_session_id.rpartition("-")
+    stable_prefix = prefix if separator else mapping_session_id
+    digest = hashlib.sha256(
+        f"{mapping_session_id}\x1f{generation}".encode("utf-8")
+    ).hexdigest()[:32]
+    return f"{stable_prefix}-{digest}"
 
 
 def _same_idempotency_payload(left: SubmitRequest, right: SubmitRequest) -> bool:
@@ -166,6 +191,7 @@ class SqliteGatewayStore:
                         "gateway database schema is newer than this service"
                     )
                 connection.executescript(_SCHEMA)
+                self._migrate_schema(connection, version)
                 if version < DATABASE_SCHEMA_VERSION:
                     connection.execute(f"PRAGMA user_version = {DATABASE_SCHEMA_VERSION}")
                 connection.commit()
@@ -177,6 +203,35 @@ class SqliteGatewayStore:
                 if connection is not None:
                     connection.close()
             self._initialized = True
+
+    def _migrate_schema(self, connection: sqlite3.Connection, version: int) -> None:
+        if version >= 2:
+            return
+        request_columns = {
+            str(row["name"])
+            for row in connection.execute(
+                "PRAGMA table_info(dsh_gateway_requests)"
+            ).fetchall()
+        }
+        if "runtime_session_id" not in request_columns:
+            connection.execute(
+                "ALTER TABLE dsh_gateway_requests ADD COLUMN runtime_session_id TEXT"
+            )
+        connection.execute(
+            """
+            UPDATE dsh_gateway_requests
+            SET runtime_session_id = session_id
+            WHERE runtime_session_id IS NULL
+            """
+        )
+        connection.execute(
+            """
+            INSERT OR IGNORE INTO dsh_gateway_session_generations (
+                session_id, generation, updated_at
+            )
+            SELECT session_id, 0, updated_at FROM dsh_gateway_sessions
+            """
+        )
 
     def close(self) -> None:
         # Connections are intentionally operation-scoped so API and worker threads
@@ -235,7 +290,7 @@ class SqliteGatewayStore:
                 if queued_count >= queue_capacity:
                     raise QueueCapacityError("DSH request queue is full")
 
-            session_id = self._get_or_create_session(
+            mapping_session_id, runtime_session_id = self._get_or_create_session(
                 connection,
                 request,
                 environment=environment,
@@ -247,15 +302,17 @@ class SqliteGatewayStore:
                 """
                 INSERT INTO dsh_gateway_requests (
                     request_id, bot_id, idempotency_key, fingerprint, session_id,
+                    runtime_session_id,
                     request_json, deadline_at, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     request_id,
                     request.bot_id,
                     request.idempotency_key,
                     fingerprint,
-                    session_id,
+                    mapping_session_id,
+                    runtime_session_id,
                     _model_json(request),
                     _timestamp(request.deadline_at),
                     status.value,
@@ -267,7 +324,7 @@ class SqliteGatewayStore:
                 request_id=request_id,
                 request=request,
                 fingerprint=fingerprint,
-                session_id=session_id,
+                session_id=runtime_session_id,
                 status=status,
                 created_at=now,
                 updated_at=now,
@@ -537,6 +594,85 @@ class SqliteGatewayStore:
             ).rowcount
         return RecoverySummary(interrupted=interrupted, expired=expired)
 
+    def reset_session(
+        self,
+        *,
+        environment: str,
+        bot_id: str,
+        scope_kind: str,
+        scope_id: str,
+        proposed_session_id: str,
+        now: datetime,
+    ) -> SessionResetState:
+        scope_hash = hashlib.sha256(scope_id.encode("utf-8")).hexdigest()
+        timestamp = _timestamp(now)
+        with self._transaction() as connection:
+            row = connection.execute(
+                """
+                SELECT session_id FROM dsh_gateway_sessions
+                WHERE environment = ? AND bot_id = ? AND scope_kind = ?
+                    AND scope_hash = ?
+                """,
+                (environment, bot_id, scope_kind, scope_hash),
+            ).fetchone()
+            if row is None:
+                mapping_session_id = proposed_session_id
+                connection.execute(
+                    """
+                    INSERT INTO dsh_gateway_sessions (
+                        session_id, environment, bot_id, scope_kind, scope_hash,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        mapping_session_id,
+                        environment,
+                        bot_id,
+                        scope_kind,
+                        scope_hash,
+                        timestamp,
+                        timestamp,
+                    ),
+                )
+                current_generation = 0
+            else:
+                mapping_session_id = str(row["session_id"])
+                generation_row = connection.execute(
+                    """
+                    SELECT generation FROM dsh_gateway_session_generations
+                    WHERE session_id = ?
+                    """,
+                    (mapping_session_id,),
+                ).fetchone()
+                current_generation = (
+                    int(generation_row["generation"])
+                    if generation_row is not None
+                    else 0
+                )
+            generation = current_generation + 1
+            connection.execute(
+                """
+                INSERT INTO dsh_gateway_session_generations (
+                    session_id, generation, updated_at
+                ) VALUES (?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    generation = excluded.generation,
+                    updated_at = excluded.updated_at
+                """,
+                (mapping_session_id, generation, timestamp),
+            )
+            connection.execute(
+                """
+                UPDATE dsh_gateway_sessions SET updated_at = ?
+                WHERE session_id = ?
+                """,
+                (timestamp, mapping_session_id),
+            )
+        return SessionResetState(
+            generation=generation,
+            session_id=_runtime_session_id(mapping_session_id, generation),
+        )
+
     def _get_or_create_session(
         self,
         connection: sqlite3.Connection,
@@ -545,7 +681,7 @@ class SqliteGatewayStore:
         environment: str,
         proposed_session_id: str,
         now: datetime,
-    ) -> str:
+    ) -> tuple[str, str]:
         scope_hash = hashlib.sha256(request.scope.scope_id.encode("utf-8")).hexdigest()
         row = connection.execute(
             """
@@ -563,7 +699,32 @@ class SqliteGatewayStore:
                 """,
                 (_timestamp(now), _timestamp(now), row["session_id"]),
             )
-            return str(row["session_id"])
+            mapping_session_id = str(row["session_id"])
+            generation_row = connection.execute(
+                """
+                SELECT generation FROM dsh_gateway_session_generations
+                WHERE session_id = ?
+                """,
+                (mapping_session_id,),
+            ).fetchone()
+            generation = (
+                int(generation_row["generation"])
+                if generation_row is not None
+                else 0
+            )
+            if generation_row is None:
+                connection.execute(
+                    """
+                    INSERT INTO dsh_gateway_session_generations (
+                        session_id, generation, updated_at
+                    ) VALUES (?, 0, ?)
+                    """,
+                    (mapping_session_id, _timestamp(now)),
+                )
+            return mapping_session_id, _runtime_session_id(
+                mapping_session_id,
+                generation,
+            )
         connection.execute(
             """
             INSERT INTO dsh_gateway_sessions (
@@ -581,7 +742,15 @@ class SqliteGatewayStore:
                 _timestamp(now),
             ),
         )
-        return proposed_session_id
+        connection.execute(
+            """
+            INSERT INTO dsh_gateway_session_generations (
+                session_id, generation, updated_at
+            ) VALUES (?, 0, ?)
+            """,
+            (proposed_session_id, _timestamp(now)),
+        )
+        return proposed_session_id, proposed_session_id
 
     def _record_from_row(self, row: sqlite3.Row) -> StoredRequest:
         try:
@@ -599,7 +768,7 @@ class SqliteGatewayStore:
                 request_id=str(row["request_id"]),
                 request=SubmitRequest.model_validate_json(row["request_json"]),
                 fingerprint=str(row["fingerprint"]),
-                session_id=str(row["session_id"]),
+                session_id=str(row["runtime_session_id"] or row["session_id"]),
                 status=RequestStatus(row["status"]),
                 created_at=datetime.fromisoformat(row["created_at"]),
                 updated_at=datetime.fromisoformat(row["updated_at"]),

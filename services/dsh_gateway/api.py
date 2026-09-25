@@ -15,6 +15,8 @@ from services.dsh_gateway.contracts import (
     ErrorDetail,
     RequestAccepted,
     RequestView,
+    SessionResetRequest,
+    SessionResetResult,
     SubmitRequest,
 )
 from services.dsh_gateway.runner import DshSdkRunner, RunnerProtocol
@@ -224,6 +226,27 @@ def create_app(
                 ErrorCode.NOT_FOUND,
                 "request not found",
             )
+
+    @app.post(
+        "/v1/sessions/reset",
+        response_model=SessionResetResult,
+        responses={
+            401: {"model": ErrorDetail},
+            422: {"model": ErrorDetail},
+            503: {"model": ErrorDetail},
+        },
+        dependencies=protected,
+    )
+    async def reset_session(payload: SessionResetRequest):
+        if not service.ready:
+            _log.warning("event=dsh_http_rejected status=503 error_code=not_ready")
+            return _error_response(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                ErrorCode.NOT_READY,
+                "AI service is not ready",
+                retryable=True,
+            )
+        return service.reset_session(payload)
 
     @app.post(
         "/v1/deliveries/{action_id}/receipt",

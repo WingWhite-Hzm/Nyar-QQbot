@@ -13,6 +13,7 @@
 | `POST /v1/requests` | 接收并持久化 AI 请求，返回请求 ID |
 | `GET /v1/requests/{request_id}` | 查询队列、执行与最终结果 |
 | `POST /v1/requests/{request_id}/cancel` | 取消排队或正在执行的请求 |
+| `POST /v1/sessions/reset` | 轮换指定 Bot 当前聊天域的 DSH 会话 generation |
 | `POST /v1/deliveries/{action_id}/receipt` | 记录 QQ 投递成功、失败、过期或结果不确定 |
 
 字段的可执行定义位于 [contracts.py](../../services/dsh_gateway/contracts.py)，示例位于 `tests/fixtures/dsh_gateway/`。
@@ -36,6 +37,7 @@ Authorization: Bearer <NYAR_DSH_GATEWAY_TOKEN>
 7. 请求状态和会话映射是业务状态；`debug=false` 只关闭额外诊断元数据，不改变队列、恢复或错误语义。
 8. SQLite 是网关请求、会话映射、结果和投递回执的唯一事实源；内存只负责唤醒单 worker，不承载业务状态。
 9. 服务重启后，排队请求继续按数据库插入顺序执行；执行中的请求结果不确定，统一转为 `failed / gateway_restarted / retryable=true`，不得自动重放。
+10. 会话重置只递增当前 `bot_id + scope.kind + scope.scope_id` 的 generation；之前的请求和投递记录保留，其他私聊与群聊会话不变。
 
 ## 状态
 
@@ -58,6 +60,7 @@ Authorization: Bearer <NYAR_DSH_GATEWAY_TOKEN>
 - 网关数据库由 `NYAR_DSH_DATABASE_PATH` 指定，默认位于 `data/dsh_gateway/gateway.sqlite3`，不得与 AI 记忆库或其他业务数据库混用。
 - 数据库启用 WAL、外键和 schema 版本检查；高于当前服务版本的数据库会拒绝启动，避免旧程序破坏新数据。
 - 会话表仅保存作用域哈希，不保存原始 `scope_id`；请求表为了恢复排队任务会保存完整请求正文，因此数据库属于本地敏感数据，必须保持在 Git 忽略目录并纳入本机访问控制与备份策略。
+- schema v2 为每个哈希作用域持久化 generation；从 v1 启动时自动回填 generation 0 和原运行会话 ID，不丢失已有请求。
 - 已成功生成的动作 ID 和投递回执跨重启保持不变；状态、平台消息 ID 和错误字段相同的回执可安全重试，`recorded_at` 不参与冲突判定；不同投递结果会返回 `delivery_conflict`。
 
 ## 本地启动
@@ -84,6 +87,8 @@ QQBot 与 gateway 必须使用同一个令牌环境变量，但令牌值不得�
     "dsh_bot_id": "nyar-qqbot",
     "dsh_poll_interval_seconds": 0.25,
     "dsh_http_timeout_seconds": 10,
+    "dsh_delivery_outbox_path": "data/dsh_bot/delivery.sqlite3",
+    "dsh_delivery_retry_seconds": 5,
     "timeout_seconds": 300,
     "trigger_keywords": ["奈亚子"],
     "proactive_reply_enabled": false
@@ -95,7 +100,9 @@ QQBot 与 gateway 必须使用同一个令牌环境变量，但令牌值不得�
 - `timeout_seconds` 是从提交到得到最终动作的总等待时间；超时或 QQBot 任务取消时，客户端会请求 gateway 取消任务。
 - 原有 `.ai` 开关、私聊和群聊关键词触发规则继续生效；一期 DSH 模式不启用主动发言。协议仍兼容独立 `GROUP_AT_MESSAGE_CREATE` 事件的 `group_at` 类型，但正式部署启用群全量消息后，事件内容没有可供程序判断的机器人 `@` 标记，因此仅 `@机器人` 而正文不含关键词时不触发。
 - `.ai off` 会取消同一聊天域的在途 DSH 生成；即使取消与生成结束同时发生，QQBot 也会在投递前复核持久化开关的版本，并抑制旧版本生成的回复。
+- `.ai reset` 会先取消同域在途生成，再调用 gateway 仅轮换当前域会话；旧 AI 记忆、业务数据和其他域均不改动。
 - 客户端会再次校验 `reply_to_message_id` 等于原始 QQ 消息 ID，然后发送引用回复。发送成功记录 `sent`；发送结果不确定记录 `uncertain`。
+- DSH 动作在调用 QQ API 前写入独立 Bot outbox；回执写入网关失败时持久化重试，Bot 重启后的未决发送边界只会记为 `uncertain`，不重发 QQ。
 - DSH 错误只按稳定错误码映射到已有安全回复模板，不把远端错误正文或内部异常发送到 QQ。
 
 可先运行不依赖真实模型和 QQ 凭据的客户端联调检查，它会启动真实 loopback HTTP 服务并覆盖提交、轮询、固定回复目标与投递回执：
@@ -112,7 +119,7 @@ QQBot 与 gateway 必须使用同一个令牌环境变量，但令牌值不得�
 
 当 `ai.enabled=true` 且 `ai.backend="dsh"` 时，QQBot 只保留接入 DSH 必需的能力：
 
-- 保留 `.ai` 的聊天域开关、私聊/群聊触发判断、业务消息记录、回复回放和投递回执。
+- 保留 `.ai` 的聊天域开关/会话重置、私聊/群聊触发判断、业务消息记录、回复回放和投递回执。
 - 不构造旧 `AiRuntime`、`AiTaskManager`、任务锁、感觉记忆、短时记忆、长时记忆仓储或记忆维护服务。
 - 不启动旧记忆维护和群聊主动回复任务，不缓存用于主动回复的 QQ 群 API 对象。
 - 不探测或启动 llama.cpp；`auto_start_server` 等旧后端配置在 DSH 模式下不产生运行时副作用。

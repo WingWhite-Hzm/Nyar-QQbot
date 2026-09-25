@@ -252,6 +252,50 @@ class DshGatewayStorageTest(unittest.TestCase):
         self.assertNotEqual(row[1], "private-group-raw-id")
         self.assertEqual(len(row[1]), 64)
 
+    def test_session_reset_rotates_runtime_session_and_survives_restart(self):
+        store = SqliteGatewayStore(self.settings.database_path)
+        now = datetime.now(timezone.utc)
+        first_request = self.make_request()
+        first = store.create_request(
+            first_request,
+            fingerprint=request_fingerprint(first_request),
+            proposed_session_id=session_id_for(first_request, self.settings.environment),
+            environment=self.settings.environment,
+            queue_capacity=3,
+            now=now,
+        )
+
+        reset = store.reset_session(
+            environment=self.settings.environment,
+            bot_id=first_request.bot_id,
+            scope_kind=first_request.scope.kind,
+            scope_id=first_request.scope.scope_id,
+            proposed_session_id=session_id_for(
+                first_request,
+                self.settings.environment,
+            ),
+            now=now + timedelta(seconds=1),
+        )
+        second_request = self.make_request(
+            event_id="event-persist-002",
+            idempotency_key="nyar-persist:event-persist-002",
+            source_message_id="message-persist-002",
+        )
+        reopened = SqliteGatewayStore(self.settings.database_path)
+        second = reopened.create_request(
+            second_request,
+            fingerprint=request_fingerprint(second_request),
+            proposed_session_id=session_id_for(second_request, self.settings.environment),
+            environment=self.settings.environment,
+            queue_capacity=3,
+            now=now + timedelta(seconds=2),
+        )
+
+        self.assertEqual(reset.generation, 1)
+        self.assertEqual(second.session_id, reset.session_id)
+        self.assertNotEqual(first.session_id, second.session_id)
+        self.assertNotIn(first_request.scope.scope_id, second.session_id)
+
     def test_durable_queue_claims_requests_in_insertion_order(self):
         store = SqliteGatewayStore(self.settings.database_path)
         now = datetime.now(timezone.utc)
@@ -300,3 +344,106 @@ class DshGatewayStorageTest(unittest.TestCase):
             connection.close()
         with self.assertRaises(GatewayStorageError):
             SqliteGatewayStore(newer_path).initialize()
+
+    def test_version_one_database_migrates_existing_runtime_sessions(self):
+        legacy_path = self.root / "legacy.sqlite3"
+        connection = sqlite3.connect(legacy_path)
+        try:
+            connection.executescript(
+                """
+                CREATE TABLE dsh_gateway_sessions (
+                    session_id TEXT PRIMARY KEY,
+                    environment TEXT NOT NULL,
+                    bot_id TEXT NOT NULL,
+                    scope_kind TEXT NOT NULL,
+                    scope_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE (environment, bot_id, scope_kind, scope_hash)
+                );
+                CREATE TABLE dsh_gateway_requests (
+                    request_id TEXT PRIMARY KEY,
+                    bot_id TEXT NOT NULL,
+                    idempotency_key TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    request_json TEXT NOT NULL,
+                    deadline_at TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    action_id TEXT UNIQUE,
+                    action_json TEXT,
+                    error_json TEXT,
+                    UNIQUE (bot_id, idempotency_key),
+                    FOREIGN KEY (session_id) REFERENCES dsh_gateway_sessions(session_id)
+                );
+                CREATE TABLE dsh_gateway_deliveries (
+                    action_id TEXT PRIMARY KEY,
+                    request_id TEXT NOT NULL UNIQUE,
+                    receipt_json TEXT NOT NULL,
+                    recorded_at TEXT NOT NULL,
+                    FOREIGN KEY (request_id) REFERENCES dsh_gateway_requests(request_id)
+                );
+                PRAGMA user_version = 1;
+                """
+            )
+            now = datetime.now(timezone.utc)
+            request = self.make_request()
+            session_id = session_id_for(request, self.settings.environment)
+            connection.execute(
+                "INSERT INTO dsh_gateway_sessions VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    session_id,
+                    self.settings.environment,
+                    request.bot_id,
+                    request.scope.kind,
+                    "a" * 64,
+                    now.isoformat(),
+                    now.isoformat(),
+                ),
+            )
+            connection.execute(
+                """
+                INSERT INTO dsh_gateway_requests VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL
+                )
+                """,
+                (
+                    "req_legacy",
+                    request.bot_id,
+                    request.idempotency_key,
+                    request_fingerprint(request),
+                    session_id,
+                    request.model_dump_json(),
+                    request.deadline_at.isoformat(),
+                    "queued",
+                    now.isoformat(),
+                    now.isoformat(),
+                ),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        store = SqliteGatewayStore(legacy_path)
+        store.initialize()
+
+        self.assertEqual(store.get_request("req_legacy").session_id, session_id)
+        connection = sqlite3.connect(legacy_path)
+        try:
+            columns = {
+                row[1]
+                for row in connection.execute(
+                    "PRAGMA table_info(dsh_gateway_requests)"
+                )
+            }
+            generation = connection.execute(
+                "SELECT generation FROM dsh_gateway_session_generations"
+            ).fetchone()[0]
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+        finally:
+            connection.close()
+        self.assertIn("runtime_session_id", columns)
+        self.assertEqual(generation, 0)
+        self.assertEqual(version, DATABASE_SCHEMA_VERSION)

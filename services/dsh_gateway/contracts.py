@@ -134,6 +134,23 @@ class RequestAccepted(StrictContractModel):
         return _require_aware_datetime(value)
 
 
+class SessionResetRequest(StrictContractModel):
+    protocol_version: Literal[DSH_PROTOCOL_VERSION] = DSH_PROTOCOL_VERSION
+    bot_id: str = Field(min_length=1, max_length=128, pattern=_ID_PATTERN)
+    scope: ChatScope
+
+
+class SessionResetResult(StrictContractModel):
+    protocol_version: Literal[DSH_PROTOCOL_VERSION] = DSH_PROTOCOL_VERSION
+    generation: int = Field(ge=1)
+    reset_at: datetime
+
+    @field_validator("reset_at")
+    @classmethod
+    def validate_timestamp(cls, value: datetime) -> datetime:
+        return _require_aware_datetime(value)
+
+
 class RequestView(StrictContractModel):
     protocol_version: Literal[DSH_PROTOCOL_VERSION] = DSH_PROTOCOL_VERSION
     request_id: str = Field(min_length=1, max_length=128, pattern=_ID_PATTERN)

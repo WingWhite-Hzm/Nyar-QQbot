@@ -187,7 +187,7 @@ python tools\test_llama_chat.py --backend api --base-url "https://api.example.co
 .ai on
 ```
 
-使用 `.ai status` 查看当前聊天域状态，使用 `.ai off` 关闭。
+使用 `.ai status` 查看当前聊天域状态，使用 `.ai off` 关闭。DSH 后端下可用 `.ai reset` 仅重置当前私聊或当前群的模型上下文，不影响其他聊天域。
 
 ### 5.3 DSH 独立网关
 
