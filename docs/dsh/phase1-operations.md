@@ -1,6 +1,6 @@
 # DSH 一期部署、灰度与回滚
 
-更新时间：2026-09-24
+更新时间：2026-09-25
 
 本文用于把已通过自动化测试的 DSH 链路接入真实 QQ 账号。整个过程保持 gateway 只监听本机回环地址，QQBot 与 gateway 使用独立 Python 环境，真实聊天域逐个开启。
 
@@ -52,6 +52,8 @@ $env:NYAR_DSH_GATEWAY_TOKEN="<与 gateway 完全相同的随机令牌>"
   "dsh_bot_id": "nyar-qqbot",
   "dsh_poll_interval_seconds": 0.25,
   "dsh_http_timeout_seconds": 10,
+  "dsh_delivery_outbox_path": "data/dsh_bot/delivery.sqlite3",
+  "dsh_delivery_retry_seconds": 5,
   "timeout_seconds": 300,
   "proactive_reply_enabled": false
 }
@@ -87,7 +89,7 @@ $env:NYAR_DSH_GATEWAY_TOKEN="<与 gateway 完全相同的随机令牌>"
 - QQBot 已启用 `dsh` 且主动回复关闭；
 - QQBot 和 gateway 的回环端口与令牌完全一致；
 - gateway debug 默认关闭；
-- gateway SQLite 没有复用旧 AI 记忆数据库；
+- gateway SQLite、Bot 投递 outbox 和旧 AI 记忆数据库两两分离；
 - DSH home 与模型工作区相互独立；
 - 默认不存在历史遗留的 `.ai on` 聊天域。
 
@@ -167,7 +169,8 @@ gateway 异常退出时最多按退避策略重启 3 次，QQBot 不随之重启
 1. 先停止 gateway，再触发一次 AI，确认 QQBot 只返回安全的暂不可用提示。
 2. 重启 gateway 并等待 `--require-ready` 通过，确认骰点和其他非 AI 命令始终可用。
 3. 在模型生成期间取消或停止 QQBot，重启后核对请求状态；`uncertain` 与 `gateway_restarted` 不得盲目重发。
-4. 确认日志只包含内部请求/动作 ID、作用域类型、状态、耗时和稳定错误码。
+4. 若 Bot 在 QQ 发送边界内中断，重启后确认动作仅产生 `uncertain / bot_restarted` 回执，且不重复发送 QQ。
+5. 确认日志只包含内部请求/动作 ID、作用域类型、状态、耗时和稳定错误码。
 
 私聊、群聊和故障演练全部通过，并稳定观察至少 30 分钟后，才可逐个聊天域扩大 `.ai on` 范围。每次扩大后重新运行在线门禁，并把 `--allow-enabled-domains` 设置为已经人工确认的准确数量。
 
@@ -176,6 +179,7 @@ gateway 异常退出时最多按退避策略重启 3 次，QQBot 不随之重启
 ```powershell
 .\.venv-dsh\Scripts\python.exe tools\check_dsh_rollout.py `
   --database data\dsh_gateway\gateway.sqlite3 `
+  --bot-outbox data\dsh_bot\delivery.sqlite3 `
   --minutes 30 `
   --expected-private-sessions 1 `
   --expected-group-sessions 1
@@ -190,6 +194,7 @@ gateway 异常退出时最多按退避策略重启 3 次，QQBot 不随之重启
 - 私聊与群聊各完成至少两轮连续对话，未启用域和无触发群消息保持静默；
 - gateway 不可用时，骰点、角色卡等非 AI 功能不受影响；
 - 重启后排队任务继续，执行中任务以 `gateway_restarted` 安全失败；
+- Bot 重启不会重复发送已进入投递边界的动作，观察窗口结束时 `bot_delivery_outbox.total=0`；
 - 未出现旧 Runtime、旧记忆维护、旧 RAG、主动回复或 llama.cpp 自动启动副作用。
 
 ## 6. 回滚

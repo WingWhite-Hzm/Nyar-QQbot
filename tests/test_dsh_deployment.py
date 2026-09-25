@@ -81,6 +81,7 @@ class DshDeploymentCheckTest(unittest.TestCase):
         self.assertIn("bot_backend=dsh", report.checks)
         self.assertIn("gateway_token=matched", report.checks)
         self.assertIn("gateway_database=isolated", report.checks)
+        self.assertIn("bot_delivery_outbox=isolated", report.checks)
         self.assertNotIn(self.token, repr(report))
         self.assertNotIn(str(self.root), repr(report))
 
@@ -145,6 +146,21 @@ class DshDeploymentCheckTest(unittest.TestCase):
         self.assertEqual(
             raised.exception.codes,
             ("gateway_database_overlaps_ai_memory",),
+        )
+
+    def test_bot_delivery_outbox_must_use_an_isolated_database(self):
+        shared_path = self.root / "dsh-data" / "gateway.sqlite3"
+        config = replace(
+            self.ai_config,
+            dsh_delivery_outbox_path=str(shared_path),
+        )
+
+        with self.assertRaises(DeploymentCheckError) as raised:
+            self.validate(ai_config=config)
+
+        self.assertEqual(
+            raised.exception.codes,
+            ("gateway_database_overlaps_bot_outbox",),
         )
 
     def test_preexisting_ai_domains_require_an_exact_explicit_allowance(self):

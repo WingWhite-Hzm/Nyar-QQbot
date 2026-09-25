@@ -42,9 +42,10 @@
 | 投递前聊天开关版本已变更 | 安全抑制回复，写入 `failed / chat_state_changed` 回执 |
 | gateway 回复目标不是原消息 | 按协议错误拒绝，不调用 QQ 发送接口 |
 | gateway 回复在最终发送前过期 | 不调用 QQ 发送接口，写入 `expired / action_expired` 回执 |
+| Bot 在 QQ 发送边界内重启 | 持久化待处理动作收敛为 `uncertain / bot_restarted`；禁止自动重发 QQ |
 | QQ 明确发送成功 | 写入 `sent` 回执 |
 | QQ 调用抛错或结果不确定 | 写入 `uncertain` 回执，不自动重复发送 |
-| 回执写入失败 | 只记录动作 ID 和异常类型；不因此重复发送 QQ 消息 |
+| 回执写入失败 | 保留在 Bot 本地 outbox 并周期补偿；只记录动作 ID 和异常类型，不因此重复发送 QQ 消息 |
 | gateway 返回非法 JSON、超大响应或危险错误码 | 按协议错误拒绝；正文不进入用户回复或日志 |
 
 ## 统一监督预览

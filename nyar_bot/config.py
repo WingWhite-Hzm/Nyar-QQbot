@@ -19,6 +19,8 @@ class AiConfig:
     dsh_bot_id: str = "nyar-qqbot"
     dsh_poll_interval_seconds: float = 0.25
     dsh_http_timeout_seconds: float = 10.0
+    dsh_delivery_outbox_path: str = "data/dsh_bot/delivery.sqlite3"
+    dsh_delivery_retry_seconds: float = 5.0
     base_url: str = "http://127.0.0.1:8080/v1"
     model: str = "qwen3-8b-q4_k_m"
     api_key: str = ""
@@ -410,6 +412,18 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
             raw_ai_config,
             "dsh_http_timeout_seconds",
             defaults.dsh_http_timeout_seconds,
+            source,
+        ),
+        dsh_delivery_outbox_path=_optional_string(
+            raw_ai_config,
+            "dsh_delivery_outbox_path",
+            defaults.dsh_delivery_outbox_path,
+            source,
+        ),
+        dsh_delivery_retry_seconds=_optional_positive_number(
+            raw_ai_config,
+            "dsh_delivery_retry_seconds",
+            defaults.dsh_delivery_retry_seconds,
             source,
         ),
         base_url=_optional_string(raw_ai_config, "base_url", defaults.base_url, source),

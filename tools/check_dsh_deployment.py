@@ -142,10 +142,20 @@ def validate_deployment(
         ai_config.memory_sqlite_path,
         project_root,
     )
+    bot_delivery_outbox = _resolve_project_path(
+        ai_config.dsh_delivery_outbox_path,
+        project_root,
+    )
     if gateway_database == ai_memory_database:
         errors.append("gateway_database_overlaps_ai_memory")
     else:
         checks.append("gateway_database=isolated")
+    if gateway_database == bot_delivery_outbox:
+        errors.append("gateway_database_overlaps_bot_outbox")
+    elif ai_memory_database == bot_delivery_outbox:
+        errors.append("bot_outbox_overlaps_ai_memory")
+    else:
+        checks.append("bot_delivery_outbox=isolated")
 
     if (
         gateway_settings.workspace_root.expanduser().resolve()

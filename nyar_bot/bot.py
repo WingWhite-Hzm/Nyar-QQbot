@@ -31,6 +31,10 @@ from nyar_bot.ai.chat_state import (
     is_command_message,
 )
 from nyar_bot.ai.dsh_gateway_client import DshGatewayClient
+from nyar_bot.ai.dsh_delivery_outbox import (
+    DshDeliveryOutbox,
+    DshDeliveryOutboxError,
+)
 from nyar_bot.ai.long_term_memory import (
     LongTermMemoryCandidateReviewer,
     LongTermMemoryCompactor,
@@ -106,6 +110,10 @@ class NyarClient(botpy.Client):
         ai_chat_state_store = self._build_ai_chat_state_store()
         ai_chat_trigger = self._build_ai_chat_trigger(ai_chat_state_store)
         dsh_gateway_client = self._build_dsh_gateway_client()
+        self.dsh_delivery_outbox = self._build_dsh_delivery_outbox()
+        self.dsh_delivery_retry_task: asyncio.Task | None = None
+        self._dsh_delivery_flush_lock: asyncio.Lock | None = None
+        self._dsh_delivery_recovery_completed = False
         self.ai_proactive_group_tracker = self._build_ai_proactive_group_tracker()
         self.ai_group_apis = {}
         self.ai_memory_maintenance = self._build_memory_maintenance()
@@ -136,6 +144,7 @@ class NyarClient(botpy.Client):
 
     async def on_ready(self):
         _log.info(f"robot 「{self.robot.name}」 on_ready!")
+        self._start_dsh_delivery_recovery()
         self._start_memory_maintenance()
         self._start_ai_proactive_replies()
 
@@ -328,6 +337,13 @@ class NyarClient(botpy.Client):
             return None
         return DshGatewayClient.from_ai_config(self.ai_config)
 
+    def _build_dsh_delivery_outbox(self) -> DshDeliveryOutbox | None:
+        if not self.ai_config.enabled or self.ai_config.backend != "dsh":
+            return None
+        outbox = DshDeliveryOutbox(self.ai_config.dsh_delivery_outbox_path)
+        outbox.initialize()
+        return outbox
+
     async def _build_ai_chat_actions(self, context: MessageContext) -> list[Action]:
         trigger = self.command_services.ai_chat_trigger
         if trigger is None:
@@ -502,6 +518,35 @@ class NyarClient(botpy.Client):
         actions: list[Action],
     ) -> None:
         """执行动作，并在每条消息确认发送后写入目标聊天域的回放。"""
+        async def on_before_send(
+            action: Action,
+            _target_type: TargetType,
+            _target_id: str,
+        ) -> bool:
+            action_id = action.delivery_action_id.strip()
+            outbox = getattr(self, "dsh_delivery_outbox", None)
+            if not action_id or outbox is None:
+                return True
+            try:
+                staged = outbox.stage(action_id)
+            except DshDeliveryOutboxError as error:
+                _log.warning(
+                    "event=dsh_delivery_suppressed reason=outbox_unavailable "
+                    "error_type=%s",
+                    type(error).__name__,
+                )
+                await self._record_dsh_delivery_direct(
+                    action,
+                    status="failed",
+                    error_code="delivery_state_unavailable",
+                    error_message="Bot delivery state could not be persisted",
+                )
+                return False
+            if not staged:
+                _log.info("event=dsh_delivery_suppressed reason=already_tracked")
+                await self._flush_dsh_delivery_outbox()
+            return staged
+
         async def on_sent(action: Action, target_type: TargetType, target_id: str) -> None:
             self._record_replay_reply(context, action, target_type, target_id)
             await self._record_dsh_delivery(action, status="sent")
@@ -531,11 +576,54 @@ class NyarClient(botpy.Client):
             api,
             context,
             actions,
+            on_before_send=on_before_send,
             on_sent=on_sent,
             on_failed=on_failed,
         )
 
     async def _record_dsh_delivery(
+        self,
+        action: Action,
+        *,
+        status: str,
+        error_code: str | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        action_id = action.delivery_action_id.strip()
+        client = self.command_services.dsh_gateway_client
+        if not action_id or client is None:
+            return
+        outbox = getattr(self, "dsh_delivery_outbox", None)
+        if outbox is not None:
+            try:
+                outbox.mark_receipt(
+                    action_id,
+                    status=status,
+                    error_code=error_code,
+                    error_message=error_message,
+                )
+            except DshDeliveryOutboxError as error:
+                _log.warning(
+                    "event=dsh_delivery_outbox_write_failed error_type=%s",
+                    type(error).__name__,
+                )
+                await self._record_dsh_delivery_direct(
+                    action,
+                    status=status,
+                    error_code=error_code,
+                    error_message=error_message,
+                )
+                return
+            await self._flush_dsh_delivery_outbox()
+            return
+        await self._record_dsh_delivery_direct(
+            action,
+            status=status,
+            error_code=error_code,
+            error_message=error_message,
+        )
+
+    async def _record_dsh_delivery_direct(
         self,
         action: Action,
         *,
@@ -560,6 +648,71 @@ class NyarClient(botpy.Client):
                 action_id,
                 type(error).__name__,
             )
+
+    def _start_dsh_delivery_recovery(self) -> None:
+        outbox = getattr(self, "dsh_delivery_outbox", None)
+        if outbox is None:
+            return
+        if not getattr(self, "_dsh_delivery_recovery_completed", False):
+            try:
+                recovered = outbox.recover_pending()
+            except DshDeliveryOutboxError as error:
+                _log.warning(
+                    "event=dsh_delivery_recovery_failed error_type=%s",
+                    type(error).__name__,
+                )
+                return
+            self._dsh_delivery_recovery_completed = True
+            if recovered:
+                _log.warning(
+                    "event=dsh_delivery_recovered status=uncertain count=%s",
+                    recovered,
+                )
+        task = getattr(self, "dsh_delivery_retry_task", None)
+        if task is not None and not task.done():
+            return
+        self.dsh_delivery_retry_task = asyncio.create_task(
+            self._run_dsh_delivery_retries()
+        )
+
+    async def _run_dsh_delivery_retries(self) -> None:
+        while True:
+            await self._flush_dsh_delivery_outbox()
+            await asyncio.sleep(self.ai_config.dsh_delivery_retry_seconds)
+
+    async def _flush_dsh_delivery_outbox(self) -> None:
+        outbox = getattr(self, "dsh_delivery_outbox", None)
+        client = self.command_services.dsh_gateway_client
+        if outbox is None or client is None:
+            return
+        lock = getattr(self, "_dsh_delivery_flush_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._dsh_delivery_flush_lock = lock
+        async with lock:
+            try:
+                receipts = outbox.pending_receipts()
+            except DshDeliveryOutboxError as error:
+                _log.warning(
+                    "event=dsh_delivery_outbox_read_failed error_type=%s",
+                    type(error).__name__,
+                )
+                return
+            for receipt in receipts:
+                try:
+                    await client.record_delivery(
+                        receipt.action_id,
+                        status=receipt.status,
+                        error_code=receipt.error_code,
+                        error_message=receipt.error_message,
+                    )
+                    outbox.acknowledge(receipt.action_id)
+                except Exception as error:
+                    _log.warning(
+                        "event=dsh_delivery_retry_failed action_id=%s error_type=%s",
+                        receipt.action_id,
+                        type(error).__name__,
+                    )
 
     def _record_replay_reply(
         self,

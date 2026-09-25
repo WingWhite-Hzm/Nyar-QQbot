@@ -9,6 +9,7 @@ from unittest.mock import ANY, AsyncMock, Mock, patch
 from nyar_bot.adapters.qq_message import TextSendError
 from nyar_bot.ai.chat_state import AiChatStateStore, AiChatTrigger
 from nyar_bot.ai.dsh_gateway_client import DshGatewayReply
+from nyar_bot.ai.dsh_delivery_outbox import DshDeliveryOutbox
 from nyar_bot.ai.proactive import AiProactiveGroupTracker
 from nyar_bot.bot import NyarClient, build_command_event_summary
 from nyar_bot.config import AiConfig
@@ -61,6 +62,10 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
         client.ai_memory_maintenance_task = None
         client.ai_proactive_reply_task = None
         client._dsh_ai_tasks = {}
+        client.dsh_delivery_outbox = None
+        client.dsh_delivery_retry_task = None
+        client._dsh_delivery_flush_lock = None
+        client._dsh_delivery_recovery_completed = False
         return client
 
     async def test_bot_message_is_ignored(self):
@@ -518,6 +523,61 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
             error_code="qq_TextSendError",
             error_message="QQ delivery outcome is uncertain",
         )
+
+    async def test_dsh_receipt_failure_is_persisted_and_retried(self):
+        client = self.make_client()
+        with tempfile.TemporaryDirectory() as temp_directory:
+            outbox = DshDeliveryOutbox(Path(temp_directory) / "delivery.sqlite3")
+            outbox.initialize()
+            client.dsh_delivery_outbox = outbox
+            gateway = Mock()
+            gateway.record_delivery = AsyncMock(
+                side_effect=[RuntimeError("gateway unavailable"), None]
+            )
+            client.command_services.dsh_gateway_client = gateway
+            api = AsyncMock()
+            action = Action.reply_text("DSH 回复", delivery_action_id="act_retry")
+
+            await client._execute_actions(
+                api,
+                make_group_context("message-dsh-retry", is_at=True),
+                [action],
+            )
+
+            self.assertEqual(len(outbox.pending_receipts()), 1)
+            await client._flush_dsh_delivery_outbox()
+            self.assertEqual(outbox.pending_receipts(), [])
+
+        self.assertEqual(gateway.record_delivery.await_count, 2)
+        for recorded in gateway.record_delivery.await_args_list:
+            self.assertEqual(recorded.args, ("act_retry",))
+            self.assertEqual(recorded.kwargs["status"], "sent")
+
+    async def test_tracked_dsh_action_is_not_sent_twice(self):
+        client = self.make_client()
+        with tempfile.TemporaryDirectory() as temp_directory:
+            outbox = DshDeliveryOutbox(Path(temp_directory) / "delivery.sqlite3")
+            outbox.initialize()
+            outbox.stage("act_duplicate")
+            client.dsh_delivery_outbox = outbox
+            gateway = Mock()
+            gateway.record_delivery = AsyncMock()
+            client.command_services.dsh_gateway_client = gateway
+            api = AsyncMock()
+
+            await client._execute_actions(
+                api,
+                make_group_context("message-dsh-duplicate", is_at=True),
+                [
+                    Action.reply_text(
+                        "不应重复发送",
+                        delivery_action_id="act_duplicate",
+                    )
+                ],
+            )
+
+        api.post_group_message.assert_not_awaited()
+        gateway.record_delivery.assert_not_awaited()
 
     def test_dsh_backend_disables_proactive_group_tracker(self):
         client = self.make_client()

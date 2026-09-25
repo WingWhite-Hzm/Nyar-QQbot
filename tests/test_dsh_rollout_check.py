@@ -20,6 +20,7 @@ def healthy_snapshot(*, succeeded=20):
             "total": 2,
             "by_scope_kind": {"private": 1, "group": 1},
         },
+        "bot_delivery_outbox": {"total": 0, "statuses": {}},
     }
 
 
@@ -121,6 +122,18 @@ class DshRolloutCheckTest(unittest.TestCase):
 
         self.assertEqual(assessment.decision, "stop")
         self.assertIn("unknown_request_status", assessment.reasons)
+
+    def test_pending_bot_delivery_outbox_stops_expansion(self):
+        snapshot = healthy_snapshot()
+        snapshot["bot_delivery_outbox"] = {
+            "total": 1,
+            "statuses": {"sent": 1},
+        }
+
+        assessment = assess_rollout_snapshot(snapshot)
+
+        self.assertEqual(assessment.decision, "stop")
+        self.assertIn("bot_delivery_outbox_pending", assessment.reasons)
 
 
 if __name__ == "__main__":

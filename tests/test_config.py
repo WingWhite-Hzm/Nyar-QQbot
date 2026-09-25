@@ -45,6 +45,11 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.ai.dsh_bot_id, "nyar-qqbot")
         self.assertEqual(config.ai.dsh_poll_interval_seconds, 0.25)
         self.assertEqual(config.ai.dsh_http_timeout_seconds, 10.0)
+        self.assertEqual(
+            config.ai.dsh_delivery_outbox_path,
+            "data/dsh_bot/delivery.sqlite3",
+        )
+        self.assertEqual(config.ai.dsh_delivery_retry_seconds, 5.0)
         self.assertEqual(config.ai.base_url, "http://127.0.0.1:8080/v1")
         self.assertEqual(config.ai.model, "qwen3-8b-q4_k_m")
         self.assertEqual(config.ai.api_key, "")
@@ -452,6 +457,8 @@ class ConfigTest(unittest.TestCase):
                     "dsh_bot_id": "nyar-test",
                     "dsh_poll_interval_seconds": 0.1,
                     "dsh_http_timeout_seconds": 3,
+                    "dsh_delivery_outbox_path": "data/test/delivery.sqlite3",
+                    "dsh_delivery_retry_seconds": 2,
                 },
             },
         )
@@ -464,6 +471,11 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(ai_config.dsh_bot_id, "nyar-test")
         self.assertEqual(ai_config.dsh_poll_interval_seconds, 0.1)
         self.assertEqual(ai_config.dsh_http_timeout_seconds, 3.0)
+        self.assertEqual(
+            ai_config.dsh_delivery_outbox_path,
+            "data/test/delivery.sqlite3",
+        )
+        self.assertEqual(ai_config.dsh_delivery_retry_seconds, 2.0)
         self.assertIsNone(ai_config.top_k)
         self.assertIsNone(ai_config.min_p)
         self.assertIsNone(ai_config.repeat_penalty)

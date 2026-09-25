@@ -278,6 +278,11 @@ async def execute_actions(
     api,
     context: MessageContext,
     actions: list[Action],
+    on_before_send: Callable[
+        [Action, TargetType, str],
+        Awaitable[bool | None] | bool | None,
+    ]
+    | None = None,
     on_sent: Callable[[Action, TargetType, str], Awaitable[None] | None] | None = None,
     on_failed: Callable[
         [Action, TargetType, str, Exception],
@@ -295,6 +300,14 @@ async def execute_actions(
         if action.type == "reply_text":
             try:
                 _ensure_reply_not_expired(action)
+                should_send = await _call_action_callback(
+                    on_before_send,
+                    action,
+                    context.chat_type,
+                    context.chat_id,
+                )
+                if should_send is False:
+                    continue
                 await _send_text(
                     api=api,
                     target_type=context.chat_type,
@@ -402,9 +415,10 @@ def _ensure_reply_not_expired(action: Action) -> None:
         raise ActionExpiredError("回复动作已过期")
 
 
-async def _call_action_callback(callback, *args) -> None:
+async def _call_action_callback(callback, *args):
     if callback is None:
-        return
+        return None
     result = callback(*args)
     if inspect.isawaitable(result):
-        await result
+        return await result
+    return result

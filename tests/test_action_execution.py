@@ -165,6 +165,24 @@ class ActionExecutionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(callback_args[:3], (action, "group", "group-1"))
         self.assertIsInstance(callback_args[3], ActionExpiredError)
 
+    async def test_before_send_callback_can_suppress_a_tracked_reply(self):
+        api = AsyncMock()
+        on_before_send = AsyncMock(return_value=False)
+        on_sent = AsyncMock()
+        action = Action.reply_text("duplicate", delivery_action_id="act_duplicate")
+
+        await execute_actions(
+            api,
+            make_context("group"),
+            [action],
+            on_before_send=on_before_send,
+            on_sent=on_sent,
+        )
+
+        on_before_send.assert_awaited_once_with(action, "group", "group-1")
+        api.post_group_message.assert_not_awaited()
+        on_sent.assert_not_awaited()
+
     async def test_reply_image_uploads_group_url_then_sends_media(self):
         api = AsyncMock()
         media = {"file_uuid": "file-1", "file_info": "info", "ttl": 3600}

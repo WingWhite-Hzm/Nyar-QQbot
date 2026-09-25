@@ -58,6 +58,7 @@ def _safe_json_field(value: str | None, field: str) -> str:
 def build_rollout_snapshot(
     database_path: str | Path,
     *,
+    bot_outbox_path: str | Path | None = None,
     window_minutes: int = 30,
     receipt_grace_seconds: int = 15,
     now: datetime | None = None,
@@ -164,6 +165,11 @@ def build_rollout_snapshot(
         for row in session_rows
         if str(row["scope_kind"]) in {"private", "group"}
     }
+    bot_delivery_outbox = (
+        _read_bot_delivery_outbox(bot_outbox_path)
+        if bot_outbox_path is not None
+        else None
+    )
 
     return {
         "window_minutes": window_minutes,
@@ -194,6 +200,46 @@ def build_rollout_snapshot(
             "total": sum(session_counts.values()),
             "by_scope_kind": session_counts,
         },
+        "bot_delivery_outbox": bot_delivery_outbox,
+    }
+
+
+def _read_bot_delivery_outbox(database_path: str | Path) -> dict[str, Any]:
+    path = Path(database_path).expanduser().resolve()
+    if not path.is_file():
+        raise RolloutInspectionError("bot_outbox_unavailable")
+    try:
+        connection = sqlite3.connect(
+            f"{path.as_uri()}?mode=ro",
+            uri=True,
+            timeout=2,
+        )
+        connection.row_factory = sqlite3.Row
+        with connection:
+            rows = connection.execute(
+                """
+                SELECT status, COUNT(*) AS count
+                FROM dsh_delivery_outbox
+                GROUP BY status
+                """
+            ).fetchall()
+    except (OSError, sqlite3.Error, ValueError):
+        raise RolloutInspectionError("bot_outbox_read_failed") from None
+    finally:
+        if "connection" in locals():
+            connection.close()
+    allowed = {"pending", "sent", "failed", "expired", "uncertain"}
+    statuses = {
+        str(row["status"]): int(row["count"])
+        for row in rows
+        if str(row["status"]) in allowed
+    }
+    unknown = sum(int(row["count"]) for row in rows if str(row["status"]) not in allowed)
+    if unknown:
+        statuses["unknown"] = unknown
+    return {
+        "total": sum(statuses.values()),
+        "statuses": dict(sorted(statuses.items())),
     }
 
 
@@ -217,6 +263,11 @@ def _render_text(snapshot: dict[str, Any]) -> str:
         f"delivery_receipt_overdue={snapshot['delivery_receipt_overdue']}",
         f"sessions={json.dumps(snapshot['sessions'], sort_keys=True)}",
     ]
+    if snapshot["bot_delivery_outbox"] is not None:
+        lines.append(
+            "bot_delivery_outbox="
+            + json.dumps(snapshot["bot_delivery_outbox"], sort_keys=True)
+        )
     return "\n".join(lines)
 
 
@@ -225,6 +276,7 @@ def main() -> int:
         description="Summarize DSH rollout health without exposing request content or IDs.",
     )
     parser.add_argument("--database", type=Path, required=True)
+    parser.add_argument("--bot-outbox", type=Path)
     parser.add_argument("--minutes", type=int, default=30)
     parser.add_argument("--receipt-grace-seconds", type=int, default=15)
     parser.add_argument("--format", choices=("text", "json"), default="text")
@@ -233,6 +285,7 @@ def main() -> int:
     try:
         snapshot = build_rollout_snapshot(
             args.database,
+            bot_outbox_path=args.bot_outbox,
             window_minutes=args.minutes,
             receipt_grace_seconds=args.receipt_grace_seconds,
         )

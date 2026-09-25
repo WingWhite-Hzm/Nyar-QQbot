@@ -9,6 +9,8 @@
     "dsh_bot_id": "nyar-qqbot",
     "dsh_poll_interval_seconds": 0.25,
     "dsh_http_timeout_seconds": 10,
+    "dsh_delivery_outbox_path": "data/dsh_bot/delivery.sqlite3",
+    "dsh_delivery_retry_seconds": 5,
     "base_url": "http://127.0.0.1:8080/v1",
     "model": "qwen3-8b-q4_k_m",
     "api_key": "",

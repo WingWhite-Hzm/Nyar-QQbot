@@ -92,6 +92,8 @@ Gateway 模板刻意保持纯 ASCII，以兼容会把无 BOM UTF-8 脚本按本�
   "dsh_bot_id": "nyar-qqbot",
   "dsh_poll_interval_seconds": 0.5,
   "dsh_http_timeout_seconds": 10,
+  "dsh_delivery_outbox_path": "data/dsh_bot/delivery.sqlite3",
+  "dsh_delivery_retry_seconds": 5,
   "timeout_seconds": 300,
   "model": "Qwen3-14B-Q4_K_M-GGUF",
   "auto_start_server": false,
@@ -143,6 +145,7 @@ if ($env:NYAR_DSH_GATEWAY_TOKEN.Length -lt 32) {
 ```powershell
 .\.venv-dsh\Scripts\python.exe tools\inspect_dsh_rollout.py `
   --database data\dsh_gateway\gateway.sqlite3 `
+  --bot-outbox data\dsh_bot\delivery.sqlite3 `
   --minutes 30
 ```
 
@@ -153,6 +156,7 @@ if ($env:NYAR_DSH_GATEWAY_TOKEN.Length -lt 32) {
 ```powershell
 .\.venv-dsh\Scripts\python.exe tools\check_dsh_rollout.py `
   --database data\dsh_gateway\gateway.sqlite3 `
+  --bot-outbox data\dsh_bot\delivery.sqlite3 `
   --minutes 30 `
   --expected-private-sessions 1 `
   --expected-group-sessions 1
@@ -169,6 +173,7 @@ if ($env:NYAR_DSH_GATEWAY_TOKEN.Length -lt 32) {
 - 跨私聊/群聊会话串话、回复到非原消息、重复发送；
 - 日志出现消息或回复正文、真实 QQ 标识、昵称、系统提示词、令牌、模型密钥或本机数据路径；
 - `delivery_statuses.uncertain > 0` 或同一动作出现冲突回执；
+- `bot_delivery_outbox.total > 0`；这表示仍有发送边界未收敛或待补偿回执；
 - 未开启 `.ai` 的聊天域产生 AI 回复，或群聊正文未命中关键词却触发；群全量消息中的 `@` 标记不可见，不计作独立触发条件；
 - 旧记忆、旧 RAG、主动回复或 llama.cpp 自动启动链路被激活。
 
@@ -185,6 +190,7 @@ if ($env:NYAR_DSH_GATEWAY_TOKEN.Length -lt 32) {
 | `pending.oldest_seconds` | `< 10` | `10–30` | `> 30` |
 | `delivery_receipt_rate` | `1.0`（发送后 15 秒观察） | 短时低于 1.0 | 15 秒后仍低于 1.0 |
 | `delivery_receipt_overdue` | `0` | — | `> 0` |
+| `bot_delivery_outbox.total` | `0` | — | `> 0` |
 
 `cancelled` 只允许出现在明确执行的取消演练中；`expired`、`internal_error`、`storage_unavailable`、非演练的 `gateway_restarted`、`idempotency_conflict` 和 `delivery_conflict` 都要求停止扩大范围并定位。`dsh_unavailable` 或 `not_ready` 连续出现两次时停止本轮。
 
@@ -193,6 +199,7 @@ if ($env:NYAR_DSH_GATEWAY_TOKEN.Length -lt 32) {
 - 记录模型、gateway 和 QQBot 三个进程在预热后的 CPU、工作集、私有内存和句柄数；连续 30 分钟增长超过预热基线的 `50%`，或内存增加超过 `500 MiB` 且空闲 5 分钟不回落时暂停。
 - 模型服务不得出现 OOM、上下文溢出或持续重载；GPU/显存阈值按机器容量设定，但必须保留至少 `10%` 余量。
 - `gateway.sqlite3-wal` 在空闲 5 分钟后仍持续增长，或超过 `64 MiB` 时暂停并检查长事务、磁盘空间和 checkpoint。
+- `data/dsh_bot/delivery.sqlite3` 只保存动作 ID 和标准化回执，必须与 gateway/旧 AI 记忆数据库分离；空闲时应为空。
 - `sessions.by_scope_kind` 应与已批准的私聊/群聊域数量一致；灰度数据库应从空库开始，不混入 smoke 或旧环境会话。
 - 日志和数据库只保存在受控本机目录。SQLite 含请求正文，不能上传为测试附件。
 

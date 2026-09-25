@@ -180,6 +180,34 @@ class DshRolloutInspectionTest(unittest.TestCase):
 
         self.assertEqual(snapshot["delivery_receipt_overdue"], 1)
 
+    def test_snapshot_reports_only_aggregate_bot_outbox_statuses(self):
+        outbox = self.root / "delivery.sqlite3"
+        connection = sqlite3.connect(outbox)
+        try:
+            connection.execute(
+                "CREATE TABLE dsh_delivery_outbox (action_id TEXT, status TEXT)"
+            )
+            connection.executemany(
+                "INSERT INTO dsh_delivery_outbox VALUES (?, ?)",
+                (("SENSITIVE_ACTION_1", "sent"), ("SENSITIVE_ACTION_2", "pending")),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        snapshot = build_rollout_snapshot(
+            self.database,
+            bot_outbox_path=outbox,
+            window_minutes=30,
+            now=self.now,
+        )
+
+        self.assertEqual(
+            snapshot["bot_delivery_outbox"],
+            {"total": 2, "statuses": {"pending": 1, "sent": 1}},
+        )
+        self.assertNotIn("SENSITIVE_ACTION", json.dumps(snapshot))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -178,6 +178,23 @@ def assess_rollout_snapshot(
         if receipt_rate < 1.0 and not overdue:
             flag(2, "delivery_receipt_pending")
 
+    bot_delivery_outbox = snapshot.get("bot_delivery_outbox")
+    if bot_delivery_outbox is not None:
+        if not isinstance(bot_delivery_outbox, Mapping):
+            raise RolloutAssessmentError("snapshot_invalid")
+        outbox_statuses = bot_delivery_outbox.get("statuses")
+        outbox_total = bot_delivery_outbox.get("total")
+        if not isinstance(outbox_statuses, Mapping) or not isinstance(outbox_total, int):
+            raise RolloutAssessmentError("snapshot_invalid")
+        validated_outbox_statuses = _counts(
+            {"outbox": outbox_statuses},
+            "outbox",
+        )
+        if outbox_total < 0 or outbox_total != sum(validated_outbox_statuses.values()):
+            raise RolloutAssessmentError("snapshot_invalid")
+        if outbox_total:
+            flag(3, "bot_delivery_outbox_pending")
+
     sessions = snapshot.get("sessions")
     if not isinstance(sessions, Mapping):
         raise RolloutAssessmentError("snapshot_invalid")
@@ -208,6 +225,7 @@ def main() -> int:
         description="Apply phase-1 rollout thresholds to a safe DSH snapshot.",
     )
     parser.add_argument("--database", type=Path, required=True)
+    parser.add_argument("--bot-outbox", type=Path)
     parser.add_argument("--minutes", type=int, default=30)
     parser.add_argument("--minimum-terminal-requests", type=int, default=20)
     parser.add_argument("--expected-private-sessions", type=int)
@@ -217,7 +235,11 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
-        snapshot = build_rollout_snapshot(args.database, window_minutes=args.minutes)
+        snapshot = build_rollout_snapshot(
+            args.database,
+            bot_outbox_path=args.bot_outbox,
+            window_minutes=args.minutes,
+        )
         assessment = assess_rollout_snapshot(
             snapshot,
             minimum_terminal_requests=args.minimum_terminal_requests,
