@@ -171,6 +171,7 @@ gateway 异常退出时最多按退避策略重启 3 次，QQBot 不随之重启
 2. 重启 gateway 并等待 `--require-ready` 通过，确认骰点和其他非 AI 命令始终可用。
 3. 在模型生成期间取消或停止 QQBot，重启后核对请求状态；`uncertain` 与 `gateway_restarted` 不得盲目重发。
 4. 若 Bot 在 QQ 发送边界内中断，重启后确认动作仅产生 `uncertain / bot_restarted` 回执，且不重复发送 QQ。
+5. 回执确认后保留 Bot 投递库；`bot_delivery_outbox.total=0` 表示无待补偿记录，数据库仍有历史终态用于跨重启去重。不要清空投递库来让观察指标归零。
 5. 确认日志只包含内部请求/动作 ID、作用域类型、状态、耗时和稳定错误码。
 
 私聊、群聊和故障演练全部通过，并稳定观察至少 30 分钟后，才可逐个聊天域扩大 `.ai on` 范围。每次扩大后重新运行在线门禁，并把 `--allow-enabled-domains` 设置为已经人工确认的准确数量。

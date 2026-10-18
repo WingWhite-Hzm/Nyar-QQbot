@@ -308,6 +308,8 @@ async def execute_actions(
                 )
                 if should_send is False:
                     continue
+                # 前置持久化或异步回调可能耗尽有效期，发送前须重新检查。
+                _ensure_reply_not_expired(action)
                 await _send_text(
                     api=api,
                     target_type=context.chat_type,

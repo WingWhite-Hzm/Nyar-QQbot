@@ -1,6 +1,6 @@
 # DSH 一期进度
 
-更新时间：2026-09-25
+更新时间：2026-10-18
 
 | 任务 | 状态 | 当前产物 | 剩余工作 |
 |---|---|---|---|
@@ -26,11 +26,11 @@
 - 网关 SQLite 与 AI 记忆 SQLite 完全分离；本次没有迁移或改写旧记忆及结构化业务数据。
 - QQBot 的 DSH 客户端只接受 HTTP loopback 根地址，关闭系统代理继承，并只从指定环境变量读取 Bearer 令牌。
 - DSH 模式复用原有私聊、群聊关键词和 `.ai` 开关；一期明确关闭主动发言，模型无法改变回复目标。真实 QQ 灰度确认群全量消息事件不暴露可用的机器人 `@` 标记，因此正式部署不把 `@` 作为独立触发条件。
-- Bot 在 QQ 发送前先将 DSH 动作写入独立 SQLite outbox；同一动作不重复发送，发送结果在网关不可用时会持久化重试回执，重启遗留的发送边界一律收敛为 `uncertain / bot_restarted`。
+- Bot 在 QQ 发送前先将 DSH 动作写入独立 SQLite outbox；回执确认后仅标记 `acknowledged_at` 并保留终态，同一动作在确认后或重启后仍不重复发送。旧库自动增加确认列，未决动作与待补偿回执保持原语义，重启遗留的发送边界一律收敛为 `uncertain / bot_restarted`。
 - DSH 请求重试不会因 `occurred_at` 或 `deadline_at` 变化而冲突，但已存在任务仍保留首次时间边界；相同投递结果也可在 `recorded_at` 变化时安全重试。
 - `.ai off` 会主动取消同域在途 DSH 生成；持久化开关修订号同时作为竞态保护，防止关闭后的迟到回复被投递。
 - `.ai reset` 会取消同域在途生成并仅递增当前域的持久化 session generation；旧 schema v1 数据库自动迁移为 v2 且保留原有 generation 0 连续性。
-- gateway 回复的 `expires_at` 会传递到 QQ 动作层；真正调用 QQ API 前会再次复核，过期动作不发送并写入 `expired / action_expired` 确定性回执。
+- gateway 回复的 `expires_at` 会传递到 QQ 动作层；前置持久化/异步回调之前和之后均复核有效期，前置处理耗时导致过期时不调用 QQ API，并写入 `expired / action_expired` 确定性回执。
 - DSH 请求不进入旧 AI prompt、RAG 或记忆读写链路；T6 已完成旧 AI 运行时和维护任务的初始化隔离。
 - DSH 模式不构造旧任务锁、`AiRuntime`、`AiTaskManager`、感觉/短时/长时记忆仓储或维护服务，也不启动主动回复与记忆维护后台任务。
 - DSH 仍保留 `.ai` 分域开关、私聊/群聊触发器、业务消息记录和投递回执；旧 `.rag` 文件检索入口明确停用。
@@ -40,7 +40,8 @@
 - gateway 启动配置强制使用 loopback；部署门禁会交叉验证 QQBot/gateway 令牌、端口、数据库隔离、debug 和历史 `.ai on` 域数量。
 - 上线观察工具只读汇总请求状态、终态延迟、错误码、待处理任务、投递覆盖率、超时未回执数、Bot outbox 聚合数和作用域类型计数，不读取或输出消息与身份字段；自动阈值门禁给出 `collect/continue/pause/stop`，但不替代人工安全检查。
 - 长上下文探针为 `2/6/10` 三个压力档位分别创建独立会话，以固定长度的非个人测试数据填充后仅在末轮回忆首轮随机标记；输出不包含标记、提示词或模型回复。
-- 当前完整回归为 621 项；QQBot 客户端真实 loopback HTTP 联调、gateway 到 DSH SDK/本地模型冒烟均已通过。
+- 2026-10-18 完整离线回归为 628 项全部通过；新增覆盖回执确认后的重复动作、跨 Bot 重启去重、旧投递库升级、前置处理期间过期与历史去重记录不计入积压。QQBot 客户端 loopback HTTP 联调、gateway 到 DSH SDK/本地模型冒烟曾在此前通过，本次未重新执行真实模型或 QQ 验证。
+- `bot_delivery_outbox.total/statuses` 仅统计未确认记录；已确认历史终态保留用于去重，不触发待补偿积压门禁。早期版本已经删除的已确认记录不能由此次表结构升级恢复。
 
 真实 QQ 上线测试、长上下文真实模型探针与正式在线模型回归已按用户决定后置；届时仍按 [phase1-release-config.md](phase1-release-config.md) 和 [phase1-operations.md](phase1-operations.md) 执行。当前已经补齐 T1 长上下文测试工具，继续推进不依赖真实环境的自动化设计。
 

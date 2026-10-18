@@ -19,7 +19,8 @@ CREATE TABLE IF NOT EXISTS dsh_delivery_outbox (
     error_code TEXT,
     error_message TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    acknowledged_at TEXT
 );
 """
 
@@ -66,6 +67,24 @@ class DshDeliveryOutbox:
                 connection = self._open()
                 connection.execute("PRAGMA journal_mode = WAL")
                 connection.executescript(_SCHEMA)
+                connection.execute("BEGIN IMMEDIATE")
+                columns = {
+                    row["name"]
+                    for row in connection.execute("PRAGMA table_info(dsh_delivery_outbox)")
+                }
+                # 旧库仍有的记录都需要补偿回执；新增列默认 NULL，不改变原终态。
+                if "acknowledged_at" not in columns:
+                    connection.execute(
+                        "ALTER TABLE dsh_delivery_outbox ADD COLUMN acknowledged_at TEXT"
+                    )
+                # 历史去重记录会持续保留，补偿扫描仅索引尚未确认的终态。
+                connection.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS dsh_delivery_unacknowledged
+                    ON dsh_delivery_outbox (updated_at, action_id)
+                    WHERE acknowledged_at IS NULL AND status != 'pending'
+                    """
+                )
                 connection.commit()
             except (OSError, sqlite3.Error) as error:
                 raise DshDeliveryOutboxError(
@@ -217,7 +236,7 @@ class DshDeliveryOutbox:
                     """
                     SELECT action_id, status, error_code, error_message
                     FROM dsh_delivery_outbox
-                    WHERE status != 'pending'
+                    WHERE acknowledged_at IS NULL AND status != 'pending'
                     ORDER BY updated_at, action_id
                     LIMIT ?
                     """,
@@ -236,15 +255,17 @@ class DshDeliveryOutbox:
         ]
 
     def acknowledge(self, action_id: str) -> None:
+        """停止回执补偿但保留终态，防止同一动作在确认或重启后再次发送。"""
         normalized_id = self._validate_action_id(action_id)
         try:
             with self._transaction() as connection:
                 connection.execute(
                     """
-                    DELETE FROM dsh_delivery_outbox
+                    UPDATE dsh_delivery_outbox SET acknowledged_at = ?
                     WHERE action_id = ? AND status != 'pending'
+                        AND acknowledged_at IS NULL
                     """,
-                    (normalized_id,),
+                    (self._timestamp(None), normalized_id),
                 )
         except sqlite3.Error as error:
             raise DshDeliveryOutboxError("failed to acknowledge DSH receipt") from error

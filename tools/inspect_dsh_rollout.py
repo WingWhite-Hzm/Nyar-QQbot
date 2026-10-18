@@ -216,10 +216,20 @@ def _read_bot_delivery_outbox(database_path: str | Path) -> dict[str, Any]:
         )
         connection.row_factory = sqlite3.Row
         with connection:
+            columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(dsh_delivery_outbox)")
+            }
+            # 兼容未升级的旧库；已确认的历史去重记录不属于待补偿积压。
+            pending_filter = (
+                "WHERE acknowledged_at IS NULL"
+                if "acknowledged_at" in columns else ""
+            )
             rows = connection.execute(
-                """
+                f"""
                 SELECT status, COUNT(*) AS count
                 FROM dsh_delivery_outbox
+                {pending_filter}
                 GROUP BY status
                 """
             ).fetchall()

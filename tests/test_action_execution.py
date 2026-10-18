@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock, call
+from unittest.mock import AsyncMock, Mock, call, patch
 
 from nyar_bot.adapters.qq_message import (
     ActionExpiredError,
@@ -140,6 +140,34 @@ class ActionExecutionTest(unittest.IsolatedAsyncioTestCase):
         callback_args = on_failed.await_args.args
         self.assertEqual(callback_args[:3], (action, "group", "group-1"))
         self.assertIsInstance(callback_args[3], TextSendError)
+
+    async def test_reply_expiring_during_presend_callback_is_not_sent(self):
+        for chat_type in ("group", "private"):
+            with self.subTest(chat_type=chat_type):
+                api = AsyncMock()
+                on_sent = AsyncMock()
+                on_failed = AsyncMock()
+                now = datetime(2026, 10, 18, tzinfo=timezone.utc)
+                expires_at = now + timedelta(seconds=1)
+                action = Action.reply_text("过期回复", expires_at=expires_at)
+                with patch("nyar_bot.adapters.qq_message.datetime") as clock:
+                    clock.now.return_value = now
+
+                    async def before_send(*_):
+                        clock.now.return_value = expires_at
+                        return True
+
+                    await execute_actions(
+                        api, make_context(chat_type), [action],
+                        on_before_send=before_send, on_sent=on_sent,
+                        on_failed=on_failed,
+                    )
+
+                api.post_group_message.assert_not_awaited()
+                api.post_c2c_message.assert_not_awaited()
+                on_sent.assert_not_awaited()
+                on_failed.assert_awaited_once()
+                self.assertIsInstance(on_failed.await_args.args[3], ActionExpiredError)
 
     async def test_expired_reply_is_suppressed_before_qq_api_call(self):
         api = AsyncMock()

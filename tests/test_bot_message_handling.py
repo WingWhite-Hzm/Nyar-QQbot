@@ -579,6 +579,69 @@ class BotMessageHandlingTest(unittest.IsolatedAsyncioTestCase):
         api.post_group_message.assert_not_awaited()
         gateway.record_delivery.assert_not_awaited()
 
+    async def test_acknowledged_dsh_action_is_not_resent_after_bot_restart(self):
+        with tempfile.TemporaryDirectory() as temp_directory:
+            database = Path(temp_directory) / "delivery.sqlite3"
+            gateway = Mock()
+            gateway.record_delivery = AsyncMock()
+            api = AsyncMock()
+            context = make_group_context("message-acknowledged", is_at=True)
+            action = Action.reply_text("只发送一次", delivery_action_id="act_ack")
+            for _ in range(2):
+                client = self.make_client()
+                client.dsh_delivery_outbox = DshDeliveryOutbox(database)
+                client.dsh_delivery_outbox.initialize()
+                client.dsh_delivery_outbox.recover_pending()
+                client.command_services.dsh_gateway_client = gateway
+                await client._execute_actions(api, context, [action])
+                await client._execute_actions(api, context, [action])
+                self.assertEqual(client.dsh_delivery_outbox.pending_receipts(), [])
+
+        api.post_group_message.assert_awaited_once()
+        gateway.record_delivery.assert_awaited_once_with(
+            "act_ack", status="sent", error_code=None, error_message=None
+        )
+
+    async def test_dsh_expiry_during_staging_records_expired_receipt(self):
+        with tempfile.TemporaryDirectory() as temp_directory:
+            client = self.make_client()
+            outbox = DshDeliveryOutbox(Path(temp_directory) / "delivery.sqlite3")
+            outbox.initialize()
+            client.dsh_delivery_outbox = outbox
+            gateway = Mock()
+            gateway.record_delivery = AsyncMock()
+            client.command_services.dsh_gateway_client = gateway
+            api = AsyncMock()
+            now = datetime(2026, 10, 18, tzinfo=timezone.utc)
+            expires_at = now + timedelta(seconds=1)
+            action = Action.reply_text(
+                "过期回复", delivery_action_id="act_stage_expired", expires_at=expires_at
+            )
+            original_stage = outbox.stage
+            with patch("nyar_bot.adapters.qq_message.datetime") as clock:
+                clock.now.return_value = now
+
+                def slow_stage(action_id):
+                    staged = original_stage(action_id)
+                    clock.now.return_value = expires_at
+                    return staged
+
+                with patch.object(outbox, "stage", side_effect=slow_stage):
+                    await client._execute_actions(
+                        api, make_group_context("message-stage-expired"), [action]
+                    )
+
+            self.assertEqual(outbox.pending_receipts(), [])
+            self.assertFalse(outbox.stage("act_stage_expired"))
+            self.assertEqual(outbox.recover_pending(), 0)
+
+        api.post_group_message.assert_not_awaited()
+        client.message_recorder.record_replay_reply.assert_not_called()
+        gateway.record_delivery.assert_awaited_once_with(
+            "act_stage_expired", status="expired", error_code="action_expired",
+            error_message="DSH reply expired before QQ delivery",
+        )
+
     async def test_dsh_session_reset_cancels_generation_before_gateway_reset(self):
         client = self.make_client()
         client.ai_config = AiConfig(enabled=True, backend="dsh")

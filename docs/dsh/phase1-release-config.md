@@ -199,7 +199,7 @@ if ($env:NYAR_DSH_GATEWAY_TOKEN.Length -lt 32) {
 - 记录模型、gateway 和 QQBot 三个进程在预热后的 CPU、工作集、私有内存和句柄数；连续 30 分钟增长超过预热基线的 `50%`，或内存增加超过 `500 MiB` 且空闲 5 分钟不回落时暂停。
 - 模型服务不得出现 OOM、上下文溢出或持续重载；GPU/显存阈值按机器容量设定，但必须保留至少 `10%` 余量。
 - `gateway.sqlite3-wal` 在空闲 5 分钟后仍持续增长，或超过 `64 MiB` 时暂停并检查长事务、磁盘空间和 checkpoint。
-- `data/dsh_bot/delivery.sqlite3` 只保存动作 ID 和标准化回执，必须与 gateway/旧 AI 记忆数据库分离；空闲时应为空。
+- `data/dsh_bot/delivery.sqlite3` 只保存动作 ID、标准化回执和确认时间，必须与 gateway/旧 AI 记忆数据库分离；空闲时待补偿指标 `bot_delivery_outbox.total` 应为零，已确认终态持续保留用于去重，数据库不要求为空。新版本启动时自动补充确认列；迁移不能恢复旧版本已经删除的记录。当前不自动清理历史标记，备份时保留此库；在确定请求可重放期限前，不按时间删除去重记录。
 - `sessions.by_scope_kind` 应与已批准的私聊/群聊域数量一致；灰度数据库应从空库开始，不混入 smoke 或旧环境会话。
 - 日志和数据库只保存在受控本机目录。SQLite 含请求正文，不能上传为测试附件。
 

@@ -5,6 +5,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from nyar_bot.ai.dsh_delivery_outbox import DshDeliveryOutbox
 from tools.inspect_dsh_rollout import (
     RolloutInspectionError,
     build_rollout_snapshot,
@@ -179,6 +180,37 @@ class DshRolloutInspectionTest(unittest.TestCase):
         )
 
         self.assertEqual(snapshot["delivery_receipt_overdue"], 1)
+
+    def test_acknowledged_history_does_not_count_as_outbox_backlog(self):
+        outbox_path = self.root / "delivery.sqlite3"
+        outbox = DshDeliveryOutbox(outbox_path)
+        outbox.initialize()
+        for status in ("sent", "failed", "expired", "uncertain"):
+            action_id = f"SENSITIVE_ACTION_{status}"
+            outbox.mark_receipt(
+                action_id, status=status,
+                error_code=None if status == "sent" else "test_outcome",
+            )
+            outbox.acknowledge(action_id)
+        outbox.stage("SENSITIVE_ACTION_pending")
+        outbox.mark_receipt("SENSITIVE_ACTION_retry", status="sent")
+
+        snapshot = build_rollout_snapshot(
+            self.database, bot_outbox_path=outbox_path, now=self.now,
+        )
+        self.assertEqual(
+            snapshot["bot_delivery_outbox"],
+            {"total": 2, "statuses": {"pending": 1, "sent": 1}},
+        )
+        self.assertNotIn("SENSITIVE_ACTION", json.dumps(snapshot))
+
+        outbox.recover_pending()
+        for receipt in outbox.pending_receipts():
+            outbox.acknowledge(receipt.action_id)
+        snapshot = build_rollout_snapshot(
+            self.database, bot_outbox_path=outbox_path, now=self.now,
+        )
+        self.assertEqual(snapshot["bot_delivery_outbox"], {"total": 0, "statuses": {}})
 
     def test_snapshot_reports_only_aggregate_bot_outbox_statuses(self):
         outbox = self.root / "delivery.sqlite3"
