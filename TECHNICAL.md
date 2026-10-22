@@ -19,7 +19,7 @@ AI 记忆只保存适合自然语言召回的信息。角色卡、属性、昵�
 
 | 路径 | 职责 |
 | --- | --- |
-| `main.py` | 加载账号与配置、初始化模型服务和 QQ 客户端 |
+| `main.py` | 加载账号与配置；DSH 模式统一监督 gateway/Bot，可显式管理本地模型；`--bot-only` 保留独立 Bot 入口 |
 | `nyar_bot/bot.py` | 接收 QQ 事件并组织运行时依赖 |
 | `nyar_bot/core/` | 上下文、动作模型、命令协议与统一分发 |
 | `nyar_bot/commands/` | 骰点、角色卡、管理、AI、RAG 等命令处理器 |
@@ -50,6 +50,8 @@ AI 分支在命令分发后进入独立链路：
 ```
 
 命令处理器返回动作，不应自行绕过统一发送层；这样可以集中处理回复目标、去重、错误和平台差异。
+
+DSH 后端使用独立链路：`QQ 事件 → 分域触发/可选消息窗口 → 本机 HTTP Gateway → DSH 会话 → Action → QQ 投递 outbox/回执`，不进入上述旧记忆/RAG 提示词流程。二期的 `ai/reply_window.py` 保存窗口与批次状态，`ai/window_replies.py` 组织逐域计时、即时触发协调和投递结算；详见 [二期说明](docs/dsh/phase2-message-windows.md)。
 
 ## 3. 配置与运行依赖
 

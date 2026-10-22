@@ -25,6 +25,7 @@ def main() -> int:
     parser.add_argument("--dsh-home", type=Path, default=project_root / "data" / "dsh_sdk_home")
     parser.add_argument("--provider", default="qwen")
     parser.add_argument("--model", default=None)
+    parser.add_argument("--dsh-bin", default=os.environ.get("NYAR_DSH_BIN") or None)
     parser.add_argument("--manage-local-model", action="store_true")
     parser.add_argument("--credential-env", default="QWEN_API_KEY")
     parser.add_argument("--local-api-key", default="local")
@@ -68,6 +69,7 @@ def main() -> int:
     session_id = f"nyar-safe-profile-smoke-{uuid.uuid4().hex}"
     with model_manager:
         with DeepSeekHarness(
+            dsh_bin=args.dsh_bin,
             dsh_home=str(dsh_home),
             cwd=str(workspace),
             runtime_cwd=str(workspace),

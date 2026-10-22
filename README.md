@@ -141,7 +141,7 @@ AI 有两层开关：`config.json` 中的全局 `ai.enabled`，以及每个聊�
 }
 ```
 
-这是配置片段，不要用它覆盖完整的 `config.json`。`main.py` 现在只启动 QQBot，不会探测、启动或停止 llama-server；`auto_start_server` 仅保留一个迁移周期，默认为 `false`，在 `main.py` 中设为 `true` 也不再生效。
+这是配置片段，不要用它覆盖完整的 `config.json`。`main.py` 默认不管理 llama-server；`auto_start_server` 仅保留一个迁移周期，默认为 `false`，在 `main.py` 中设为 `true` 也不生效。DSH 模式可通过显式 `--local-model` 选项管理本地模型，见下节；线上 API 不需要此选项。
 
 需要由项目管理本地 llama-server 时，使用显式的开发/离线入口：
 
@@ -195,13 +195,27 @@ DSH 后端通过只监听本机回环地址的独立 gateway 接入，不复用�
 
 首次接入或扩大真实聊天范围前，必须按 [DSH 一期正式上线测试配置](docs/dsh/phase1-release-config.md) 和 [部署、灰度与回滚手册](docs/dsh/phase1-operations.md) 完成 Profile 校验、部署门禁、私聊/群聊隔离验证和回滚准备。接口与数据边界见 [DSH 一期接口契约](docs/dsh/phase1-contract.md)。
 
-项目另提供一个尚未取代正式上线基线的统一监督预览：
+DSH 模式现在通过 `main.py` 统一启动。现有环境文件和 `.venv-dsh` 准备好后，无需手动加载 PowerShell 环境脚本：
 
 ```powershell
-.\.venv\Scripts\python.exe tools\run_dsh_stack.py --allow-enabled-domains 0
+.\.venv\Scripts\python.exe main.py
 ```
 
-它会安全读取 `data/dsh_gateway/gateway-env.ps1` 和 `bot-env.ps1`，拒绝被占用的 gateway 端口并核对本次启动的实例标识，随后等 gateway ready 再启动 QQBot；模型凭据不会进入 Bot 子进程，退出时会排空在途请求。Windows 下使用 kill-on-close Job Object 防止监督器异常退出后遗留孤儿进程。具体限制和参数见部署手册的“可选的统一监督预览”。
+启动默认不限制已开启 `.ai on` 的聊天域数量，各域仍由自己的 `.ai on/off` 开关控制。需要部署核对时可显式添加 `--allow-enabled-domains N`，要求启用域数量恰好为 N（包括 `0`）。若希望同时启动当前本地模型，使用：
+
+```powershell
+.\.venv\Scripts\python.exe main.py --local-model "E:\Model\Qwen3-14B-Q4_K_M-GGUF\Qwen3-14B-Q4_K_M.gguf"
+```
+
+入口安全读取 `data/dsh_gateway/gateway-env.ps1` 和 `bot-env.ps1`，用独立 `.venv-dsh` 校验 DSH 版本与安全 Profile，再等 gateway ready 后启动 Bot。已有 gateway 通过就绪和鉴权检查后复用；不就绪或鉴权失败时拒绝启动 Bot。只关闭本次拥有的服务，保留外部启动的模型/网关。模型凭据不会进入 Bot 子进程，不修改 `config.json` 或会话数据。
+
+加 `--check-only` 可只检查不启动。手动分离启动时使用 `main.py --bot-only`（仍需手动加载 `bot-env.ps1`）。监督模式日志见 `data/logs/qqbot-supervised.log` 与 `data/logs/dsh-gateway-supervised.log`。详细退出行为和限制见部署手册“统一启动入口”。
+
+### 5.4 DSH 二期消息窗口
+
+支持按聊天域定时合并回复：普通消息进入待回复窗口，到期统一生成一条回复；空窗口保持静默，关键词仍即时触发。每次回复或检查后刷新计时。新功能默认关闭，以 `window_reply_enabled` 和 `window_reply_scope_keys` 显式启用，并继续受 `.ai on/off` 控制。
+
+配置、恢复语义和验收步骤见 [二期消息窗口说明](docs/dsh/phase2-message-windows.md)。诊断入口为 `python tools/inspect_reply_windows.py`。旧 `proactive_reply_enabled` 在 DSH 部署中仍应关闭。
 
 ## 6. 启用本地文件 RAG 与记忆向量检索
 

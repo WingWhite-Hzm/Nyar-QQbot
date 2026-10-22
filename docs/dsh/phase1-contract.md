@@ -10,6 +10,7 @@
 |---|---|
 | `GET /health/live` | 进程存活检查 |
 | `GET /health/ready` | 配置、存储与 DSH 运行时就绪检查 |
+| `GET /v1/capabilities` | 已鉴权的扩展能力查询；二期声明 `window_batch_v1` |
 | `POST /v1/requests` | 接收并持久化 AI 请求，返回请求 ID |
 | `GET /v1/requests/{request_id}` | 查询队列、执行与最终结果 |
 | `POST /v1/requests/{request_id}/cancel` | 取消排队或正在执行的请求 |
@@ -17,6 +18,8 @@
 | `POST /v1/deliveries/{action_id}/receipt` | 记录 QQ 投递成功、失败、过期或结果不确定 |
 
 字段的可执行定义位于 [contracts.py](../../services/dsh_gateway/contracts.py)，示例位于 `tests/fixtures/dsh_gateway/`。
+
+二期以可选批次字段扩展现有请求，单条消息调用保持兼容。扩展语义见 [消息窗口协议与恢复](phase2-message-windows.md)。
 
 除健康检查外，所有接口要求：
 

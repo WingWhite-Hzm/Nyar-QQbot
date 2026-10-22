@@ -85,6 +85,13 @@ class DshDeploymentCheckTest(unittest.TestCase):
         self.assertNotIn(self.token, repr(report))
         self.assertNotIn(str(self.root), repr(report))
 
+    def test_window_database_cannot_overlap_gateway_database(self):
+        config = replace(self.ai_config, window_reply_enabled=True,
+                         window_reply_scope_keys=("group:test",),
+                         window_reply_store_path=str(self.gateway_settings.database_path))
+        with self.assertRaisesRegex(DeploymentCheckError, "window_database_overlaps_existing_storage"):
+            self.validate(ai_config=config)
+
     def test_bot_must_enable_dsh_and_disable_proactive_replies(self):
         config = replace(
             self.ai_config,
@@ -163,7 +170,7 @@ class DshDeploymentCheckTest(unittest.TestCase):
             ("gateway_database_overlaps_bot_outbox",),
         )
 
-    def test_preexisting_ai_domains_require_an_exact_explicit_allowance(self):
+    def test_enabled_domains_are_unrestricted_unless_count_is_explicit(self):
         chat_state = self.root / "data" / "ai_chat" / "state.json"
         chat_state.parent.mkdir(parents=True)
         chat_state.write_text(
@@ -178,16 +185,28 @@ class DshDeploymentCheckTest(unittest.TestCase):
             encoding="utf-8",
         )
 
-        with self.assertRaises(DeploymentCheckError) as raised:
-            self.validate()
-        self.assertEqual(
-            raised.exception.codes,
-            ("unexpected_enabled_ai_domains",),
-        )
-        self.assertNotIn("SENSITIVE_USER", str(raised.exception))
+        before = chat_state.read_bytes()
+        report = self.validate()
+        self.assertIn("bot_ai_enabled_domains=1", report.checks)
+        self.assertNotIn("SENSITIVE_USER", repr(report))
+
+        for expected in (0, 2):
+            with self.subTest(expected=expected), self.assertRaises(DeploymentCheckError) as raised:
+                self.validate(allowed_enabled_domains=expected)
+            self.assertEqual(raised.exception.codes, ("unexpected_enabled_ai_domains",))
+            self.assertNotIn("SENSITIVE_USER", str(raised.exception))
 
         report = self.validate(allowed_enabled_domains=1)
         self.assertIn("bot_ai_enabled_domains=1", report.checks)
+        self.assertEqual(chat_state.read_bytes(), before)
+
+    def test_unrestricted_domains_still_require_readable_state(self):
+        chat_state = self.root / self.ai_config.chat_state_path
+        chat_state.parent.mkdir(parents=True)
+        chat_state.write_text("{invalid", encoding="utf-8")
+        with self.assertRaises(DeploymentCheckError) as raised:
+            self.validate()
+        self.assertEqual(raised.exception.codes, ("bot_chat_state_invalid",))
 
     def test_script_entrypoint_can_import_project_modules(self):
         project_root = Path(__file__).resolve().parents[1]

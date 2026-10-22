@@ -1,6 +1,6 @@
 # DSH 一期部署、灰度与回滚
 
-更新时间：2026-09-25
+更新时间：2026-10-21
 
 本文用于把已通过自动化测试的 DSH 链路接入真实 QQ 账号。整个过程保持 gateway 只监听本机回环地址，QQBot 与 gateway 使用独立 Python 环境，真实聊天域逐个开启。
 
@@ -17,6 +17,37 @@ python -m venv .venv-dsh
 ```
 
 准备两个只保存在本机的 PowerShell 环境脚本，例如被 Git 忽略的 `data/dsh_gateway/gateway-env.ps1` 和 `data/dsh_gateway/bot-env.ps1`。两个进程必须获得同一个 gateway 令牌，但只有 gateway 可以获得模型凭据；不要把令牌、模型密钥或 QQ OpenID 写入文档、日志或提交。
+
+### 1.1 会话恢复版本与模型路由迁移
+
+当前固定 SDK/wheel 为 `0.2.1rc2`；不能只改代码、继续使用旧 `0.1.5rc1` 环境。升级前先停止流量、等待 `queued/running=0`，停止网关并备份其 SQLite 与独立 DSH home。保留原 home、工作区、environment、bot_id 和分域 generation，才能延续原 ID；不要通过每轮随机 ID 或 `.ai reset` 绕过恢复错误。
+
+当前 Windows wheel 在现有工作区测试中触发过 `koffi.node` 加载错误。已验证的替代入口是桌面版 `0.2.1-rc.2` 附带的官方 `dsh.cmd`，通过 SDK 的公开 `dsh_bin` 选项启动，不打开图形窗口。只在 gateway 环境中按实际安装位置设置：
+
+```powershell
+$env:NYAR_DSH_BIN = "E:/Program Files/DeepSeek Harness/resources/runtime/cli/bin/dsh.cmd"
+```
+
+不设置此变量时仍使用 wheel 运行时。`check_dsh_profile.py` 会核对 SDK、wheel、指定 CLI 的版本和安全覆盖层；桌面应用升级后必须重新通过门禁。始终使用 Bot 专属 `NYAR_DSH_HOME`，不要改成桌面用户的 `.dsh`。
+
+新版模型路由放在 `<NYAR_DSH_HOME>/profiles/sdk/cordis.patch.yml`。旧 `settings.yaml` 应保留为迁移参考，不能假定新版继续直接读取它。把 `llm-pi-ai` 节点的值移到该插件的 `config` 中，合并已有 patch，不能覆盖其他配置。例如本地 Qwen：
+
+```yaml
+- id: llm-pi-ai
+  config:
+    providers:
+      qwen:
+        displayName: Local Qwen
+        api: openai-completions
+        baseURL: http://127.0.0.1:8080/v1
+        apiKeyEnv: QWEN_API_KEY
+        models:
+          - id: Qwen3-14B-Q4_K_M-GGUF
+            name: Qwen3-14B
+            contextWindow: 40960
+```
+
+凭据继续由环境变量注入。官方接口说明见 [Python SDK 的会话恢复与运行入口](https://github.com/deepseek-ai/deepseek-harness/blob/master/python/sdk/README.md)。
 
 gateway 环境：
 
@@ -73,6 +104,19 @@ $env:NYAR_DSH_GATEWAY_TOKEN="<与 gateway 完全相同的随机令牌>"
 .\.venv-dsh\Scripts\python.exe tools\smoke_dsh_gateway.py
 ```
 
+先加载 gateway 环境脚本，使检查和冒烟使用与实际网关相同的 `NYAR_DSH_BIN`。模型端点可用时，额外运行：
+
+```powershell
+. .\data\dsh_gateway\gateway-env.ps1
+.\.venv-dsh\Scripts\python.exe tools\smoke_dsh_session_recovery.py
+```
+
+该检查复制模型设置与 SDK Profile override 到临时目录，并重新执行安全门禁；不复制真实会话，不连接 QQ，不修改正式网关数据库。它为一个私聊和两个群聊建立不同 ID，交错完成 12 次应答，并在网关/DSH 子进程重建后核对 ID 与测试记忆。输出不包含标记、正文或身份。
+
+网关日志新增 `dsh_session_opened mode=created/resumed`，同一运行时内复用句柄不会反复打印创建事件；`dsh_session_open_failed reason=resume_failed` 表示恢复失败，需检查运行入口和数据兼容性，不能自动改用新 ID。`dsh_runner_request_failed reason=max-tokens` 则表示生成长度限制，不等同于会话冲突。会话打开/恢复不发送提示词，恢复成功后只提交当前消息一次。只有显式 `.ai reset` 才切换该域的 generation。
+
+`/health/ready` 确认网关与 SDK 初始化就绪，不是模型端点的实时健康检查。本地部署还需单独确认 llama.cpp 可用；主进程和网关不会代为启动模型。
+
 长上下文边界使用单独的、按用户决定后置执行的模型探针。运行时先停止 gateway，确认目标模型端点可用，再执行：
 
 ```powershell
@@ -91,9 +135,9 @@ $env:NYAR_DSH_GATEWAY_TOKEN="<与 gateway 完全相同的随机令牌>"
 - gateway debug 默认关闭；
 - gateway SQLite、Bot 投递 outbox 和旧 AI 记忆数据库两两分离；
 - DSH home 与模型工作区相互独立；
-- 默认不存在历史遗留的 `.ai on` 聊天域。
+- 聊天域开关状态可读；默认只汇总已有 `.ai on` 域数量，不以数量阻止启动。
 
-如果上线前已经明确核对了一个灰度聊天域，可使用 `--allow-enabled-domains 1` 要求数量恰好为一。该参数只放宽数量，不打印或匹配真实用户、群或消息 ID。发现未知历史域时，应先在对应聊天中执行 `.ai off`，不要删除旧聊天状态来绕过检查。
+如需核对灰度范围，可显式使用 `--allow-enabled-domains 1` 要求数量恰好为一，或 `--allow-enabled-domains 0` 要求没有启用域；省略参数时不限制数量。该参数不打印或匹配真实用户、群或消息 ID，也不改变任何域的开关。聊天范围仍通过各域的 `.ai on/off` 管理。
 
 只有短时诊断允许 `NYAR_DSH_DEBUG=true`，此时门禁还要求显式增加 `--allow-debug`。完成诊断后立即恢复 `false`。
 
@@ -119,29 +163,45 @@ $env:NYAR_DSH_GATEWAY_TOKEN="<与 gateway 完全相同的随机令牌>"
    if ($env:NYAR_DSH_GATEWAY_TOKEN.Length -lt 32) {
      throw "NYAR_DSH_GATEWAY_TOKEN is missing or too short"
    }
-   .\.venv\Scripts\python.exe main.py
+   .\.venv\Scripts\python.exe main.py --bot-only
    ```
 
    环境变量只对当前 PowerShell 进程及其子进程生效；不能在一个终端加载 `bot-env.ps1`，再到另一个终端启动 QQBot。
 
 gateway 必须先启动、后停止；QQBot 必须后启动、先停止。不要把 Uvicorn worker 数量提高到 `1` 以上，也不要把监听地址改为 `0.0.0.0` 或局域网地址。
 
-### 3.1 可选的统一监督预览
+### 3.1 统一启动入口
 
-`tools/run_dsh_stack.py` 已提供一期后统一生命周期入口的首个可测试切片。它直接读取上述两个 PowerShell 环境文件中的字面量赋值，不执行脚本，因此无需先用点操作符加载环境：
+`main.py` 在 `ai.enabled=true` 且 `ai.backend=dsh` 时自动进入统一监督模式，复用 `tools/run_dsh_stack.py` 的生命周期实现。它直接读取上述两个 PowerShell 环境文件中的字面量赋值，不执行脚本，因此无需先用点操作符加载环境。当前本地测试完整启动命令为：
 
 ```powershell
-.\.venv\Scripts\python.exe tools\run_dsh_stack.py `
-  --allow-enabled-domains 2
+Set-Location E:\coding\python\Nyar-QQbot
+.\.venv\Scripts\python.exe main.py --local-model "E:\Model\Qwen3-14B-Q4_K_M-GGUF\Qwen3-14B-Q4_K_M.gguf"
 ```
 
-`--allow-enabled-domains` 必须填写已人工确认的实际 `.ai on` 域数。默认会自动寻找项目同级或项目内的 `.venv-dsh`；其他位置可用 `--gateway-python` 显式指定。
+普通启动无需填写 `--allow-enabled-domains`。只有需要核对启用域数量时才传入该参数；若已有 IDE 运行参数包含它，删除该参数及其数字即可恢复不限数量。先在相同命令末尾加 `--check-only`，可完成配置、模型路径、版本及安全 Profile 检查，不启动模型、网关或 QQBot，也不发送模型请求。该检查不证明线上模型/QQ 网络可用。
 
-该入口会执行原有跨配置门禁，将模型凭据从 QQBot 子进程环境移除，等 gateway `ready` 后才启动 QQBot，并在退出时先停 QQBot、后停 gateway。启动前若目标端口已经被占用，监督器会直接拒绝启动；每次监督运行还会生成随机实例标识并核对 readiness 回包，防止把旧 gateway 或其他进程误认成本次子进程。停止 Bot 后会只读轮询 gateway SQLite 中 `queued/running` 的聚合数量，默认给在途请求 30 秒完成时间；可用 `--drain-timeout` 调整，超时后仍会按 gateway 既有取消/恢复语义停止。
+启动顺序：读取并检查两个环境文件 → 部署门禁及 DSH 版本/Profile 检查 → 可选本地模型启动并等待 `/v1/models` 可用 → 网关启动/复用并等待 ready → Bot 子进程。`--local-model` 仅在本次运行中覆盖陈旧的 `ai.model_path`，不修改 `config.json`；其他本地 server 参数来自 `ai` 配置。应保证 `ai.base_url` 与 DSH `llm-pi-ai` 路由指向同一个本地服务。已有可用模型服务仅复用，不重新加载或关闭。
 
-gateway 异常退出时最多按退避策略重启 3 次，QQBot 不随之重启。Windows 子进程加入启用 `KILL_ON_JOB_CLOSE` 的 Job Object；即使监督器被强制终止，操作系统也会回收子进程，不留下孤儿 gateway。两个子进程日志分别写入 `data/logs/dsh-gateway-supervised.log` 和 `data/logs/qqbot-supervised.log`。
+使用线上 API 或独立模型服务时，不传 `--local-model`。此时不会探测、启动或停止 llama.cpp；保持既有 DSH provider 路由与凭据配置即可。`ai.auto_start_server` 不会隐式启用本地模型。
 
-当前该入口仍是预览功能，不取代本节上方的正式手工启动基线。llama.cpp 已从 `main.py` 生命周期解耦；在后置的真实环境回归完成前，不将统一监督器作为正式上线唯一入口。
+默认优先使用项目内 `.venv-dsh`，其次项目同级环境；其他位置可用 `--gateway-python` 显式指定。Bot 使用当前启动 `main.py` 的 Python，故应从 `.venv` 启动，不从 `.venv-dsh` 启动。`--config` 和 `--account` 会传递到 Bot 子进程；相对数据路径固定以项目根目录解析，IDE 不需要继承另一终端的环境变量。PyCharm 使用 `.venv` 解释器、`main.py` 脚本，并填入上述参数。
+
+默认允许复用现有 gateway，但必须同时通过 readiness 与受保护 GET 接口的鉴权检查；检查不创建请求或会话。复用的外部网关不受监督器重启/关闭管理。如果希望严格由本次拥有 gateway，可加 `--no-reuse-gateway`，端口占用即失败。不要为了接管而直接杀死有在途请求的服务。新建网关仍使用随机实例标识校验 readiness。
+
+Ctrl+C 或 Bot 退出后，先停止 Bot，再给本次拥有的网关默认 30 秒排空在途请求，最后关闭网关和本次启动的本地模型。可用 `--drain-timeout` 调整排空宽限期。外部模型和外部网关保持运行。owned gateway 异常退出时最多退避重启 3 次，Bot 不随之重启。
+
+Windows 下网关及 Bot 子进程加入 `KILL_ON_JOB_CLOSE` Job Object；强制终止监督器也会回收这两个子进程。本地模型使用独立管理器，正常退出或启动中断会清理，但不保证强杀监督器时回收，建议使用 Ctrl+C。日志分别为 `data/logs/dsh-gateway-supervised.log`、`data/logs/qqbot-supervised.log` 和配置中的模型日志；复用外部服务时仍查看其原有日志。
+
+本次新增统一入口的真实 QQ 启停验证仍由用户执行；上一轮会话修复已由用户确认成功，不代表本次启动整合已完成真实验收。需要回退到分离流程时使用本节上方的 `main.py --bot-only`。旧 `tools/run_dsh_stack.py` 仍保留，默认拒绝复用，需显式 `--reuse-gateway`。
+
+### 3.2 预检通过但 QQBot 随即退出
+
+`DSH stack preflight: OK` 表示本地配置、运行时和 Profile 检查通过，不代表已登录 QQ。2026-10-22 实际日志显示网关正常就绪，QQBot 在 `GET /users/@me` 登录时被平台以 HTTP 401 拒绝：`接口访问源IP不在白名单`（`11298 / 40023002`），随后监督器按退出顺序回收本次网关。
+
+此错误需在 QQ 开放平台对应机器人的 IP 白名单中加入运行机器实际出口公网 IP。使用代理或 VPN 时应核对 QQ 请求实际使用的出口；修改平台配置后再启动 `main.py`。本地 `.ai on/off` 域数量与该平台 IP 白名单无关。
+
+监督器现在在 QQBot 非零退出时向主控制台输出退出码、固定错误分类、处理提示和日志位置。诊断仅读取本次运行追加的有限日志，历史错误不会误报为本次原因，原始日志正文不会转印到控制台。两个 Python 子进程强制使用 UTF-8、无缓冲输出，避免 IDE/Windows 编码使中文日志乱码。未知失败仍需查看 `data/logs/qqbot-supervised.log`。
 
 ## 4. 真实 QQ 灰度
 
@@ -174,7 +234,7 @@ gateway 异常退出时最多按退避策略重启 3 次，QQBot 不随之重启
 5. 回执确认后保留 Bot 投递库；`bot_delivery_outbox.total=0` 表示无待补偿记录，数据库仍有历史终态用于跨重启去重。不要清空投递库来让观察指标归零。
 5. 确认日志只包含内部请求/动作 ID、作用域类型、状态、耗时和稳定错误码。
 
-私聊、群聊和故障演练全部通过，并稳定观察至少 30 分钟后，才可逐个聊天域扩大 `.ai on` 范围。每次扩大后重新运行在线门禁，并把 `--allow-enabled-domains` 设置为已经人工确认的准确数量。
+私聊、群聊和故障演练全部通过，并稳定观察至少 30 分钟后，可逐个聊天域扩大 `.ai on` 范围。每次扩大后重新运行在线门禁；如需核对数量，可把 `--allow-enabled-domains` 设置为预期的准确数量。
 
 扩大前还必须运行只读阈值门禁，并把期望会话数改为当前已经批准的准确数量：
 

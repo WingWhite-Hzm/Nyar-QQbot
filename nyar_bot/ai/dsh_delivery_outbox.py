@@ -254,6 +254,18 @@ class DshDeliveryOutbox:
             for row in rows
         ]
 
+    def delivery_status(self, action_id: str) -> str | None:
+        """窗口恢复时也可读取已确认终态，不依赖待补偿列表。"""
+        normalized = self._validate_action_id(action_id)
+        try:
+            with self._read_connection() as connection:
+                row = connection.execute(
+                    "SELECT status FROM dsh_delivery_outbox WHERE action_id=?", (normalized,)
+                ).fetchone()
+                return str(row["status"]) if row else None
+        except sqlite3.Error as error:
+            raise DshDeliveryOutboxError("failed to read DSH delivery status") from error
+
     def acknowledge(self, action_id: str) -> None:
         """停止回执补偿但保留终态，防止同一动作在确认或重启后再次发送。"""
         normalized_id = self._validate_action_id(action_id)

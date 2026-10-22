@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from nyar_bot.config import AiConfig
+from nyar_bot.ai.reply_window import WindowBatch
 from nyar_bot.core.context import MessageContext
 
 
@@ -155,6 +156,31 @@ class DshGatewayClient:
     ) -> DshGatewayReply:
         self.config.auth_token()
         payload = self._submit_payload(context, display_name=display_name)
+        return await self._generate_payload(payload, source_message_id=context.message_id)
+
+    async def generate_window_reply(self, batch: WindowBatch) -> DshGatewayReply:
+        """提交已持久化的不可变批次，回复目标仍绑定批次内真实消息。"""
+        capabilities = await self._request("GET", "/v1/capabilities")
+        if "window_batch_v1" not in capabilities.get("capabilities", []):
+            raise DshGatewayProtocolError("DSH gateway does not support message windows")
+        payload = self._submit_payload(batch.context, display_name="")
+        anchor = next(message for message in batch.messages
+                      if message["message_id"] == batch.context.message_id)
+        payload.update({
+            "event_id": batch.batch_id,
+            "idempotency_key": f"window:{batch.batch_id}",
+            "batch_id": batch.batch_id,
+            "window_messages": list(batch.messages),
+            "sender": anchor["sender"],
+            "occurred_at": anchor["occurred_at"],
+            "deadline_at": datetime.fromtimestamp(batch.deadline_at, timezone.utc).isoformat(),
+            "trigger": "window_keyword" if batch.urgent else "window_batch",
+        })
+        if batch.deadline_at <= time.time():
+            raise DshGatewayTimeoutError("message window expired before submission")
+        return await self._generate_payload(payload, source_message_id=batch.context.message_id)
+
+    async def _generate_payload(self, payload: dict, *, source_message_id: str) -> DshGatewayReply:
         deadline = time.monotonic() + self.config.request_timeout_seconds
         accepted = await self._request("POST", "/v1/requests", payload)
         request_id = _required_string(accepted, "request_id")
@@ -164,7 +190,7 @@ class DshGatewayClient:
         try:
             return await self._poll_reply(
                 request_id,
-                source_message_id=context.message_id,
+                source_message_id=source_message_id,
                 deadline=deadline,
             )
         except asyncio.CancelledError:

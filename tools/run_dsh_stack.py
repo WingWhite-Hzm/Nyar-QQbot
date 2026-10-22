@@ -14,8 +14,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from contextlib import closing
-from dataclasses import dataclass, field
+from contextlib import closing, nullcontext
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
@@ -30,6 +30,9 @@ from nyar_bot.ai.dsh_gateway_client import (
     DshGatewayConfigurationError,
 )
 from nyar_bot.config import ConfigError, load_ai_config
+from nyar_bot.ai.llama_server import (
+    LlamaServerError, LlamaServerManager, parse_base_url_host_port,
+)
 from nyar_bot.process_job import (
     NullProcessJob,
     ProcessContainmentError,
@@ -203,6 +206,32 @@ def gateway_endpoint_occupied(base_url: str, timeout_seconds: float = 0.25) -> b
         return False
 
 
+def verify_existing_gateway(base_url: str, token: str) -> None:
+    """Check readiness and authentication without creating a model request."""
+    probe_gateway_ready(base_url, 2.0)
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), _NoRedirectHandler(),
+    )
+    request = urllib.request.Request(
+        f"{base_url.rstrip('/')}/v1/requests/startup-probe-{uuid.uuid4().hex}",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    try:
+        with opener.open(request, timeout=2.0):
+            pass
+    except urllib.error.HTTPError as error:
+        with error:
+            try:
+                payload = json.loads(error.read(4097))
+            except (ValueError, UnicodeError):
+                payload = {}
+            if error.code == 404 and isinstance(payload, dict) and payload.get("code") == "not_found":
+                return
+    except (OSError, ValueError):
+        pass
+    raise DshStackStartupError("existing gateway authentication check failed")
+
+
 def pending_gateway_request_count(database_path: str | Path) -> int:
     """Read only the aggregate count needed for graceful supervised shutdown."""
     path = Path(database_path).expanduser().resolve()
@@ -241,6 +270,7 @@ class DshStackConfig:
     gateway_restart_limit: int = 3
     gateway_restart_backoff_seconds: float = 2.0
     drain_timeout_seconds: float = 30.0
+    reuse_existing_gateway: bool = False
 
     def validate(self) -> None:
         if not self.gateway_command or not self.bot_command:
@@ -269,6 +299,7 @@ class DshStackSupervisor:
         popen_factory: Callable[..., subprocess.Popen] = subprocess.Popen,
         ready_probe: Callable[[str, float], str | None] = probe_gateway_ready,
         endpoint_occupied: Callable[[str], bool] | None = None,
+        existing_gateway_probe: Callable[[str, str], None] = verify_existing_gateway,
         pending_counter: Callable[[str | Path], int] = pending_gateway_request_count,
         process_job: ProcessJob | None = None,
         monotonic: Callable[[], float] = time.monotonic,
@@ -278,6 +309,7 @@ class DshStackSupervisor:
         self.config = config
         self.popen_factory = popen_factory
         self.ready_probe = ready_probe
+        self.existing_gateway_probe = existing_gateway_probe
         if endpoint_occupied is not None:
             self.endpoint_occupied = endpoint_occupied
         elif popen_factory is subprocess.Popen:
@@ -297,19 +329,28 @@ class DshStackSupervisor:
         self.bot_process: subprocess.Popen | None = None
         self._gateway_log = None
         self._bot_log = None
+        self._bot_log_start = 0
 
     def run(self) -> int:
         """Run until QQBot exits; always stop QQBot before the gateway."""
         try:
-            if self.endpoint_occupied(self.config.gateway_base_url):
-                raise DshStackStartupError("gateway endpoint is already occupied")
+            reuse_gateway = self.endpoint_occupied(self.config.gateway_base_url)
+            if reuse_gateway:
+                if not self.config.reuse_existing_gateway:
+                    raise DshStackStartupError("gateway endpoint is already occupied")
+                self.existing_gateway_probe(
+                    self.config.gateway_base_url,
+                    self.config.gateway_environment[_GATEWAY_TOKEN_ENV],
+                )
+                print("DSH gateway: reusing external service (not owned)", flush=True)
             self._open_logs()
-            self.gateway_process = self._spawn(
-                self.config.gateway_command,
-                self.config.gateway_environment,
-                self._gateway_log,
-            )
-            self._wait_for_gateway(self.gateway_process)
+            if not reuse_gateway:
+                self.gateway_process = self._spawn(
+                    self.config.gateway_command,
+                    self.config.gateway_environment,
+                    self._gateway_log,
+                )
+                self._wait_for_gateway(self.gateway_process)
             self.bot_process = self._spawn(
                 self.config.bot_command,
                 self.config.bot_environment,
@@ -320,9 +361,14 @@ class DshStackSupervisor:
             while True:
                 bot_status = self.bot_process.poll()
                 if bot_status is not None:
+                    if bot_status != 0:
+                        self._report_bot_exit(int(bot_status))
                     return int(bot_status)
 
-                gateway_status = self.gateway_process.poll()
+                # An external gateway is never terminated or replaced by this launcher.
+                gateway_status = (
+                    self.gateway_process.poll() if self.gateway_process is not None else None
+                )
                 if gateway_status is not None:
                     restart_count += 1
                     if restart_count > self.config.gateway_restart_limit:
@@ -341,19 +387,51 @@ class DshStackSupervisor:
 
                 self.sleep(self.config.poll_interval_seconds)
         finally:
-            self._stop_process(self.bot_process)
             try:
-                self._wait_for_gateway_drain()
+                self._stop_process(self.bot_process)
             finally:
-                self._stop_process(self.gateway_process)
-                self.process_job.close()
-                self._close_logs()
+                try:
+                    self._wait_for_gateway_drain()
+                finally:
+                    try:
+                        self._stop_process(self.gateway_process)
+                    finally:
+                        try:
+                            self.process_job.close()
+                        finally:
+                            self._close_logs()
 
     def _open_logs(self) -> None:
         self.config.gateway_log_path.parent.mkdir(parents=True, exist_ok=True)
         self.config.bot_log_path.parent.mkdir(parents=True, exist_ok=True)
         self._gateway_log = self.config.gateway_log_path.open("a", encoding="utf-8")
         self._bot_log = self.config.bot_log_path.open("a", encoding="utf-8")
+        self._bot_log_start = os.fstat(self._bot_log.fileno()).st_size
+
+    def _report_bot_exit(self, status: int) -> None:
+        # 只识别本次运行的固定错误特征，不把可能含凭据/正文的日志搬到主控制台。
+        tail = b""
+        try:
+            with self.config.bot_log_path.open("rb") as source:
+                source.seek(0, os.SEEK_END)
+                end = source.tell()
+                source.seek(max(self._bot_log_start, end - 65536))
+                tail = source.read(65536)
+        except OSError:
+            pass
+        if re.search(rb"[\"'](?:code|err_code)[\"']\s*:\s*(?:11298|40023002)\b", tail):
+            reason = "qq_ip_not_allowlisted"
+            hint = ("QQ login rejected the source IP. Add this machine's outbound public IP "
+                    "to the bot IP allowlist in QQ Open Platform, then restart.")
+        elif b"AuthenticationFailedError" in tail:
+            reason = "qq_authentication_failed"
+            hint = "QQ authentication failed. Check the platform error in the QQBot log and verify account settings."
+        else:
+            reason = "qqbot_process_failed"
+            hint = "QQBot exited unexpectedly. Check the current run in the QQBot log."
+        print(f"DSH stack failed: {reason} (QQBot exit code {status})", file=sys.stderr, flush=True)
+        print(hint, file=sys.stderr, flush=True)
+        print(f"QQBot log: {self.config.bot_log_path}", file=sys.stderr, flush=True)
 
     def _close_logs(self) -> None:
         for handle_name in ("_bot_log", "_gateway_log"):
@@ -368,9 +446,12 @@ class DshStackSupervisor:
         environment: Mapping[str, str],
         log_handle,
     ) -> subprocess.Popen:
+        child_environment = dict(environment)
+        child_environment["PYTHONIOENCODING"] = "utf-8"
+        child_environment["PYTHONUNBUFFERED"] = "1"
         kwargs = {
             "cwd": str(self.config.project_root),
-            "env": dict(environment),
+            "env": child_environment,
             "stdout": log_handle,
             "stderr": subprocess.STDOUT,
         }
@@ -473,8 +554,8 @@ def _default_gateway_python(project_root: Path) -> Path:
     executable = "python.exe" if os.name == "nt" else "python"
     bin_directory = "Scripts" if os.name == "nt" else "bin"
     candidates = (
-        project_root.parent / ".venv-dsh" / bin_directory / executable,
         project_root / ".venv-dsh" / bin_directory / executable,
+        project_root.parent / ".venv-dsh" / bin_directory / executable,
     )
     return next((candidate for candidate in candidates if candidate.is_file()), candidates[0])
 
@@ -530,7 +611,11 @@ def build_stack_config(args: argparse.Namespace) -> DshStackConfig:
     return DshStackConfig(
         project_root=PROJECT_ROOT,
         gateway_command=(str(gateway_python), "-m", "services.dsh_gateway"),
-        bot_command=(str(bot_python), str(PROJECT_ROOT / "main.py")),
+        bot_command=(
+            str(bot_python), str(PROJECT_ROOT / "main.py"), "--bot-only",
+            "--config", str(args.config.resolve()),
+            "--account", str(args.account.resolve()),
+        ),
         gateway_environment=gateway_environment,
         bot_environment=bot_environment,
         gateway_base_url=client_config.base_url,
@@ -544,12 +629,30 @@ def build_stack_config(args: argparse.Namespace) -> DshStackConfig:
         gateway_restart_limit=args.gateway_restart_limit,
         gateway_restart_backoff_seconds=args.gateway_restart_backoff,
         drain_timeout_seconds=args.drain_timeout,
+        reuse_existing_gateway=args.reuse_gateway,
     )
 
 
-def main() -> int:
+def create_parser(*, entrypoint: bool = False) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Start and supervise the DSH gateway and QQBot together.",
+    )
+    parser.add_argument("--account", type=Path, default=PROJECT_ROOT / "account.json")
+    parser.add_argument(
+        "--bot-only", action="store_true",
+        help="Start QQBot only; used by the supervisor and manual split startup.",
+    )
+    parser.add_argument(
+        "--reuse-gateway", action=argparse.BooleanOptionalAction, default=entrypoint,
+        help="Authenticate and reuse an already running gateway without owning it.",
+    )
+    parser.add_argument(
+        "--local-model", type=Path,
+        help="Explicitly manage a local GGUF model for this run (otherwise no llama.cpp lifecycle).",
+    )
+    parser.add_argument(
+        "--check-only", action="store_true",
+        help="Check configuration/runtime without starting QQBot, gateway or model.",
     )
     parser.add_argument(
         "--config",
@@ -600,15 +703,71 @@ def main() -> int:
     parser.add_argument(
         "--allow-enabled-domains",
         type=int,
-        default=0,
-        help="Require exactly this many pre-existing .ai-enabled chat domains.",
+        default=None,
+        help="Optionally require an exact .ai-enabled domain count; omitted means unrestricted.",
     )
-    args = parser.parse_args()
+    return parser
+
+
+def check_runtime(config: DshStackConfig) -> None:
+    settings = GatewaySettings.from_env(
+        config.gateway_environment, project_root=config.project_root,
+    )
+    command = [
+        config.gateway_command[0],
+        str(config.project_root / "tools" / "check_dsh_profile.py"),
+        "--dsh-home", str(settings.dsh_home),
+        "--patch", str(settings.profile_patch),
+    ]
+    if settings.dsh_bin is not None:
+        command.extend(["--dsh-bin", str(settings.dsh_bin)])
+    try:
+        result = subprocess.run(
+            command, cwd=config.project_root, env=dict(config.gateway_environment),
+            capture_output=True, timeout=90, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise DshStackStartupError("DSH runtime/profile check could not finish") from None
+    if result.returncode != 0:
+        # Expanded DSH configuration may contain credentials; never echo the output.
+        raise DshStackStartupError("DSH runtime/profile check failed; run check_dsh_profile.py separately")
+
+
+def prepare_local_model(args: argparse.Namespace):
+    if args.local_model is None:
+        return None
+    ai = load_ai_config(args.config)
+    host, _port = parse_base_url_host_port(ai.base_url)
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        raise DshStackConfigurationError("--local-model requires a loopback ai.base_url")
+    model = args.local_model.expanduser().resolve()
+    server = Path(ai.server_path)
+    if not server.is_absolute():
+        server = PROJECT_ROOT / server
+    if not model.is_file() or not server.is_file():
+        raise DshStackConfigurationError("local model or llama-server file does not exist")
+    log = Path(ai.server_log_path)
+    if not log.is_absolute():
+        log = PROJECT_ROOT / log
+    return replace(
+        ai, backend="llama_cpp", auto_start_server=True,
+        model_path=str(model), server_path=str(server.resolve()), server_log_path=str(log),
+    )
+
+
+def run_stack(args: argparse.Namespace) -> int:
 
     try:
         config = build_stack_config(args)
-        print("DSH stack preflight: OK")
-        return DshStackSupervisor(config).run()
+        local_model = prepare_local_model(args)
+        check_runtime(config)
+        print("DSH stack preflight: OK", flush=True)
+        if args.check_only:
+            return 0
+        print(f"QQBot log: {config.bot_log_path}", flush=True)
+        print(f"Gateway log (owned service): {config.gateway_log_path}", flush=True)
+        with LlamaServerManager(local_model) if local_model else nullcontext():
+            return DshStackSupervisor(config).run()
     except KeyboardInterrupt:
         print("DSH stack stopped by operator")
         return 130
@@ -617,9 +776,15 @@ def main() -> int:
         DeploymentCheckError,
         GatewaySettingsError,
         DshStackError,
+        LlamaServerError,
+        OSError,
     ) as error:
         print(f"DSH stack failed: {error}", file=sys.stderr)
         return 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    return run_stack(create_parser().parse_args(argv))
 
 
 if __name__ == "__main__":

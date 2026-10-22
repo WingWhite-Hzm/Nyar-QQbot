@@ -72,16 +72,55 @@ class BotEntrypointTest(unittest.TestCase):
                 )
                 popen.assert_not_called()
 
-    def test_production_main_delegates_without_llama_manager(self):
+    def test_bot_only_delegates_without_recursively_starting_stack(self):
         config = make_config()
         with (
             patch.object(production_main, "load_config", return_value=config),
             patch.object(production_main, "run_bot") as delegated,
         ):
-            production_main.main()
+            production_main.main(["--bot-only"])
 
         delegated.assert_called_once_with(config)
         self.assertFalse(hasattr(production_main, "LlamaServerManager"))
+
+    def test_dsh_main_delegates_to_supervisor(self):
+        for argv, expected_count in (([], None), (["--allow-enabled-domains", "3"], 3),
+                                     (["--allow-enabled-domains", "0"], 0)):
+            with (
+                self.subTest(argv=argv),
+                patch.object(production_main, "load_config", return_value=make_config()),
+                patch.object(production_main, "run_bot") as bot,
+                patch("tools.run_dsh_stack.run_stack", return_value=7) as stack,
+            ):
+                result = production_main.main(argv)
+            self.assertEqual(result, 7)
+            bot.assert_not_called()
+            args = stack.call_args.args[0]
+            self.assertTrue(args.reuse_gateway)
+            self.assertEqual(args.allow_enabled_domains, expected_count)
+            self.assertIsNone(args.local_model)
+
+    def test_other_backends_do_not_start_stack(self):
+        for backend, enabled in (("api", True), ("llama_cpp", True), ("dsh", False)):
+            with (
+                self.subTest(backend=backend, enabled=enabled),
+                patch.object(production_main, "load_config", return_value=make_config(
+                    backend=backend, enabled=enabled,
+                )),
+                patch.object(production_main, "run_bot") as bot,
+                patch("tools.run_dsh_stack.run_stack") as stack,
+            ):
+                self.assertEqual(production_main.main([]), 0)
+                bot.assert_called_once()
+                stack.assert_not_called()
+
+    def test_bot_only_rejects_local_model(self):
+        with (
+            patch.object(production_main, "load_config", return_value=make_config()),
+            patch.object(production_main, "run_bot") as bot,
+        ):
+            self.assertEqual(production_main.main(["--bot-only", "--local-model", "model.gguf"]), 1)
+            bot.assert_not_called()
 
     def test_legacy_main_setting_emits_migration_warning(self):
         config = make_config(backend="llama_cpp", auto_start_server=True)

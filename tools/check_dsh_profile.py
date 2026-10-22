@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 
-EXPECTED_VERSION = "0.1.5rc1"
+EXPECTED_VERSION = "0.2.1rc2"
 REQUIRED_ACTIVE_ROWS = {
     "llm-pi-ai",
     "session-persistence-jsonl",
@@ -22,6 +22,15 @@ FORBIDDEN_ACTIVE_ROWS = {
     "deepseek-llm-api-extensions",
     "llm-deepseek",
     "plugin-package-inventory-deepseek",
+    "plugin-manager",
+    "tool-plugin-manager",
+    "tool-working-directory",
+    "remote-access",
+    "timer",
+    "deepseek-account",
+    "llm-deepseek-account",
+    "skill-office",
+    "workspace-dependencies",
     "session-telemetry-otel",
     "user-questions",
     "attachment-local",
@@ -44,7 +53,6 @@ FORBIDDEN_ACTIVE_ROWS = {
     "tool-subagent-list-agents",
     "tool-subagent",
     "tool-subagent-fork",
-    "workflow-worker-thread",
     "tool-workflow",
     "tool-bash",
     "tool-pwsh",
@@ -53,12 +61,13 @@ FORBIDDEN_ACTIVE_ROWS = {
     "tool-fs-search",
     "tool-todo",
     "tool-goal",
-    "tool-ralph",
     "web-search-deepseek",
     "web-fetch-http",
     "tool-web",
 }
 ALLOWED_INTERNAL_TOOL_ROWS = {"tool-result-pruner"}
+# Removed upstream in 0.2.1rc2; if reintroduced they must still stay disabled.
+RETIRED_FORBIDDEN_ROWS = {"workflow-worker-thread", "tool-ralph"}
 
 
 def parse_rows(config_text: str) -> dict[str, str]:
@@ -101,6 +110,13 @@ def validate_expanded_profile(config_text: str) -> None:
     if unsafe:
         raise RuntimeError(f"unsafe DSH rows remain active or are missing: {', '.join(unsafe)}")
 
+    active_retired = sorted(
+        row_id for row_id in RETIRED_FORBIDDEN_ROWS
+        if row_id in rows and not disabled(rows[row_id])
+    )
+    if active_retired:
+        raise RuntimeError(f"retired DSH rows remain active: {', '.join(active_retired)}")
+
     active_tool_rows = sorted(
         row_id
         for row_id, row in rows.items()
@@ -140,9 +156,15 @@ def resolve_dsh_command() -> str:
     raise RuntimeError("cannot find dsh executable in the active Python environment")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     project_root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description="Validate the pinned DSH runtime and safe chat overlay.")
+    parser.add_argument(
+        "--dsh-bin",
+        type=Path,
+        default=os.environ.get("NYAR_DSH_BIN") or None,
+        help="Optional official dsh CLI (including the desktop installation's dsh.cmd).",
+    )
     parser.add_argument(
         "--dsh-home",
         type=Path,
@@ -155,7 +177,7 @@ def main() -> int:
         default=project_root / "services" / "dsh_gateway" / "profile" / "nyar-chat.patch.yml",
         help="Security overlay to validate.",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     sdk_version = installed_version("deepseek-harness-sdk")
     runtime_version = installed_version("deepseek-harness-runtime-bin")
@@ -174,9 +196,22 @@ def main() -> int:
 
     env = os.environ.copy()
     env["DSH_HOME"] = str(dsh_home)
+    command = resolve_dsh_command()
+    if args.dsh_bin is not None:
+        if not args.dsh_bin.is_absolute() or not args.dsh_bin.is_file():
+            raise RuntimeError("dsh-bin must be an existing absolute CLI path")
+        command = str(args.dsh_bin)
+        version = subprocess.run(
+            [command, "--version"], env=env, capture_output=True,
+            text=True, encoding="utf-8", timeout=30, check=False,
+        )
+        if version.returncode != 0 or version.stdout.strip() not in {
+            EXPECTED_VERSION, "0.2.1-rc.2",
+        }:
+            raise RuntimeError("external DSH CLI version does not match the pinned SDK")
     completed = subprocess.run(
         [
-            resolve_dsh_command(),
+            command,
             "--profile",
             "sdk",
             "--patch",

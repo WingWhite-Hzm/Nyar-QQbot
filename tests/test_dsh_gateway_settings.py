@@ -102,3 +102,18 @@ class DshGatewaySettingsTest(unittest.TestCase):
         self.assertTrue(settings.workspace_root.is_dir())
         self.assertTrue(settings.database_path.parent.is_dir())
         self.assertFalse(settings.database_path.exists())
+
+    def test_external_cli_is_optional_validated_and_not_printed(self):
+        values = self.valid_env()
+        self.assertIsNone(GatewaySettings.from_env(values).dsh_bin)
+        binary = self.root / "dsh.cmd"
+        binary.write_text("@echo off\n", encoding="utf-8")
+        values["NYAR_DSH_BIN"] = str(binary)
+        settings = GatewaySettings.from_env(values)
+        self.assertEqual(settings.dsh_bin, binary)
+        self.assertNotIn(str(binary), repr(settings))
+        for path in ("relative/dsh.cmd", str(self.root), str(self.root / "missing.exe")):
+            with self.subTest(path=path):
+                values["NYAR_DSH_BIN"] = path
+                with self.assertRaises(GatewaySettingsError):
+                    GatewaySettings.from_env(values)

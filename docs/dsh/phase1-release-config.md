@@ -110,7 +110,7 @@ Gateway 模板刻意保持纯 ASCII，以兼容会把无 BOM UTF-8 脚本按本�
 }
 ```
 
-QQBot 的本地 `bot-env.ps1` 只包含与 gateway 相同的 `NYAR_DSH_GATEWAY_TOKEN`。修改前备份 `config.json` 和 `data/ai_chat/state.json`，初次门禁要求历史 `.ai on` 域数量为 `0`。
+QQBot 的本地 `bot-env.ps1` 只包含与 gateway 相同的 `NYAR_DSH_GATEWAY_TOKEN`。修改前备份 `config.json` 和 `data/ai_chat/state.json`。门禁默认不限制已有 `.ai on` 域数量；若初次部署需要确认没有启用域，显式添加 `--allow-enabled-domains 0`。
 
 ## 5. 启动与采集
 
@@ -137,7 +137,7 @@ New-Item -ItemType Directory -Force data\logs | Out-Null
 if ($env:NYAR_DSH_GATEWAY_TOKEN.Length -lt 32) {
   throw "NYAR_DSH_GATEWAY_TOKEN is missing or too short"
 }
-& .\.venv\Scripts\python.exe main.py
+& .\.venv\Scripts\python.exe main.py --bot-only
 ```
 
 每轮测试后生成不含消息与身份的聚合快照：

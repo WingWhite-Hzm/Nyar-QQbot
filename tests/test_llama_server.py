@@ -1,6 +1,7 @@
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from nyar_bot.ai.llama_cpp_client import LlamaCppChatConfig, LlamaCppError
@@ -93,6 +94,22 @@ class LlamaServerManagerTest(unittest.TestCase):
         manager.start_if_enabled()
 
         self.assertEqual(popen_calls, [])
+
+    def test_interrupt_during_startup_stops_owned_model(self):
+        process = FakeProcess()
+        manager = LlamaServerManager(
+            self.make_config(),
+            popen_factory=lambda *args, **kwargs: process,
+            client_factory=SequenceClientFactory([LlamaCppError("not ready")]),
+        )
+        with (
+            patch.object(manager, "_wait_until_ready", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            manager.start_if_enabled()
+        self.assertTrue(process.terminate_called)
+        self.assertIsNone(manager.process)
+        self.assertIsNone(manager._log_file)
 
     def test_auto_start_can_be_disabled(self):
         popen_calls = []

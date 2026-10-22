@@ -77,7 +77,7 @@ def validate_deployment(
     *,
     project_root: Path,
     allow_debug: bool = False,
-    allowed_enabled_domains: int = 0,
+    allowed_enabled_domains: int | None = None,
 ) -> DeploymentCheckReport:
     errors: list[str] = []
     checks: list[str] = []
@@ -123,7 +123,7 @@ def validate_deployment(
 
     chat_state_path = _resolve_project_path(ai_config.chat_state_path, project_root)
     enabled_domains = _enabled_chat_domain_count(chat_state_path)
-    if enabled_domains != allowed_enabled_domains:
+    if allowed_enabled_domains is not None and enabled_domains != allowed_enabled_domains:
         errors.append("unexpected_enabled_ai_domains")
     else:
         checks.append(f"bot_ai_enabled_domains={enabled_domains}")
@@ -156,6 +156,14 @@ def validate_deployment(
         errors.append("bot_outbox_overlaps_ai_memory")
     else:
         checks.append("bot_delivery_outbox=isolated")
+
+    if ai_config.window_reply_enabled:
+        window_database = _resolve_project_path(ai_config.window_reply_store_path, project_root)
+        if window_database in {gateway_database, ai_memory_database, bot_delivery_outbox}:
+            errors.append("window_database_overlaps_existing_storage")
+        else:
+            checks.append("window_database=isolated")
+        checks.append(f"window_reply_scopes={len(ai_config.window_reply_scope_keys)}")
 
     if (
         gateway_settings.workspace_root.expanduser().resolve()
@@ -227,8 +235,8 @@ def main() -> int:
     parser.add_argument(
         "--allow-enabled-domains",
         type=int,
-        default=0,
-        help="Require exactly this many pre-existing .ai-enabled chat domains.",
+        default=None,
+        help="Optionally require an exact .ai-enabled domain count; omitted means unrestricted.",
     )
     args = parser.parse_args()
 

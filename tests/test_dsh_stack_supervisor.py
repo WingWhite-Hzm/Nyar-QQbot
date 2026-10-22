@@ -1,6 +1,9 @@
+import io
+import os
 import socket
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import closing
@@ -251,6 +254,62 @@ class DshStackSupervisorTest(unittest.TestCase):
         )
         self.assertIn("terminate:gateway", self.events)
 
+    def test_failed_bot_reports_safe_reason_from_current_run_and_stops_gateway(self):
+        old_error = "AuthenticationFailedError: {'code': 11298, 'err_code': 40023002}\n"
+        cases = (
+            ("", "{'code': 11298, 'err_code': 40023002, 'token': 'SENSITIVE_TOKEN'}\n",
+             "qq_ip_not_allowlisted"),
+            (old_error, "AuthenticationFailedError: SENSITIVE_TOKEN\n", "qq_authentication_failed"),
+            (old_error, "RuntimeError: SENSITIVE_TOKEN\n", "qqbot_process_failed"),
+            (old_error, "", "qqbot_process_failed"),
+        )
+        for old, current, reason in cases:
+            with self.subTest(reason=reason, has_output=bool(current)):
+                config = self.make_config()
+                config.bot_log_path.parent.mkdir(parents=True, exist_ok=True)
+                config.bot_log_path.write_text(old, encoding="utf-8")
+                gateway = FakeProcess("gateway", [None, None], self.events)
+                bot = FakeProcess("bot", [7], self.events)
+                factory = self.popen_factory([gateway, bot])
+
+                def spawn(command, **kwargs):
+                    process = factory(command, **kwargs)
+                    if process is bot:
+                        kwargs["stdout"].write(current)
+                        kwargs["stdout"].flush()
+                    return process
+
+                supervisor = DshStackSupervisor(
+                    config, popen_factory=spawn, ready_probe=lambda _url, _timeout: None,
+                )
+                output = io.StringIO()
+                with patch.object(stack_module.sys, "stderr", output):
+                    self.assertEqual(supervisor.run(), 7)
+                self.assertIn(reason, output.getvalue())
+                self.assertIn("QQBot exit code 7", output.getvalue())
+                self.assertNotIn("SENSITIVE_TOKEN", output.getvalue())
+                if reason != "qq_ip_not_allowlisted":
+                    self.assertNotIn("qq_ip_not_allowlisted", output.getvalue())
+                self.assertIn("terminate:gateway", self.events)
+
+    def test_child_logs_are_utf8_even_if_parent_requests_ascii(self):
+        supervisor = DshStackSupervisor(
+            self.make_config(), process_job=stack_module.NullProcessJob(),
+        )
+        log = self.root / "encoding.log"
+        environment = dict(os.environ, PYTHONIOENCODING="ascii", PYTHONUNBUFFERED="0")
+        with log.open("a", encoding="utf-8") as handle:
+            process = supervisor._spawn(
+                [sys.executable, "-c", "import os; print('登录失败'); print(os.environ['PYTHONUNBUFFERED'])"],
+                environment, handle,
+            )
+            try:
+                self.assertEqual(process.wait(timeout=10), 0)
+            finally:
+                supervisor._stop_process(process)
+        self.assertEqual(log.read_text(encoding="utf-8"), "登录失败\n1\n")
+        self.assertEqual(environment["PYTHONIOENCODING"], "ascii")
+
     def test_occupied_gateway_endpoint_prevents_any_child_start(self):
         supervisor = DshStackSupervisor(
             self.make_config(),
@@ -262,6 +321,81 @@ class DshStackSupervisorTest(unittest.TestCase):
             supervisor.run()
 
         self.assertFalse(any(event.startswith("start:") for event in self.events))
+
+    def test_external_gateway_is_authenticated_but_never_owned_or_stopped(self):
+        bot = FakeProcess("bot", [0], self.events)
+
+        def authenticate(url, token):
+            self.assertEqual(token, "x" * 32)
+            self.events.append("authenticate")
+
+        supervisor = DshStackSupervisor(
+            self.make_config(
+                reuse_existing_gateway=True,
+                gateway_environment={"NYAR_DSH_GATEWAY_TOKEN": "x" * 32},
+            ),
+            popen_factory=self.popen_factory([bot]),
+            endpoint_occupied=lambda _url: True,
+            existing_gateway_probe=authenticate,
+        )
+        self.assertEqual(supervisor.run(), 0)
+        self.assertIsNone(supervisor.gateway_process)
+        self.assertLess(self.events.index("authenticate"), self.events.index("start:bot"))
+        self.assertNotIn("terminate:gateway", self.events)
+
+    def test_invalid_external_gateway_never_starts_children(self):
+        def reject(_url, _token):
+            raise DshStackStartupError("authentication failed")
+
+        supervisor = DshStackSupervisor(
+            self.make_config(
+                reuse_existing_gateway=True,
+                gateway_environment={"NYAR_DSH_GATEWAY_TOKEN": "x" * 32},
+            ),
+            popen_factory=self.popen_factory([]),
+            endpoint_occupied=lambda _url: True,
+            existing_gateway_probe=reject,
+        )
+        with self.assertRaisesRegex(DshStackStartupError, "authentication"):
+            supervisor.run()
+        self.assertFalse(any(event.startswith("start:") for event in self.events))
+
+    def test_reuse_option_still_starts_gateway_when_port_is_free(self):
+        gateway = FakeProcess("gateway", [None, None], self.events)
+        bot = FakeProcess("bot", [0], self.events)
+        supervisor = DshStackSupervisor(
+            self.make_config(reuse_existing_gateway=True),
+            popen_factory=self.popen_factory([gateway, bot]),
+            endpoint_occupied=lambda _url: False,
+            ready_probe=lambda _url, _timeout: None,
+        )
+        self.assertEqual(supervisor.run(), 0)
+        self.assertIn("start:gateway", self.events)
+        self.assertIn("terminate:gateway", self.events)
+
+    def test_cleanup_failure_still_stops_gateway_and_closes_job_and_logs(self):
+        gateway = FakeProcess("gateway", [None, None], self.events)
+        bot = FakeProcess("bot", [0], self.events)
+        supervisor = DshStackSupervisor(
+            self.make_config(),
+            popen_factory=self.popen_factory([gateway, bot]),
+            ready_probe=lambda _url, _timeout: None,
+            process_job=FakeProcessJob(self.events),
+        )
+        stop = supervisor._stop_process
+
+        def stop_with_error(process):
+            if process is bot:
+                raise OSError("stop failed")
+            stop(process)
+
+        with patch.object(supervisor, "_stop_process", side_effect=stop_with_error):
+            with self.assertRaises(OSError):
+                supervisor.run()
+        self.assertIn("terminate:gateway", self.events)
+        self.assertIn("job:close", self.events)
+        self.assertIsNone(supervisor._bot_log)
+        self.assertIsNone(supervisor._gateway_log)
 
     def test_readiness_from_another_gateway_never_starts_bot(self):
         gateway = FakeProcess("gateway", [None, None], self.events)

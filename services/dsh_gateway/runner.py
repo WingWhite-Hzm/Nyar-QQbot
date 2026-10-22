@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import logging
 import re
 import threading
 from dataclasses import dataclass
 from typing import Protocol
 
-from deepseek_harness import DeepSeekHarness
-from deepseek_harness.errors import HarnessError, TransportClosedError
+from deepseek_harness import DeepSeekHarness, Session
+from deepseek_harness.errors import HarnessError, JsonRpcError, TransportClosedError
 
 from services.dsh_gateway.settings import GatewaySettings
 
@@ -51,6 +52,7 @@ class RunnerProtocol(Protocol):
 
 
 _THINK_BLOCK = re.compile(r"<think\b[^>]*>.*?</think\s*>", re.IGNORECASE | re.DOTALL)
+_log = logging.getLogger(__name__)
 
 
 def normalize_reply(text: str) -> str:
@@ -67,6 +69,7 @@ class DshSdkRunner:
         self.settings = settings
         self._state_lock = threading.RLock()
         self._harness: DeepSeekHarness | None = None
+        self._sessions: dict[str, Session] = {}
 
     @property
     def ready(self) -> bool:
@@ -79,6 +82,7 @@ class DshSdkRunner:
                 return
             self.settings.prepare_runtime_directories()
             harness = DeepSeekHarness(
+                dsh_bin=str(self.settings.dsh_bin) if self.settings.dsh_bin else None,
                 dsh_home=str(self.settings.dsh_home.expanduser().resolve()),
                 cwd=str(self.settings.workspace_root.expanduser().resolve()),
                 runtime_cwd=str(self.settings.workspace_root.expanduser().resolve()),
@@ -96,6 +100,12 @@ class DshSdkRunner:
                     self.settings.credential_env: self.settings.credential_value,
                 },
             )
+            if not callable(getattr(harness, "resume_session", None)):
+                _log.error(
+                    "event=dsh_runner_incompatible reason=session_resume_missing "
+                    "required_version=0.2.1rc2"
+                )
+                raise RunnerUnavailableError("DSH SDK must support session restoration")
             try:
                 harness.start()
             except (HarnessError, OSError, TimeoutError) as error:
@@ -107,11 +117,17 @@ class DshSdkRunner:
         self.start()
         with self._state_lock:
             harness = self._harness
+            sessions = self._sessions
         if harness is None:
             raise RunnerUnavailableError("DSH runtime is unavailable")
 
         try:
-            result = harness.run(prompt, session_id=session_id)
+            session = sessions.get(session_id)
+            if session is None:
+                session = self._open_session(harness, session_id)
+                sessions[session_id] = session
+            # Only one prompt submission. Opening/restoration never sends input.
+            result = session.run(prompt)
         except TimeoutError as error:
             self._recycle()
             raise RunnerTimeoutError("DSH request timed out") from error
@@ -119,6 +135,7 @@ class DshSdkRunner:
             self._recycle()
             raise RunnerUnavailableError("DSH runtime closed unexpectedly") from error
         except HarnessError as error:
+            _log.warning("event=dsh_runner_request_failed reason=sdk_error")
             self._recycle()
             raise RunnerFailedError("DSH request failed") from error
         except OSError as error:
@@ -127,11 +144,34 @@ class DshSdkRunner:
 
         finish_reason = result.finish_reason or "unknown"
         if finish_reason != "completed":
+            # Do not log arbitrary SDK strings, prompts, or exception details.
+            reason = finish_reason if finish_reason in {"max-tokens", "error", "cancelled"} else "other"
+            _log.warning("event=dsh_runner_request_failed reason=%s", reason)
             raise RunnerFailedError(f"DSH turn ended with {finish_reason}")
         response = normalize_reply(result.final_response)
         if not response:
             raise RunnerEmptyResponseError("DSH returned an empty response")
         return RunnerResult(text=response, finish_reason=finish_reason)
+
+    @staticmethod
+    def _open_session(harness: DeepSeekHarness, session_id: str) -> Session:
+        session = harness.start_session(session_id)
+        try:
+            # In pinned SDK 0.2.1rc2 this materializes a new session without a
+            # model turn. A persisted ID must be explicitly resumed instead.
+            session.get_working_directory()
+        except JsonRpcError as error:
+            if error.code != -32603 or error.message != f'session "{session_id}" already exists':
+                raise
+            try:
+                session = harness.resume_session(session_id)
+            except HarnessError:
+                _log.warning("event=dsh_session_open_failed reason=resume_failed")
+                raise
+            _log.info("event=dsh_session_opened mode=resumed")
+        else:
+            _log.info("event=dsh_session_opened mode=created")
+        return session
 
     def cancel_current(self) -> None:
         self._recycle()
@@ -143,6 +183,8 @@ class DshSdkRunner:
         with self._state_lock:
             harness = self._harness
             self._harness = None
+            # Never reuse a Python handle bound to a stopped runtime.
+            self._sessions = {}
         if harness is not None:
             try:
                 harness.close()

@@ -1,6 +1,6 @@
 # DSH 一期基线
 
-记录日期：2026-09-19
+记录日期：2026-09-19；依赖更新：2026-10-20
 
 ## 当前基线
 
@@ -14,8 +14,8 @@
 
 - 加入 T0-T4 测试后：`498` 项通过。
 
-- DSH Python SDK：`deepseek-harness-sdk==0.1.5rc1`。
-- DSH Windows 运行时：`deepseek-harness-runtime-bin==0.1.5rc1`。
+- DSH Python SDK：`deepseek-harness-sdk==0.2.1rc2`（原 `0.1.5rc1` 不支持显式恢复历史）。
+- DSH Windows wheel：`deepseek-harness-runtime-bin==0.2.1rc2`。当前 Windows 部署通过 `NYAR_DSH_BIN` 选用已安装桌面版 `0.2.1-rc.2` 的官方 CLI，规避 wheel 在现有工作区触发的 `koffi.node` 加载失败；不共享桌面用户 home。
 - 已完成的 PoC：完整 `sdk` Profile 能连接本地 Qwen，完成多轮对话、会话复用和文件工具调用。
 - 记录基线时，本地模型端口 `127.0.0.1:8080` 未监听。
 
@@ -26,6 +26,7 @@
 - [smoke_dsh_chat.py](../../tools/smoke_dsh_chat.py) 通过安全覆盖层执行真实模型调用；本地开发时添加 `--manage-local-model`，会话连续性测试再添加 `--multi-turn`。
 - [probe_dsh_context_window.py](../../tools/probe_dsh_context_window.py) 使用独立会话在多个压力档位验证首轮标记保留；只输出轮次、累计测试提示字符数、耗时和状态，不输出提示词、标记或模型回复。
 - [smoke_dsh_gateway.py](../../tools/smoke_dsh_gateway.py) 验证 HTTP、SQLite 持久队列、SDK 和真实本地模型的完整 T3/T4 链路。
+- [smoke_dsh_session_recovery.py](../../tools/smoke_dsh_session_recovery.py) 在临时数据目录验证三个合成聊天域的 12 轮交错应答、域内 ID 稳定和跨运行时重启的历史恢复。
 - DSH 运行数据继续使用被 Git 忽略的独立目录，不写入源码或提交凭据。
 
 ## 约束

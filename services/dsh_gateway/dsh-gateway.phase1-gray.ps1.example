@@ -4,6 +4,8 @@
 $env:NYAR_DSH_GATEWAY_TOKEN = "replace-with-a-random-token-at-least-32-characters"
 
 $env:NYAR_DSH_HOME = "E:/coding/python/Nyar-QQbot/data/dsh_sdk_home"
+# Optional; validate this CLI's version with tools/check_dsh_profile.py.
+# $env:NYAR_DSH_BIN = "E:/Program Files/DeepSeek Harness/resources/runtime/cli/bin/dsh.cmd"
 $env:NYAR_DSH_WORKSPACE = "E:/coding/python/Nyar-QQbot/data/dsh_gateway_workspace"
 $env:NYAR_DSH_DATABASE_PATH = "E:/coding/python/Nyar-QQbot/data/dsh_gateway/gateway.sqlite3"
 $env:NYAR_DSH_PATCH = "E:/coding/python/Nyar-QQbot/services/dsh_gateway/profile/nyar-chat.patch.yml"

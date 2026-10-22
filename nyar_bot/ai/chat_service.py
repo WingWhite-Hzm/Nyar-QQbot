@@ -92,7 +92,7 @@ async def _build_dsh_reply_action(
     try:
         result = await client.generate_reply(
             context,
-            display_name=_display_name(context, services),
+            display_name=display_name_for(context, services),
         )
     except DshGatewayError as error:
         _log.warning(
@@ -101,7 +101,7 @@ async def _build_dsh_reply_action(
         )
         if suppress_errors:
             return Action.none()
-        return _dsh_error_action(error, services)
+        return dsh_error_action(error, services)
     return Action.reply_text(
         result.text,
         delivery_action_id=result.action_id,
@@ -109,7 +109,7 @@ async def _build_dsh_reply_action(
     )
 
 
-def _display_name(context: MessageContext, services: CommandServices) -> str:
+def display_name_for(context: MessageContext, services: CommandServices) -> str:
     recorder = services.message_recorder
     if recorder is None:
         return ""
@@ -122,7 +122,7 @@ def _display_name(context: MessageContext, services: CommandServices) -> str:
     return str(info.get("display_name", "")).strip()
 
 
-def _dsh_error_action(error: DshGatewayError, services: CommandServices) -> Action:
+def dsh_error_action(error: DshGatewayError, services: CommandServices) -> Action:
     if isinstance(error, DshGatewayTimeoutError):
         return Action.reply_text(
             services.reply_templates.render(

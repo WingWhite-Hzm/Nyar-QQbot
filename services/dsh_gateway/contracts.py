@@ -27,6 +27,8 @@ class TriggerKind(StrEnum):
     GROUP_AT = "group_at"
     GROUP_KEYWORD = "group_keyword"
     EXPLICIT_COMMAND = "explicit_command"
+    WINDOW_BATCH = "window_batch"
+    WINDOW_KEYWORD = "window_keyword"
 
 
 class RequestStatus(StrEnum):
@@ -78,6 +80,18 @@ class SenderRef(StrictContractModel):
     display_name: str | None = Field(default=None, max_length=128)
 
 
+class WindowMessage(StrictContractModel):
+    message_id: str = Field(min_length=1, max_length=256)
+    sender: SenderRef
+    occurred_at: datetime
+    text: str = Field(min_length=1, max_length=12000)
+
+    @field_validator("occurred_at")
+    @classmethod
+    def validate_timestamp(cls, value: datetime) -> datetime:
+        return _require_aware_datetime(value)
+
+
 class SubmitRequest(StrictContractModel):
     protocol_version: Literal[DSH_PROTOCOL_VERSION] = DSH_PROTOCOL_VERSION
     bot_id: str = Field(min_length=1, max_length=128, pattern=_ID_PATTERN)
@@ -90,6 +104,8 @@ class SubmitRequest(StrictContractModel):
     deadline_at: datetime
     trigger: TriggerKind
     text: str = Field(min_length=1, max_length=12000)
+    batch_id: str | None = Field(default=None, min_length=1, max_length=128, pattern=_ID_PATTERN)
+    window_messages: tuple[WindowMessage, ...] = Field(default=(), max_length=50)
 
     @field_validator("occurred_at", "deadline_at")
     @classmethod
@@ -100,6 +116,25 @@ class SubmitRequest(StrictContractModel):
     def validate_deadline(self) -> Self:
         if self.deadline_at <= self.occurred_at:
             raise ValueError("deadline_at must be later than occurred_at")
+        is_window = self.trigger in {TriggerKind.WINDOW_BATCH, TriggerKind.WINDOW_KEYWORD}
+        if not is_window:
+            if self.batch_id is not None or self.window_messages:
+                raise ValueError("ordinary requests cannot include a message window")
+            return self
+        if not self.batch_id or not self.window_messages:
+            raise ValueError("window requests require a batch and messages")
+        ids = [message.message_id for message in self.window_messages]
+        if len(set(ids)) != len(ids) or self.source_message_id not in ids:
+            raise ValueError("window requires unique messages and a real reply anchor")
+        if sum(len(message.text) for message in self.window_messages) > 12000:
+            raise ValueError("window text exceeds batch budget")
+        anchor = self.window_messages[ids.index(self.source_message_id)]
+        if anchor.sender != self.sender or anchor.text != self.text or anchor.occurred_at != self.occurred_at:
+            raise ValueError("reply anchor must match its original window message")
+        if self.scope.kind == "private" and any(
+            message.sender.sender_id != self.scope.scope_id for message in self.window_messages
+        ):
+            raise ValueError("private window cannot include a different sender")
         return self
 
 

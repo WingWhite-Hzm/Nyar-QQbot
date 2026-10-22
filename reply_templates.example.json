@@ -12,6 +12,7 @@
   "admin.broadcast_no_targets": "没有可接收{target_name}公告的目标。广播炮白白充能了",
   "admin.broadcast_submitted": "{target_name}公告发送完毕，共 {count} 个目标。很好，宇宙广播系统今日正常",
   "ai.switch.usage": "聊天开关：.ai / .ai on / .ai off / .ai reset",
+  "ai.window.invalid_message": "消息太长啦，请拆成几条再发给奈亚子。",
   "ai.disabled": "聊天功能现在关着。奈亚子只是不说话，不是消失了",
   "ai.switch.status": "当前聊天状态：{status}",
   "ai.switch.enabled": "聊天已开启。好，奈亚子开始监听这片人类通讯区域",

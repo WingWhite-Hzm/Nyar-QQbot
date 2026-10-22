@@ -148,6 +148,10 @@ def create_app(
 
     protected = [Depends(authenticate)]
 
+    @app.get("/v1/capabilities", dependencies=protected)
+    async def capabilities():
+        return {"capabilities": ["window_batch_v1"]}
+
     @app.post(
         "/v1/requests",
         response_model=RequestAccepted,

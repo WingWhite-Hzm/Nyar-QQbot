@@ -69,7 +69,7 @@ class LlamaServerManager:
         try:
             self._start_process()
             self._wait_until_ready()
-        except Exception:
+        except BaseException:
             self.stop()
             raise
 

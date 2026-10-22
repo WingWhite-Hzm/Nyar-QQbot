@@ -236,6 +236,40 @@ class DshGatewayServiceTest(unittest.TestCase):
         self.assertNotEqual(same, other)
         self.assertNotIn("group-001", same)
 
+    def test_restart_preserves_scope_ids_including_after_explicit_reset(self):
+        from services.dsh_gateway.contracts import SessionResetRequest
+
+        scopes = (
+            {"kind": "private", "scope_id": "scope-a"},
+            {"kind": "group", "scope_id": "scope-a"},
+            {"kind": "group", "scope_id": "scope-b"},
+        )
+        ids = {}
+        for epoch in range(2):
+            runner = FakeRunner()
+            service = GatewayService(self.settings, runner)
+            service.start()
+            try:
+                if epoch == 0:
+                    service.reset_session(SessionResetRequest(
+                        bot_id="nyar-test", scope=scopes[0],
+                    ))
+                for index, scope in enumerate((*scopes, *reversed(scopes))):
+                    event = f"epoch-{epoch}-event-{index}"
+                    accepted = service.submit(self.make_request(
+                        event_id=event, idempotency_key=event,
+                        source_message_id=event, scope=scope,
+                    ))
+                    self.wait_for_status(service, accepted.request_id, RequestStatus.SUCCEEDED)
+                    key = (scope["kind"], scope["scope_id"])
+                    sid = runner.calls[-1][1]
+                    if key in ids:
+                        self.assertEqual(ids[key], sid)
+                    ids[key] = sid
+                self.assertEqual(len(set(ids.values())), 3)
+            finally:
+                service.stop()
+
     def test_same_idempotency_key_returns_original_request(self):
         runner = FakeRunner()
         service = GatewayService(self.settings, runner)

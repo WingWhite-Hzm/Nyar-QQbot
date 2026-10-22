@@ -67,6 +67,7 @@ class GatewaySettings:
     model: str
     credential_env: str
     credential_value: str = field(repr=False)
+    dsh_bin: Path | None = field(default=None, repr=False)
     environment: str = "development"
     instance_id: str = ""
     debug: bool = False
@@ -122,6 +123,10 @@ class GatewaySettings:
             model=required("NYAR_DSH_MODEL"),
             credential_env=credential_env,
             credential_value=required(credential_env),
+            dsh_bin=(
+                Path(values["NYAR_DSH_BIN"].strip())
+                if values.get("NYAR_DSH_BIN", "").strip() else None
+            ),
             environment=values.get("NYAR_DSH_ENVIRONMENT", "development").strip(),
             instance_id=values.get("NYAR_DSH_INSTANCE_ID", "").strip(),
             debug=_boolean(values.get("NYAR_DSH_DEBUG", "false"), "NYAR_DSH_DEBUG"),
@@ -200,6 +205,10 @@ class GatewaySettings:
             raise GatewaySettingsError(f"DSH home does not exist: {self.dsh_home}")
         if not self.profile_patch.expanduser().resolve().is_file():
             raise GatewaySettingsError(f"DSH profile patch does not exist: {self.profile_patch}")
+        if self.dsh_bin is not None and (
+            not self.dsh_bin.is_absolute() or not self.dsh_bin.is_file()
+        ):
+            raise GatewaySettingsError("NYAR_DSH_BIN must name an existing absolute CLI path")
 
     def prepare_runtime_directories(self) -> None:
         self.workspace_root.expanduser().resolve().mkdir(parents=True, exist_ok=True)

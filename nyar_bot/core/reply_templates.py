@@ -50,6 +50,7 @@ DEFAULT_REPLY_TEMPLATES: dict[str, str] = {
     "ai.switch.enabled": "已开启当前聊天的 AI 聊天。",
     "ai.switch.disabled": "已关闭当前聊天的 AI 聊天。",
     "ai.switch.state_error": "AI 聊天状态读写失败：{error}",
+    "ai.window.invalid_message": "这条消息太长或缺少有效标识，请拆分后再发送。",
     "ai.session.reset_success": "当前聊天的 AI 上下文已重置。",
     "ai.session.reset_unavailable": "当前 AI 后端不支持会话重置。",
     "ai.session.reset_failed": "AI 上下文重置失败，请稍后重试。",

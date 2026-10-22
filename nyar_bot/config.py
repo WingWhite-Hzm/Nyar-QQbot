@@ -1,4 +1,5 @@
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,10 @@ class AiConfig:
     dsh_http_timeout_seconds: float = 10.0
     dsh_delivery_outbox_path: str = "data/dsh_bot/delivery.sqlite3"
     dsh_delivery_retry_seconds: float = 5.0
+    window_reply_enabled: bool = False
+    window_reply_scope_keys: tuple[str, ...] = ()
+    window_reply_interval_seconds: float = 30.0
+    window_reply_store_path: str = "data/dsh_bot/reply_windows.sqlite3"
     base_url: str = "http://127.0.0.1:8080/v1"
     model: str = "qwen3-8b-q4_k_m"
     api_key: str = ""
@@ -130,6 +135,23 @@ class AiConfig:
     memory_model_extraction_max_tokens: int = 700
     strip_reasoning: bool = True
 
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.window_reply_interval_seconds) or self.window_reply_interval_seconds <= 0:
+            raise ConfigError("window_reply_interval_seconds 必须是有限正数")
+        for scope in self.window_reply_scope_keys:
+            if not ((scope.startswith("group:") and scope[6:]) or
+                    (scope.startswith("private:user:") and scope[13:])):
+                raise ConfigError("window_reply_scope_keys 必须使用 group:<id> 或 private:user:<id>")
+        if self.window_reply_enabled:
+            if self.backend != "dsh" or not self.window_reply_scope_keys:
+                raise ConfigError("消息窗口需要 DSH 后端和非空聊天域名单")
+            if not math.isfinite(self.timeout_seconds) or self.window_reply_interval_seconds >= self.timeout_seconds:
+                raise ConfigError("消息窗口检查间隔必须小于 timeout_seconds")
+            path = Path(self.window_reply_store_path).expanduser().resolve()
+            if path in {Path(p).expanduser().resolve() for p in
+                        (self.dsh_delivery_outbox_path, self.memory_sqlite_path, self.rag_index_path)}:
+                raise ConfigError("消息窗口数据库必须独立于投递、记忆和检索数据库")
+
 
 @dataclass(frozen=True, slots=True)
 class AppConfig:
@@ -208,6 +230,8 @@ def _optional_string_tuple(
     field_name: str,
     default: tuple[str, ...],
     source: str | Path,
+    *,
+    allow_empty: bool = False,
 ) -> tuple[str, ...]:
     value = data.get(field_name, default)
     if isinstance(value, str):
@@ -223,7 +247,7 @@ def _optional_string_tuple(
             raise ConfigError(f"配置字段必须是非空字符串列表：{source} -> {field_name}")
         normalized_items.append(item.strip())
 
-    if not normalized_items:
+    if not normalized_items and not allow_empty:
         raise ConfigError(f"配置字段不能为空列表：{source} -> {field_name}")
     return tuple(normalized_items)
 
@@ -426,6 +450,13 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
             defaults.dsh_delivery_retry_seconds,
             source,
         ),
+        window_reply_enabled=_optional_bool(raw_ai_config, "window_reply_enabled", False, source),
+        window_reply_scope_keys=_optional_string_tuple(
+            raw_ai_config, "window_reply_scope_keys", (), source, allow_empty=True),
+        window_reply_interval_seconds=_optional_positive_number(
+            raw_ai_config, "window_reply_interval_seconds", defaults.window_reply_interval_seconds, source),
+        window_reply_store_path=_optional_string(
+            raw_ai_config, "window_reply_store_path", defaults.window_reply_store_path, source),
         base_url=_optional_string(raw_ai_config, "base_url", defaults.base_url, source),
         model=_optional_string(raw_ai_config, "model", defaults.model, source),
         api_key=_optional_string(

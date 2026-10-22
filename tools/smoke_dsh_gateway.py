@@ -1,4 +1,5 @@
 import argparse
+import os
 import sys
 import time
 import uuid
@@ -23,6 +24,7 @@ def main() -> int:
     parser.add_argument("--settings", type=Path, default=PROJECT_ROOT / "config.json")
     parser.add_argument("--dsh-home", type=Path, default=PROJECT_ROOT / "data" / "dsh_sdk_home")
     parser.add_argument("--provider", default="qwen")
+    parser.add_argument("--dsh-bin", type=Path, default=os.environ.get("NYAR_DSH_BIN") or None)
     parser.add_argument("--credential-env", default="QWEN_API_KEY")
     parser.add_argument("--local-api-key", default="local")
     args = parser.parse_args()
@@ -38,6 +40,7 @@ def main() -> int:
             PROJECT_ROOT / "services" / "dsh_gateway" / "profile" / "nyar-chat.patch.yml"
         ).resolve(),
         provider=args.provider,
+        dsh_bin=args.dsh_bin,
         model=ai_config.model,
         credential_env=args.credential_env,
         credential_value=args.local_api_key,

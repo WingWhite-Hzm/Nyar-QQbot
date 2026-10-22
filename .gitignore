@@ -39,6 +39,7 @@ output_merged/
 .mypy_cache/
 
 # Local / experimental
+.codex-tmp/
 # Local image resources: keep the expected directories, ignore their contents.
 asset/*
 !asset/picture/
