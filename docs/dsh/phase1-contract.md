@@ -64,6 +64,7 @@ Authorization: Bearer <NYAR_DSH_GATEWAY_TOKEN>
 - 数据库启用 WAL、外键和 schema 版本检查；高于当前服务版本的数据库会拒绝启动，避免旧程序破坏新数据。
 - 会话表仅保存作用域哈希，不保存原始 `scope_id`；请求表为了恢复排队任务会保存完整请求正文，因此数据库属于本地敏感数据，必须保持在 Git 忽略目录并纳入本机访问控制与备份策略。
 - schema v2 为每个哈希作用域持久化 generation；从 v1 启动时自动回填 generation 0 和原运行会话 ID，不丢失已有请求。
+- 当前 schema v3 增加显式三期请求的执行快照、回复/沉默决策及周期唯一关联；从 v1/v2 自动迁移并保留旧请求和回执。只有携带 `decision_options` 的请求进入该路径，详情见 [三期决策协议和进度](phase3-context-decisions.md)。
 - 已成功生成的动作 ID 和投递回执跨重启保持不变；状态、平台消息 ID 和错误字段相同的回执可安全重试，`recorded_at` 不参与冲突判定；不同投递结果会返回 `delivery_conflict`。
 
 ## 本地启动

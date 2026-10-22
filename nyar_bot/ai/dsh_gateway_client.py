@@ -18,6 +18,9 @@ from typing import Any
 
 from nyar_bot.config import AiConfig
 from nyar_bot.ai.reply_window import WindowBatch
+from nyar_bot.ai.reply_decision import (
+    CONTEXT_DECISION_CAPABILITY, DecisionProtocolError, ReplyDecision,
+)
 from nyar_bot.core.context import MessageContext
 
 
@@ -133,6 +136,19 @@ class DshGatewayReply:
     expires_at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class DshGatewayDecision:
+    """三期已持久化的有效决策；reply 为空仅表示合法沉默。"""
+    request_id: str
+    cycle_id: str
+    snapshot_id: str
+    policy_version: str
+    prompt_version: str
+    decided_at: datetime
+    decision: ReplyDecision
+    reply: DshGatewayReply | None
+
+
 class DshGatewayClient:
     """Submit and poll the local DSH gateway without importing gateway runtime code."""
 
@@ -157,6 +173,57 @@ class DshGatewayClient:
         self.config.auth_token()
         payload = self._submit_payload(context, display_name=display_name)
         return await self._generate_payload(payload, source_message_id=context.message_id)
+
+    def parse_decision_result(
+        self, view: dict, *, request_id: str, cycle: dict, policy: dict,
+        source_message_id: str, deadline_at: datetime,
+    ) -> DshGatewayDecision:
+        """校验三期查询结果；Bot 调度尚未接入提交/轮询，不影响二期路径。"""
+        expected_fields = {
+            "protocol_version", "capability", "request_id", "status", "created_at", "updated_at",
+            "cycle", "policy", "decision", "action", "error",
+        }
+        try:
+            if (not isinstance(view, dict) or set(view) != expected_fields or
+                    view["protocol_version"] != "1.0" or
+                    view["capability"] != CONTEXT_DECISION_CAPABILITY or
+                    view["request_id"] != request_id or view["status"] != "succeeded" or
+                    view["error"] is not None or cycle["bot_id"] != self.config.bot_id):
+                raise DecisionProtocolError("invalid decision response")
+            # 用 JSON 精确比较类型，避免 True 与整数 1 相等而混过版本/数量校验。
+            for field, expected in (("cycle", cycle), ("policy", policy)):
+                if json.dumps(view[field], sort_keys=True, allow_nan=False) != json.dumps(expected, sort_keys=True, allow_nan=False):
+                    raise DecisionProtocolError("decision correlation changed")
+            created = _aware_datetime(view["created_at"], "created_at")
+            decided = _aware_datetime(view["updated_at"], "updated_at")
+            if decided < created:
+                raise DecisionProtocolError("invalid decision timestamps")
+            decision = ReplyDecision.from_payload(view["decision"])
+            action = view["action"]
+            reply = None
+            if decision.decision == "silence":
+                if action is not None:
+                    raise DecisionProtocolError("silence cannot contain an action")
+            else:
+                if (not isinstance(action, dict) or set(action) != {
+                    "action_id", "kind", "text", "reply_to_message_id", "expires_at",
+                } or action["kind"] != "reply" or action["text"] != decision.reply_text or
+                        action["reply_to_message_id"] != source_message_id):
+                    raise DecisionProtocolError("invalid decision reply action")
+                action_id = _required_string(action, "action_id")
+                if len(action_id) > 128 or not _ID_PATTERN.fullmatch(action_id):
+                    raise DecisionProtocolError("invalid decision action ID")
+                expires = _aware_datetime(action["expires_at"], "expires_at")
+                if expires > deadline_at:
+                    raise DecisionProtocolError("decision extended the original deadline")
+                # 恢复查询可能发生在过期后；先保留有效决策与已读事实，由发送层阻止过期投递。
+                reply = DshGatewayReply(request_id, action_id, decision.reply_text, source_message_id, expires)
+            return DshGatewayDecision(
+                request_id, cycle["cycle_id"], cycle["snapshot_id"], policy["policy_version"],
+                policy["prompt_version"], decided, decision, reply,
+            )
+        except (ValueError, TypeError, KeyError, RecursionError, DshGatewayProtocolError):
+            raise DshGatewayProtocolError("DSH gateway returned an invalid decision result") from None
 
     async def generate_window_reply(self, batch: WindowBatch) -> DshGatewayReply:
         """提交已持久化的不可变批次，回复目标仍绑定批次内真实消息。"""

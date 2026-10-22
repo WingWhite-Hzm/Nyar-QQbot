@@ -8,6 +8,10 @@ import time
 import uuid
 from datetime import datetime, timezone
 
+from nyar_bot.ai.reply_decision import DecisionProtocolError, parse_model_decision
+from services.dsh_gateway.decision_contracts import DecisionOutcome, DecisionRequestView, DecisionSubmitRequest
+from services.dsh_gateway.decision_prompt import render_decision_execution
+
 from services.dsh_gateway.contracts import (
     DeliveryReceipt,
     ErrorCode,
@@ -200,6 +204,8 @@ class GatewayService:
                 environment=self.settings.environment,
                 queue_capacity=self.settings.queue_capacity,
                 now=utc_now(),
+                execution_factory=(lambda: render_decision_execution(request, self.settings.system_prompt))
+                if isinstance(request, DecisionSubmitRequest) else None,
             )
         except IdempotencyConflictError:
             _log.warning(
@@ -237,12 +243,12 @@ class GatewayService:
             )
         return self._accepted(record)
 
-    def get(self, request_id: str) -> RequestView:
+    def get(self, request_id: str) -> RequestView | DecisionRequestView:
         record = self.store.get_request(request_id)
         self._storage_ready.set()
         return self._view(record)
 
-    def cancel(self, request_id: str) -> RequestView:
+    def cancel(self, request_id: str) -> RequestView | DecisionRequestView:
         record, cancel_running = self.store.cancel_request(request_id, now=utc_now())
         self._storage_ready.set()
         if cancel_running:
@@ -346,10 +352,25 @@ class GatewayService:
             request.scope.kind,
         )
         try:
-            result = self.runner.run(
-                prompt_for(request),
-                session_id=record.session_id,
+            decision = None
+            if record.execution is not None:
+                result = self.runner.run_decision(
+                    record.execution.prompt, session_id=record.session_id,
+                    system_prompt=record.execution.system_prompt,
+                )
+                parsed = parse_model_decision(result.text)
+                decision = DecisionOutcome(
+                    decision=parsed.decision, reason_code=parsed.reason_code, reply_text=parsed.reply_text,
+                )
+            else:
+                result = self.runner.run(prompt_for(request), session_id=record.session_id)
+        except DecisionProtocolError:
+            self._finish_failure(
+                record,
+                ErrorDetail(code=ErrorCode.INVALID_DECISION, message="AI returned an invalid decision", retryable=False),
+                started_at=started_at,
             )
+            return
         except RunnerTimeoutError:
             self._finish_failure(
                 record,
@@ -409,20 +430,27 @@ class GatewayService:
             )
             return
 
-        action = ReplyAction(
+        action = None if decision is not None and decision.decision == "silence" else ReplyAction(
             action_id=f"act_{uuid.uuid4().hex}",
-            text=result.text,
+            text=decision.reply_text if decision is not None else result.text,
             reply_to_message_id=request.source_message_id,
             expires_at=request.deadline_at,
         )
         try:
-            self.store.finish_success(record.request_id, action, now=utc_now())
+            completed = self.store.finish_success(record.request_id, action, now=utc_now(), decision=decision)
             self._storage_ready.set()
             self._log_request_finished(
                 record,
-                status=RequestStatus.SUCCEEDED,
+                status=completed.status,
                 started_at=started_at,
             )
+            if completed.decision is not None:
+                _log.info(
+                    "event=dsh_decision_persisted request_id=%s decision=%s reason_code=%s "
+                    "policy_version=%s prompt_version=%s",
+                    record.request_id, completed.decision.decision, completed.decision.reason_code,
+                    record.execution.policy.policy_version, record.execution.policy.prompt_version,
+                )
         except GatewayStorageError:
             self._storage_ready.clear()
             _log.error(
@@ -441,11 +469,11 @@ class GatewayService:
         started_at: float,
     ) -> None:
         try:
-            self.store.finish_failure(record.request_id, error, now=utc_now())
+            completed = self.store.finish_failure(record.request_id, error, now=utc_now())
             self._storage_ready.set()
             self._log_request_finished(
                 record,
-                status=RequestStatus.FAILED,
+                status=completed.status,
                 started_at=started_at,
                 error_code=str(error.code),
                 level=logging.WARNING,
@@ -489,7 +517,15 @@ class GatewayService:
         )
 
     @staticmethod
-    def _view(record: StoredRequest) -> RequestView:
+    def _view(record: StoredRequest) -> RequestView | DecisionRequestView:
+        if isinstance(record.request, DecisionSubmitRequest):
+            options = record.request.decision_options
+            return DecisionRequestView(
+                capability=options.capability, request_id=record.request_id, status=record.status,
+                created_at=record.created_at, updated_at=record.updated_at,
+                cycle=options.cycle, policy=options.policy, decision=record.decision,
+                action=record.action, error=record.error,
+            )
         return RequestView(
             request_id=record.request_id,
             status=record.status,

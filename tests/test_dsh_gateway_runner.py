@@ -93,6 +93,25 @@ class DshSessionRecoveryTest(unittest.TestCase):
         harness.resume_session.assert_not_called()
         self.assertEqual(self.runner._sessions["private-a"].open_calls, 1)
 
+    def test_decisions_use_frozen_system_prompt_and_preserve_json_text(self):
+        self.runner.run("legacy-first", session_id="private-a")
+        raw = '{"decision":"reply","reason_code":"helpful_contribution","reply_text":"literal <think>x</think>"}'
+        result = self.runner.run_decision(raw, session_id="decision-a", system_prompt="frozen instructions")
+        self.assertEqual(result.text, raw)
+        self.assertEqual(self.factory.call_args.kwargs["env"]["DSH_SYSTEM_PROMPT"], "frozen instructions")
+        self.assertNotIn("decision-a", self.runner._sessions)
+        self.runner.run_decision("second", session_id="decision-b", system_prompt="frozen instructions")
+        self.assertEqual(self.factory.call_count, 2)
+        self.assertEqual(self.runner.run("legacy-next", session_id="private-a").text, "legacy-first|legacy-next")
+        self.assertEqual(self.factory.call_args.kwargs["env"]["DSH_SYSTEM_PROMPT"], self.settings.system_prompt)
+
+    def test_decision_session_is_never_resumed_or_resubmitted(self):
+        self.runner.run_decision("one", session_id="decision-a", system_prompt="frozen")
+        with self.assertRaises(RunnerFailedError):
+            self.runner.run_decision("two", session_id="decision-a", system_prompt="frozen")
+        self.assertEqual(self.history["decision-a"], ["one"])
+        self.harnesses[0].resume_session.assert_not_called()
+
     def test_external_cli_is_forwarded_through_public_sdk_option(self):
         binary = self.settings.dsh_home / "dsh.cmd"
         self.runner.settings = replace(self.settings, dsh_bin=binary)

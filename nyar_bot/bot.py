@@ -161,6 +161,15 @@ class NyarClient(botpy.Client):
         self._start_ai_proactive_replies()
         if getattr(self, "window_replies", None) is not None:
             self.window_replies.start(self.api)
+            scopes = set(self.ai_config.window_reply_scope_keys)
+            _log.info(
+                "event=window_started interval_seconds=%s configured_groups=%s configured_private=%s",
+                self.ai_config.window_reply_interval_seconds,
+                sum(scope.startswith("group:") for scope in scopes),
+                sum(scope.startswith("private:user:") for scope in scopes),
+            )
+        elif self.ai_config.enabled and self._is_dsh_backend():
+            _log.info("event=window_disabled reply_mode=phase_one")
 
     async def close(self) -> None:
         if getattr(self, "window_replies", None) is not None:

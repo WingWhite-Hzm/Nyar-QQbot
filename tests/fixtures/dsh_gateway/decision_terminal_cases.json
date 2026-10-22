@@ -1,0 +1,20 @@
+{
+  "silence": {
+    "status": "succeeded",
+    "decision": {"decision": "silence", "reason_code": "conversation_between_members", "reply_text": null},
+    "action": null,
+    "error": null
+  },
+  "timeout": {
+    "status": "failed",
+    "decision": null,
+    "action": null,
+    "error": {"code": "timeout", "message": "AI decision timed out", "retryable": false}
+  },
+  "invalid_result": {
+    "status": "failed",
+    "decision": null,
+    "action": null,
+    "error": {"code": "invalid_decision", "message": "AI decision was invalid", "retryable": false}
+  }
+}

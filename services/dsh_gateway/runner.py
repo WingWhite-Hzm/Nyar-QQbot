@@ -46,6 +46,8 @@ class RunnerProtocol(Protocol):
 
     def run(self, prompt: str, *, session_id: str) -> RunnerResult: ...
 
+    def run_decision(self, prompt: str, *, session_id: str, system_prompt: str) -> RunnerResult: ...
+
     def cancel_current(self) -> None: ...
 
     def close(self) -> None: ...
@@ -70,6 +72,7 @@ class DshSdkRunner:
         self._state_lock = threading.RLock()
         self._harness: DeepSeekHarness | None = None
         self._sessions: dict[str, Session] = {}
+        self._system_prompt: str | None = None
 
     @property
     def ready(self) -> bool:
@@ -77,9 +80,14 @@ class DshSdkRunner:
             return self._harness is not None
 
     def start(self) -> None:
+        self._start(self.settings.system_prompt)
+
+    def _start(self, system_prompt: str) -> None:
         with self._state_lock:
-            if self._harness is not None:
+            if self._harness is not None and self._system_prompt == system_prompt:
                 return
+            if self._harness is not None:
+                self._recycle()
             self.settings.prepare_runtime_directories()
             harness = DeepSeekHarness(
                 dsh_bin=str(self.settings.dsh_bin) if self.settings.dsh_bin else None,
@@ -96,7 +104,7 @@ class DshSdkRunner:
                 shutdown_timeout_seconds=self.settings.shutdown_timeout_seconds,
                 env={
                     "DSH_PERMISSION_MODE": "read-only",
-                    "DSH_SYSTEM_PROMPT": self.settings.system_prompt,
+                    "DSH_SYSTEM_PROMPT": system_prompt,
                     self.settings.credential_env: self.settings.credential_value,
                 },
             )
@@ -112,9 +120,16 @@ class DshSdkRunner:
                 harness.close()
                 raise RunnerUnavailableError("DSH runtime failed to initialize") from error
             self._harness = harness
+            self._system_prompt = system_prompt
 
     def run(self, prompt: str, *, session_id: str) -> RunnerResult:
-        self.start()
+        return self._run(prompt, session_id=session_id, system_prompt=self.settings.system_prompt, structured=False)
+
+    def run_decision(self, prompt: str, *, session_id: str, system_prompt: str) -> RunnerResult:
+        return self._run(prompt, session_id=session_id, system_prompt=system_prompt, structured=True)
+
+    def _run(self, prompt: str, *, session_id: str, system_prompt: str, structured: bool) -> RunnerResult:
+        self._start(system_prompt)
         with self._state_lock:
             harness = self._harness
             sessions = self._sessions
@@ -122,10 +137,15 @@ class DshSdkRunner:
             raise RunnerUnavailableError("DSH runtime is unavailable")
 
         try:
-            session = sessions.get(session_id)
+            session = None if structured else sessions.get(session_id)
             if session is None:
-                session = self._open_session(harness, session_id)
-                sessions[session_id] = session
+                if structured:
+                    # Never resume hidden decision history or replay an uncertain turn.
+                    session = harness.start_session(session_id)
+                    session.get_working_directory()
+                else:
+                    session = self._open_session(harness, session_id)
+                    sessions[session_id] = session
             # Only one prompt submission. Opening/restoration never sends input.
             result = session.run(prompt)
         except TimeoutError as error:
@@ -148,7 +168,8 @@ class DshSdkRunner:
             reason = finish_reason if finish_reason in {"max-tokens", "error", "cancelled"} else "other"
             _log.warning("event=dsh_runner_request_failed reason=%s", reason)
             raise RunnerFailedError(f"DSH turn ended with {finish_reason}")
-        response = normalize_reply(result.final_response)
+        # JSON is validated by the decision parser, never repaired with text regexes.
+        response = result.final_response.strip() if structured else normalize_reply(result.final_response)
         if not response:
             raise RunnerEmptyResponseError("DSH returned an empty response")
         return RunnerResult(text=response, finish_reason=finish_reason)
@@ -183,6 +204,7 @@ class DshSdkRunner:
         with self._state_lock:
             harness = self._harness
             self._harness = None
+            self._system_prompt = None
             # Never reuse a Python handle bound to a stopped runtime.
             self._sessions = {}
         if harness is not None:

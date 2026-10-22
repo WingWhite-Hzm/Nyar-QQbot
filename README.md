@@ -217,6 +217,8 @@ DSH 模式现在通过 `main.py` 统一启动。现有环境文件和 `.venv-dsh
 
 配置、恢复语义和验收步骤见 [二期消息窗口说明](docs/dsh/phase2-message-windows.md)。诊断入口为 `python tools/inspect_reply_windows.py`。旧 `proactive_reply_enabled` 在 DSH 部署中仍应关闭。
 
+在目标群聊或私聊使用 `.ai status` 查看实际配置的回复模式：窗口已开启时会显示检查间隔；窗口未开启或当前聊天未加入名单时会明确提示。仅有 AI 开关开启或私聊收到答复，不代表周期模式已启用。修改本地配置后需重启服务才能生效。
+
 ## 6. 启用本地文件 RAG 与记忆向量检索
 
 RAG 是可选功能。建议按“依赖检查 → 本地搜索 → 影子模式 → 显式调用 → 自动检索”的顺序开启。

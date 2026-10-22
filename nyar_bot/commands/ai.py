@@ -1,7 +1,7 @@
 import re
 from collections.abc import Awaitable
 
-from nyar_bot.ai.chat_state import AiChatStateStore
+from nyar_bot.ai.chat_state import AiChatStateStore, chat_domain_key
 from nyar_bot.core.action import Action
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.services import CommandServices
@@ -48,6 +48,7 @@ def handle_ai_command(
                         status=status,
                         enabled=enabled,
                     )
+                    + _reply_mode_status(context, services, enabled=enabled)
                 )
             ]
 
@@ -56,6 +57,7 @@ def handle_ai_command(
             return [
                 Action.reply_text(
                     services.reply_templates.render("ai.switch.enabled")
+                    + _reply_mode_status(context, services, enabled=True)
                 )
             ]
 
@@ -80,6 +82,21 @@ def handle_ai_command(
         ]
 
     return [Action.reply_text(services.reply_templates.render("ai.switch.usage"))]
+
+
+def _reply_mode_status(
+    context: MessageContext, services: CommandServices, *, enabled: bool,
+) -> str:
+    config = services.ai_config
+    if config.backend != "dsh":
+        return ""
+    templates = services.reply_templates
+    if config.window_reply_enabled and chat_domain_key(context) in config.window_reply_scope_keys:
+        key = "ai.window.status.enabled" if enabled else "ai.window.status.paused"
+        return "\n" + templates.render(key, interval_seconds=f"{config.window_reply_interval_seconds:g}")
+    mode_key = "ai.reply.group" if context.is_group_chat() else "ai.reply.private"
+    reason_key = "ai.window.status.excluded" if config.window_reply_enabled else "ai.window.status.disabled"
+    return "\n" + templates.render(mode_key) + templates.render(reason_key)
 
 
 async def _reset_dsh_session(

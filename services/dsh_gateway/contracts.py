@@ -61,6 +61,7 @@ class ErrorCode(StrEnum):
     DSH_UNAVAILABLE = "dsh_unavailable"
     DSH_FAILED = "dsh_failed"
     EMPTY_RESPONSE = "empty_response"
+    INVALID_DECISION = "invalid_decision"
     INTERNAL_ERROR = "internal_error"
 
 

@@ -9,6 +9,10 @@ from fastapi import Depends, FastAPI, Header, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from nyar_bot.ai.reply_decision import CONTEXT_DECISION_CAPABILITY
+from services.dsh_gateway.decision_contracts import DecisionRequestView, DecisionSubmitRequest
+from services.dsh_gateway.decision_prompt import DecisionPromptError
+
 from services.dsh_gateway.contracts import (
     DeliveryReceipt,
     ErrorCode,
@@ -150,7 +154,7 @@ def create_app(
 
     @app.get("/v1/capabilities", dependencies=protected)
     async def capabilities():
-        return {"capabilities": ["window_batch_v1"]}
+        return {"capabilities": ["window_batch_v1", CONTEXT_DECISION_CAPABILITY]}
 
     @app.post(
         "/v1/requests",
@@ -164,7 +168,7 @@ def create_app(
         },
         dependencies=protected,
     )
-    async def submit_request(payload: SubmitRequest):
+    async def submit_request(payload: DecisionSubmitRequest | SubmitRequest):
         if not service.ready:
             _log.warning("event=dsh_http_rejected status=503 error_code=not_ready")
             return _error_response(
@@ -175,6 +179,11 @@ def create_app(
             )
         try:
             return service.submit(payload)
+        except DecisionPromptError:
+            return _error_response(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, ErrorCode.INVALID_REQUEST,
+                "unsupported decision policy or prompt version",
+            )
         except IdempotencyConflictError:
             return _error_response(
                 status.HTTP_409_CONFLICT,
@@ -191,7 +200,7 @@ def create_app(
 
     @app.get(
         "/v1/requests/{request_id}",
-        response_model=RequestView,
+        response_model=DecisionRequestView | RequestView,
         responses={
             401: {"model": ErrorDetail},
             404: {"model": ErrorDetail},
@@ -212,7 +221,7 @@ def create_app(
 
     @app.post(
         "/v1/requests/{request_id}/cancel",
-        response_model=RequestView,
+        response_model=DecisionRequestView | RequestView,
         responses={
             401: {"model": ErrorDetail},
             404: {"model": ErrorDetail},

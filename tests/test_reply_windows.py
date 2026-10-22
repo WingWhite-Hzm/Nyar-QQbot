@@ -8,9 +8,11 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import test_bot_message_handling as bot_tests
+from nyar_bot.adapters.botpy_compat import install_group_message_parsers
 from nyar_bot.ai.chat_service import dsh_error_action
 from nyar_bot.ai.chat_state import AiChatStateStore, AiChatTrigger
 from nyar_bot.ai.dsh_delivery_outbox import DshDeliveryOutbox, DshDeliveryOutboxError
@@ -193,6 +195,59 @@ class WindowReplyIntegrationTest(unittest.IsolatedAsyncioTestCase):
 
     async def offer(self, context):
         await self.bot._handle_message(self.api, context)
+
+    async def test_sdk_group_event_reaches_started_timer_and_sends_one_merged_reply(self):
+        generated = asyncio.Event()
+
+        async def observed_reply(batch):
+            result = await self.reply(batch)
+            generated.set()
+            return result
+
+        self.gateway.generate_window_reply.side_effect = observed_reply
+        self.bot.api = self.api
+        self.bot._connection = SimpleNamespace(
+            parser={}, state=SimpleNamespace(robot=SimpleNamespace(name="test")),
+        )
+        self.bot.ws_dispatch = Mock()
+        self.bot._start_dsh_delivery_recovery = Mock()
+        install_group_message_parsers(self.bot)
+        with patch("nyar_bot.bot._log.info") as log:
+            await self.bot.on_ready()
+        self.assertIsNotNone(self.service._ticker)
+        self.assertIn("event=window_started", str(log.call_args_list))
+        self.assertNotIn("group-1", str(log.call_args_list))
+
+        for number, author in enumerate(("alice", "bob", "alice"), 1):
+            self.now += 9
+            self.bot._connection.parser["group_message_create"]({
+                "id": f"event-{number}",
+                "d": {"id": f"msg-{number}", "content": f"普通消息 {number}",
+                      "group_openid": "group-1", "author": {"member_openid": author}},
+            })
+            event, sdk_message = self.bot.ws_dispatch.call_args.args
+            await getattr(self.bot, "on_" + event)(sdk_message)
+        # QQ 重投同一事件不会重复入队，也不会推迟启动时设定的检查时间。
+        await self.bot.on_group_message_create(sdk_message)
+        self.assertEqual(self.service.store.counts(), {"pending": 3})
+        self.gateway.generate_reply.assert_not_awaited()
+        self.gateway.generate_window_reply.assert_not_awaited()
+        self.api.post_group_message.assert_not_awaited()
+
+        self.now += 3
+        # 由 on_ready 启动的真实 ticker 领取，不直接调用内部 tick。
+        await asyncio.wait_for(generated.wait(), timeout=2)
+        await self.drain()
+        self.gateway.generate_window_reply.assert_awaited_once()
+        batch = self.gateway.generate_window_reply.call_args.args[0]
+        self.assertEqual(batch.scope_key, "group:group-1")
+        self.assertEqual([m["message_id"] for m in batch.messages], ["msg-1", "msg-2", "msg-3"])
+        self.assertEqual([m["sender"]["sender_id"] for m in batch.messages], ["alice", "bob", "alice"])
+        self.api.post_group_message.assert_awaited_once()
+        self.assertEqual(self.api.post_group_message.call_args.kwargs["group_openid"], "group-1")
+        self.assertEqual(self.api.post_group_message.call_args.kwargs["msg_id"], "msg-3")
+        self.api.post_c2c_message.assert_not_awaited()
+        self.assertEqual(self.service.store.counts(), {"sent": 3})
 
     async def test_normal_messages_merge_once_then_empty_window_is_silent(self):
         await self.offer(message("m1", user="alice"))

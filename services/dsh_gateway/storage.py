@@ -6,10 +6,10 @@ import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 from services.dsh_gateway.contracts import (
     DeliveryReceipt,
@@ -19,9 +19,11 @@ from services.dsh_gateway.contracts import (
     ReplyAction,
     SubmitRequest,
 )
+from services.dsh_gateway.decision_contracts import DecisionOutcome, DecisionRequestView, DecisionSubmitRequest
+from services.dsh_gateway.decision_prompt import DecisionExecution
 
 
-DATABASE_SCHEMA_VERSION = 2
+DATABASE_SCHEMA_VERSION = 3
 
 
 class GatewayStorageError(RuntimeError):
@@ -59,6 +61,8 @@ class StoredRequest:
     updated_at: datetime
     action: ReplyAction | None = None
     error: ErrorDetail | None = None
+    execution: DecisionExecution | None = None
+    decision: DecisionOutcome | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,7 +130,7 @@ CREATE TABLE IF NOT EXISTS dsh_gateway_deliveries (
 """
 
 
-def _model_json(model: SubmitRequest | ReplyAction | ErrorDetail | DeliveryReceipt) -> str:
+def _model_json(model: SubmitRequest | ReplyAction | ErrorDetail | DeliveryReceipt | DecisionExecution | DecisionOutcome) -> str:
     return json.dumps(
         model.model_dump(mode="json"),
         ensure_ascii=False,
@@ -191,6 +195,7 @@ class SqliteGatewayStore:
                         "gateway database schema is newer than this service"
                     )
                 connection.executescript(_SCHEMA)
+                connection.execute("BEGIN IMMEDIATE")
                 self._migrate_schema(connection, version)
                 if version < DATABASE_SCHEMA_VERSION:
                     connection.execute(f"PRAGMA user_version = {DATABASE_SCHEMA_VERSION}")
@@ -205,7 +210,7 @@ class SqliteGatewayStore:
             self._initialized = True
 
     def _migrate_schema(self, connection: sqlite3.Connection, version: int) -> None:
-        if version >= 2:
+        if version >= DATABASE_SCHEMA_VERSION:
             return
         request_columns = {
             str(row["name"])
@@ -232,6 +237,13 @@ class SqliteGatewayStore:
             SELECT session_id, 0, updated_at FROM dsh_gateway_sessions
             """
         )
+        for column in ("execution_json", "decision_json", "cycle_key"):
+            if column not in request_columns:
+                connection.execute(f"ALTER TABLE dsh_gateway_requests ADD COLUMN {column} TEXT")
+        connection.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_dsh_gateway_decision_cycle "
+            "ON dsh_gateway_requests(cycle_key) WHERE cycle_key IS NOT NULL"
+        )
 
     def close(self) -> None:
         # Connections are intentionally operation-scoped so API and worker threads
@@ -255,14 +267,22 @@ class SqliteGatewayStore:
         environment: str,
         queue_capacity: int,
         now: datetime,
+        execution_factory: Callable[[], DecisionExecution] | None = None,
     ) -> StoredRequest:
+        cycle_key = None
+        if isinstance(request, DecisionSubmitRequest):
+            cycle = request.decision_options.cycle
+            cycle_key = hashlib.sha256(json.dumps(
+                [request.bot_id, request.scope.kind, request.scope.scope_id, cycle.cycle_id],
+                ensure_ascii=False, separators=(",", ":"),
+            ).encode("utf-8")).hexdigest()
         with self._transaction() as connection:
             existing = connection.execute(
                 """
                 SELECT * FROM dsh_gateway_requests
-                WHERE bot_id = ? AND idempotency_key = ?
+                WHERE (bot_id = ? AND idempotency_key = ?) OR cycle_key = ?
                 """,
-                (request.bot_id, request.idempotency_key),
+                (request.bot_id, request.idempotency_key, cycle_key),
             ).fetchone()
             if existing is not None:
                 record = self._record_from_row(existing)
@@ -290,6 +310,14 @@ class SqliteGatewayStore:
                 if queued_count >= queue_capacity:
                     raise QueueCapacityError("DSH request queue is full")
 
+            execution = None
+            if isinstance(request, DecisionSubmitRequest):
+                if execution_factory is None:
+                    raise GatewayStorageError("decision request requires a frozen execution")
+                execution = execution_factory()
+                if execution.policy != request.decision_options.policy:
+                    raise GatewayStorageError("execution policy mismatch")
+
             mapping_session_id, runtime_session_id = self._get_or_create_session(
                 connection,
                 request,
@@ -298,13 +326,17 @@ class SqliteGatewayStore:
                 now=now,
             )
             request_id = f"req_{uuid.uuid4().hex}"
+            if execution is not None:
+                # Decision artifacts must never become implicit conversation history.
+                runtime_session_id = f"nyar-decision-{uuid.uuid4().hex}"
             connection.execute(
                 """
                 INSERT INTO dsh_gateway_requests (
                     request_id, bot_id, idempotency_key, fingerprint, session_id,
                     runtime_session_id,
-                    request_json, deadline_at, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    request_json, deadline_at, status, created_at, updated_at,
+                    execution_json, cycle_key
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     request_id,
@@ -318,6 +350,8 @@ class SqliteGatewayStore:
                     status.value,
                     _timestamp(now),
                     _timestamp(now),
+                    _model_json(execution) if execution else None,
+                    cycle_key,
                 ),
             )
             return StoredRequest(
@@ -328,6 +362,7 @@ class SqliteGatewayStore:
                 status=status,
                 created_at=now,
                 updated_at=now,
+                execution=execution,
             )
 
     def get_request(self, request_id: str) -> StoredRequest:
@@ -361,13 +396,9 @@ class SqliteGatewayStore:
                     """,
                     (_timestamp(transition_at), request_id),
                 )
-                record = StoredRequest(
-                    request_id=record.request_id,
-                    request=record.request,
-                    fingerprint=record.fingerprint,
-                    session_id=record.session_id,
+                record = replace(
+                    record,
                     status=RequestStatus.CANCELLED,
-                    created_at=record.created_at,
                     updated_at=transition_at,
                 )
             return record, cancel_running
@@ -404,22 +435,19 @@ class SqliteGatewayStore:
                 """,
                 (_timestamp(transition_at), row["request_id"]),
             )
-            return StoredRequest(
-                request_id=claimed.request_id,
-                request=claimed.request,
-                fingerprint=claimed.fingerprint,
-                session_id=claimed.session_id,
+            return replace(
+                claimed,
                 status=RequestStatus.RUNNING,
-                created_at=claimed.created_at,
                 updated_at=transition_at,
             )
 
     def finish_success(
         self,
         request_id: str,
-        action: ReplyAction,
+        action: ReplyAction | None,
         *,
         now: datetime,
+        decision: DecisionOutcome | None = None,
     ) -> StoredRequest:
         with self._transaction() as connection:
             row = connection.execute(
@@ -431,8 +459,18 @@ class SqliteGatewayStore:
             record = self._record_from_row(row)
             if record.status != RequestStatus.RUNNING:
                 return record
+            if isinstance(record.request, DecisionSubmitRequest):
+                options = record.request.decision_options
+                DecisionRequestView(
+                    capability=options.capability, request_id=request_id,
+                    status=RequestStatus.SUCCEEDED, created_at=record.created_at,
+                    updated_at=max(now, record.updated_at), cycle=options.cycle,
+                    policy=options.policy, decision=decision, action=action,
+                )
+            elif action is None or decision is not None:
+                raise GatewayStorageError("invalid legacy success state")
             transition_at = max(now, datetime.now(timezone.utc), record.updated_at)
-            if record.request.deadline_at <= transition_at:
+            if decision is None and record.request.deadline_at <= transition_at:
                 connection.execute(
                     """
                     UPDATE dsh_gateway_requests
@@ -441,38 +479,32 @@ class SqliteGatewayStore:
                     """,
                     (_timestamp(transition_at), request_id),
                 )
-                return StoredRequest(
-                    request_id=record.request_id,
-                    request=record.request,
-                    fingerprint=record.fingerprint,
-                    session_id=record.session_id,
+                return replace(
+                    record,
                     status=RequestStatus.EXPIRED,
-                    created_at=record.created_at,
                     updated_at=transition_at,
                 )
             connection.execute(
                 """
                 UPDATE dsh_gateway_requests
                 SET status = 'succeeded', updated_at = ?, action_id = ?,
-                    action_json = ?, error_json = NULL
+                    action_json = ?, error_json = NULL, decision_json = ?
                 WHERE request_id = ? AND status = 'running'
                 """,
                 (
                     _timestamp(transition_at),
-                    action.action_id,
-                    _model_json(action),
+                    action.action_id if action else None,
+                    _model_json(action) if action else None,
+                    _model_json(decision) if decision else None,
                     request_id,
                 ),
             )
-            return StoredRequest(
-                request_id=record.request_id,
-                request=record.request,
-                fingerprint=record.fingerprint,
-                session_id=record.session_id,
+            return replace(
+                record,
                 status=RequestStatus.SUCCEEDED,
-                created_at=record.created_at,
                 updated_at=transition_at,
                 action=action,
+                decision=decision,
             )
 
     def finish_failure(
@@ -502,13 +534,9 @@ class SqliteGatewayStore:
                 """,
                 (_timestamp(transition_at), _model_json(error), request_id),
             )
-            return StoredRequest(
-                request_id=record.request_id,
-                request=record.request,
-                fingerprint=record.fingerprint,
-                session_id=record.session_id,
+            return replace(
+                record,
                 status=RequestStatus.FAILED,
-                created_at=record.created_at,
                 updated_at=transition_at,
                 error=error,
             )
@@ -668,6 +696,17 @@ class SqliteGatewayStore:
                 """,
                 (timestamp, mapping_session_id),
             )
+            # Explicit context decisions cannot outlive a reset of their scope.
+            # Legacy requests retain their existing cancellation contract.
+            connection.execute(
+                """
+                UPDATE dsh_gateway_requests
+                SET status = 'cancelled', updated_at = MAX(updated_at, ?)
+                WHERE session_id = ? AND execution_json IS NOT NULL
+                    AND status IN ('queued', 'running')
+                """,
+                (timestamp, mapping_session_id),
+            )
         return SessionResetState(
             generation=generation,
             session_id=_runtime_session_id(mapping_session_id, generation),
@@ -754,6 +793,18 @@ class SqliteGatewayStore:
 
     def _record_from_row(self, row: sqlite3.Row) -> StoredRequest:
         try:
+            payload = json.loads(row["request_json"])
+            request = (DecisionSubmitRequest.model_validate(payload)
+                       if "decision_options" in payload else SubmitRequest.model_validate(payload))
+            execution = (DecisionExecution.model_validate_json(row["execution_json"])
+                         if row["execution_json"] is not None else None)
+            decision = (DecisionOutcome.model_validate_json(row["decision_json"])
+                        if row["decision_json"] is not None else None)
+            if isinstance(request, DecisionSubmitRequest):
+                if execution is None or execution.policy != request.decision_options.policy:
+                    raise ValueError("missing or inconsistent execution snapshot")
+            elif execution is not None or decision is not None:
+                raise ValueError("legacy request cannot contain a decision")
             action = (
                 ReplyAction.model_validate_json(row["action_json"])
                 if row["action_json"] is not None
@@ -764,9 +815,9 @@ class SqliteGatewayStore:
                 if row["error_json"] is not None
                 else None
             )
-            return StoredRequest(
+            record = StoredRequest(
                 request_id=str(row["request_id"]),
-                request=SubmitRequest.model_validate_json(row["request_json"]),
+                request=request,
                 fingerprint=str(row["fingerprint"]),
                 session_id=str(row["runtime_session_id"] or row["session_id"]),
                 status=RequestStatus(row["status"]),
@@ -774,7 +825,17 @@ class SqliteGatewayStore:
                 updated_at=datetime.fromisoformat(row["updated_at"]),
                 action=action,
                 error=error,
+                execution=execution,
+                decision=decision,
             )
+            if isinstance(request, DecisionSubmitRequest):
+                options = request.decision_options
+                DecisionRequestView(
+                    capability=options.capability, request_id=record.request_id,
+                    status=record.status, created_at=record.created_at, updated_at=record.updated_at,
+                    cycle=options.cycle, policy=options.policy, decision=decision, action=action, error=error,
+                )
+            return record
         except (KeyError, TypeError, ValueError) as error:
             raise GatewayStorageError("gateway database contains invalid request state") from error
 

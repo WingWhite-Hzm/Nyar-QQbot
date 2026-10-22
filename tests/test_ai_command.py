@@ -1,6 +1,7 @@
 import asyncio
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
@@ -8,6 +9,7 @@ from nyar_bot.ai.chat_state import AiChatStateStore
 from nyar_bot.commands.ai import handle_ai_command
 from nyar_bot.config import AiConfig
 from nyar_bot.core.context import MessageContext
+from nyar_bot.core.reply_templates import ReplyTemplates
 from nyar_bot.core.services import CommandServices
 
 
@@ -56,6 +58,44 @@ class AiCommandTest(unittest.TestCase):
         actions = handle_ai_command(make_context(".ai"), services)
 
         self.assertIn("关闭", actions[0].content)
+
+    def test_dsh_status_distinguishes_window_mode_switch_and_scope(self):
+        for group in (False, True):
+            for mode, chat_enabled, expected in (
+                ("disabled", True, "周期回复未启用"),
+                ("excluded", True, "当前聊天未加入周期回复名单"),
+                ("enabled", True, "每 30 秒检查并合并"),
+                ("enabled", False, "当前聊天已关闭"),
+            ):
+                with self.subTest(group=group, mode=mode, chat_enabled=chat_enabled):
+                    services, state = self.make_services()
+                    context = make_context(".ai status")
+                    scope = "private:user:user-1"
+                    if group:
+                        context = replace(context, chat_type="group", chat_id="g", group_id="g")
+                        scope = "group:g"
+                    state.set_enabled(context, chat_enabled)
+                    services.ai_config = AiConfig(
+                        enabled=True, backend="dsh", window_reply_enabled=mode != "disabled",
+                        window_reply_scope_keys=(scope,) if mode == "enabled" else ("group:other",),
+                    )
+                    content = handle_ai_command(context, services)[0].content
+                    self.assertIn(expected, content)
+                    if mode in {"disabled", "excluded"}:
+                        self.assertIn("群聊关键词" if group else "私聊逐条回复", content)
+                    self.assertNotIn(scope, content)
+                    self.assertNotIn("group:other", content)
+
+    def test_dsh_on_reports_window_mode_even_with_custom_switch_template(self):
+        services, _ = self.make_services()
+        services.ai_config = AiConfig(
+            enabled=True, backend="dsh", window_reply_enabled=True,
+            window_reply_scope_keys=("private:user:user-1",), window_reply_interval_seconds=12.5,
+        )
+        services.reply_templates = ReplyTemplates(overrides={"ai.switch.enabled": "已开启"})
+        content = handle_ai_command(make_context(".ai on"), services)[0].content
+        self.assertTrue(content.startswith("已开启\n"))
+        self.assertIn("每 12.5 秒", content)
 
     def test_ai_command_can_turn_current_chat_on_and_off(self):
         services, state_store = self.make_services()
