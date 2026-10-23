@@ -1,5 +1,7 @@
 # Nyar-QQbot 技术简要说明
 
+> 2026-10-23：V2 进入稳定收尾，当前候选沿用已验收的一期/二期链路。已提交的三期 Gateway 决策协议保留为内部实验，Bot 不接入自主回复/沉默或完整周期分段。后续架构改造转入独立 V3；详见 [版本路线](docs/releases/v2-stable-plan.md)。离线回归使用 `requirements-dev.txt`，生产仍分开安装 QQBot 与 Gateway 环境。
+
 本文面向维护者，概述当前架构、数据流和安全边界。部署与命令使用见 [README.md](README.md)。
 
 ## 1. 项目边界

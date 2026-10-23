@@ -1,5 +1,7 @@
 # Nyar-QQbot 使用指南
 
+> 版本路线现为 **V2 稳定收尾 → V3 独立构建**。当前准备 `v2.1.0-rc.1` 候选，稳定范围为既有业务命令、DSH 回复和二期消息窗口；自主回复及 Skill 扩展不纳入本次发布。见 [候选安装与回滚](docs/releases/v2.1.0-rc.1.md)、[路线图](docs/releases/v2-stable-plan.md) 和 [更新记录](CHANGELOG.md)。
+
 Nyar-QQbot 是一个基于 QQ 官方机器人接口的 TRPG/骰点机器人，提供骰点、角色卡、检定、昵称、跑团辅助，以及可选的 AI 对话、分层记忆和本地文件 RAG。
 
 本文件面向使用者。模块结构、数据边界和检索实现见 [TECHNICAL.md](TECHNICAL.md)。完整配置项以 [config.example.json](config.example.json) 为准。
