@@ -4,6 +4,8 @@ import argparse
 import json
 import os
 import secrets
+import sqlite3
+from contextlib import closing
 import sys
 import urllib.error
 import urllib.parse
@@ -22,6 +24,7 @@ from nyar_bot.ai.dsh_gateway_client import (
     DshGatewayClientConfig,
     DshGatewayConfigurationError,
 )
+from nyar_bot.ai.reply_window import validate_window_schema
 from nyar_bot.config import AiConfig, ConfigError, load_ai_config
 from services.dsh_gateway.settings import GatewaySettings, GatewaySettingsError
 
@@ -163,6 +166,16 @@ def validate_deployment(
             errors.append("window_database_overlaps_existing_storage")
         else:
             checks.append("window_database=isolated")
+            if window_database.exists():
+                try:
+                    with closing(sqlite3.connect(window_database.as_uri() + "?mode=ro", uri=True)) as db:
+                        db.execute("PRAGMA query_only=ON")
+                        db.execute("BEGIN")
+                        validate_window_schema(db)
+                except (OSError, sqlite3.Error, ValueError):
+                    errors.append("window_database_incompatible")
+                else:
+                    checks.append("window_database_schema=compatible")
         checks.append(f"window_reply_scopes={len(ai_config.window_reply_scope_keys)}")
 
     if (

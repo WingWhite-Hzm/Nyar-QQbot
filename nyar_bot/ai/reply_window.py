@@ -39,14 +39,36 @@ class WindowBatch:
     urgent: bool
 
 
+def validate_window_schema(db: sqlite3.Connection) -> None:
+    """只读校验；V2 可保留实验版本创建的空表，但不能接管实验决策数据。"""
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    base = {"window_domains", "window_batches", "window_messages", "sqlite_sequence"}
+    auxiliary = {
+        "window_decision_cycles": {"cycle_id", "bot_id", "scope_key", "revision", "payload_json",
+            "request_id", "decision_json", "read_state", "delivery_state", "created_at", "updated_at"},
+        "window_sent_replies": {"action_id", "bot_id", "scope_key", "revision", "text", "sent_at"},
+    }
+    if tables - base - auxiliary.keys():
+        raise ValueError("message windows require a dedicated database")
+    for table, expected in auxiliary.items():
+        if table not in tables:
+            continue
+        if not (base - {"sqlite_sequence"}) <= tables:
+            raise ValueError("experimental window schema is incompatible")
+        # 表名只来自上方固定名单，不接受配置或模型输入。
+        columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+        if columns != expected:
+            raise ValueError("experimental window schema is incompatible")
+        if db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None:
+            raise ValueError("experimental_window_data_requires_matching_backup")
+
+
 class ReplyWindowStore:
     def __init__(self, path: str | Path):
         self.path = Path(path).expanduser().resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connection() as db:
-            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if tables - {"window_domains", "window_batches", "window_messages", "sqlite_sequence"}:
-                raise ValueError("message windows require a dedicated database")
+            validate_window_schema(db)
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS window_domains (
