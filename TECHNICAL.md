@@ -1,5 +1,7 @@
 # Nyar-QQbot 技术简要说明
 
+> 适用范围（2026-10-29）：本文描述现有 V2 实现，包含尚未拆除的 AI/DSH/记忆/RAG。当前目标为[骰娘核心解耦与轻量化](docs/releases/v2-stable-plan.md)，代码尚未完成迁移。本文的 AI 扩展约束供维护已有实现参考，不是当前新增功能计划；进度以[当前记录](docs/releases/current-progress.md)为准。
+
 本文面向维护者，概述当前架构、数据流和安全边界。部署与命令使用见 [README.md](README.md)。
 
 ## 1. 项目边界

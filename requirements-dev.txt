@@ -1,0 +1,4 @@
+# 离线回归环境；生产部署仍将 QQBot 与 DSH Gateway 分开安装。
+-r requirements.txt
+-r requirements-dsh.txt
+-r requirements-rag.txt

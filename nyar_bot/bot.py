@@ -612,6 +612,7 @@ class NyarClient(botpy.Client):
             finally:
                 self._record_replay_reply(context, action, target_type, target_id)
                 if windows is not None and target_type == context.chat_type and target_id == context.chat_id:
+                    windows.note_sent(context, action)
                     windows.note_reply(context, now=replied_at)
 
         async def on_failed(

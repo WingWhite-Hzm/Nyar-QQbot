@@ -247,6 +247,42 @@ class DshGatewayClient:
             raise DshGatewayTimeoutError("message window expired before submission")
         return await self._generate_payload(payload, source_message_id=batch.context.message_id)
 
+    async def submit_decision(self, payload: dict) -> str:
+        capabilities = await self._request("GET", "/v1/capabilities")
+        if "context_decision_segments_v1" not in capabilities.get("capabilities", []):
+            raise DshGatewayProtocolError("DSH gateway does not support complete decision cycles")
+        accepted = await self._request("POST", "/v1/requests", payload)
+        request_id = _required_string(accepted, "request_id")
+        if len(request_id) > 128 or not _ID_PATTERN.fullmatch(request_id):
+            raise DshGatewayProtocolError("invalid decision request ID")
+        return request_id
+
+    async def poll_decision(self, payload: dict, request_id: str) -> dict:
+        # A transport timeout leaves a durable cycle to query again, never a new generation.
+        deadline = time.monotonic() + self.config.request_timeout_seconds
+        options = payload["decision_options"]
+        while True:
+            view = await self._request("GET", "/v1/requests/" + urllib.parse.quote(request_id, safe=""))
+            if (view.get("request_id") != request_id or view.get("capability") != CONTEXT_DECISION_CAPABILITY
+                    or any(json.dumps(view.get(k), sort_keys=True) != json.dumps(options[k], sort_keys=True)
+                           for k in ("cycle", "policy"))):
+                raise DshGatewayProtocolError("decision response correlation changed")
+            status = view.get("status")
+            if status == "succeeded":
+                self.parse_decision_result(view, request_id=request_id, cycle=options["cycle"], policy=options["policy"],
+                    source_message_id=payload["source_message_id"], deadline_at=_aware_datetime(payload["deadline_at"], "deadline_at"))
+                return view
+            if status in {"failed", "expired", "cancelled"}:
+                if view.get("decision") is not None or view.get("action") is not None:
+                    raise DshGatewayProtocolError("unsuccessful decision contains an outcome")
+                return view
+            if status not in _PENDING_STATUSES:
+                raise DshGatewayProtocolError("unknown decision status")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise DshGatewayTimeoutError("decision is still pending")
+            await asyncio.sleep(min(self.config.poll_interval_seconds, remaining))
+
     async def _generate_payload(self, payload: dict, *, source_message_id: str) -> DshGatewayReply:
         deadline = time.monotonic() + self.config.request_timeout_seconds
         accepted = await self._request("POST", "/v1/requests", payload)

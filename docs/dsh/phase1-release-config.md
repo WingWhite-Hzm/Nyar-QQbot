@@ -1,5 +1,7 @@
 # DSH 一期正式上线测试配置与观察口径
 
+> 适用范围（2026-10-29）：本页供现有 V2.1.0 的 DSH 部署、维护或协议核对使用；其中验证记录以各自日期为准。当前开发转向[骰娘核心轻量化](../releases/v2-stable-plan.md)，不据此启动新的 DSH 扩展任务。最新状态见[当前进度](../releases/current-progress.md)。
+
 更新时间：2026-09-21
 
 本次上线测试使用已经通过真实本地模型冒烟的 `Qwen3-14B-Q4_K_M-GGUF`，环境固定为 `phase1-gray`。测试期间不要改变 `NYAR_DSH_ENVIRONMENT`、`dsh_bot_id` 或 gateway 数据库，否则同一聊天域会得到新的 DSH 会话。

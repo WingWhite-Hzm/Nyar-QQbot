@@ -4,6 +4,7 @@ import logging
 import re
 import threading
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Protocol
 
 from deepseek_harness import DeepSeekHarness, Session
@@ -32,6 +33,10 @@ class RunnerEmptyResponseError(RunnerError):
     pass
 
 
+class RunnerInvalidDecisionError(RunnerError):
+    pass
+
+
 @dataclass(frozen=True, slots=True)
 class RunnerResult:
     text: str
@@ -47,6 +52,9 @@ class RunnerProtocol(Protocol):
     def run(self, prompt: str, *, session_id: str) -> RunnerResult: ...
 
     def run_decision(self, prompt: str, *, session_id: str, system_prompt: str) -> RunnerResult: ...
+
+    def run_decision_cycle(self, prompt: str, *, session_id: str, system_prompt: str,
+                           reading_prompts: tuple[str, ...], deadline_at: datetime) -> RunnerResult: ...
 
     def cancel_current(self) -> None: ...
 
@@ -128,7 +136,13 @@ class DshSdkRunner:
     def run_decision(self, prompt: str, *, session_id: str, system_prompt: str) -> RunnerResult:
         return self._run(prompt, session_id=session_id, system_prompt=system_prompt, structured=True)
 
-    def _run(self, prompt: str, *, session_id: str, system_prompt: str, structured: bool) -> RunnerResult:
+    def run_decision_cycle(self, prompt: str, *, session_id: str, system_prompt: str,
+                           reading_prompts: tuple[str, ...], deadline_at: datetime) -> RunnerResult:
+        return self._run(prompt, session_id=session_id, system_prompt=system_prompt, structured=True,
+                         reading_prompts=reading_prompts, deadline_at=deadline_at)
+
+    def _run(self, prompt: str, *, session_id: str, system_prompt: str, structured: bool,
+             reading_prompts: tuple[str, ...] = (), deadline_at: datetime | None = None) -> RunnerResult:
         self._start(system_prompt)
         with self._state_lock:
             harness = self._harness
@@ -146,7 +160,15 @@ class DshSdkRunner:
                 else:
                     session = self._open_session(harness, session_id)
                     sessions[session_id] = session
-            # Only one prompt submission. Opening/restoration never sends input.
+            for index, reading in enumerate(reading_prompts, 1):
+                if deadline_at is not None and datetime.now(timezone.utc) >= deadline_at:
+                    raise RunnerTimeoutError("decision reading deadline elapsed")
+                partial = session.run(reading)
+                if partial.finish_reason != "completed" or partial.final_response.strip() != f"READ_SEGMENT_{index}_OK":
+                    raise RunnerInvalidDecisionError("incomplete decision reading")
+            if reading_prompts and deadline_at is not None and datetime.now(timezone.utc) >= deadline_at:
+                raise RunnerTimeoutError("decision reading deadline elapsed")
+            # At most one final decision; partial reading never creates a reply.
             result = session.run(prompt)
         except TimeoutError as error:
             self._recycle()

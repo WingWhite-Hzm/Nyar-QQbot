@@ -1,5 +1,7 @@
 # Nyar-QQbot 使用指南
 
+> 路线更新（2026-10-29）：本项目将长期保留为无需 AI 的轻量骰娘；V3 的 DSH + 海豹 Skill 在独立 Dice-Skill 项目推进。轻量化尚未实施，下文仍说明现有 V2 的功能和配置，AI/DSH 说明供现有部署维护使用。开始开发前先读[当前进度](docs/releases/current-progress.md)与[轻量化路线](docs/releases/v2-stable-plan.md)；完整分类见[文档索引](docs/README.md)。
+
 Nyar-QQbot 是一个基于 QQ 官方机器人接口的 TRPG/骰点机器人，提供骰点、角色卡、检定、昵称、跑团辅助，以及可选的 AI 对话、分层记忆和本地文件 RAG。
 
 本文件面向使用者。模块结构、数据边界和检索实现见 [TECHNICAL.md](TECHNICAL.md)。完整配置项以 [config.example.json](config.example.json) 为准。

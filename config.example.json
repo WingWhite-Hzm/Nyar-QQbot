@@ -15,6 +15,8 @@
     "window_reply_scope_keys": [],
     "window_reply_interval_seconds": 30,
     "window_reply_store_path": "data/dsh_bot/reply_windows.sqlite3",
+    "context_decision_enabled": false,
+    "context_decision_scope_keys": [],
     "base_url": "http://127.0.0.1:8080/v1",
     "model": "qwen3-8b-q4_k_m",
     "api_key": "",

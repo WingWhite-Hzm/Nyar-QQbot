@@ -45,7 +45,8 @@ class ReplyWindowStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connection() as db:
             tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if tables - {"window_domains", "window_batches", "window_messages", "sqlite_sequence"}:
+            if tables - {"window_domains", "window_batches", "window_messages", "sqlite_sequence",
+                         "window_decision_cycles", "window_sent_replies"}:
                 raise ValueError("message windows require a dedicated database")
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript("""
@@ -71,6 +72,19 @@ class ReplyWindowStore:
                 );
                 CREATE INDEX IF NOT EXISTS window_pending
                     ON window_messages(scope_key, status, sequence);
+                CREATE TABLE IF NOT EXISTS window_decision_cycles (
+                    cycle_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, scope_key TEXT NOT NULL,
+                    revision INTEGER NOT NULL, payload_json TEXT NOT NULL, request_id TEXT,
+                    decision_json TEXT, read_state TEXT NOT NULL DEFAULT 'unread',
+                    delivery_state TEXT NOT NULL DEFAULT 'not_required',
+                    created_at REAL NOT NULL, updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS window_sent_replies (
+                    action_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, scope_key TEXT NOT NULL,
+                    revision INTEGER NOT NULL, text TEXT NOT NULL, sent_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS window_cycle_scope ON window_decision_cycles(scope_key, read_state, delivery_state);
+                CREATE INDEX IF NOT EXISTS window_sent_scope ON window_sent_replies(bot_id, scope_key, revision, sent_at);
             """)
 
     @contextmanager
@@ -220,7 +234,9 @@ class ReplyWindowStore:
                 scope: str | None = None) -> None:
         with self._connection() as db:
             rows = db.execute("""SELECT batch_id, action_id FROM window_batches
-                WHERE status='running' AND (? IS NULL OR scope_key=?)""", (scope, scope)).fetchall()
+                WHERE status='running' AND (? IS NULL OR scope_key=?)
+                AND NOT EXISTS (SELECT 1 FROM window_decision_cycles c WHERE c.cycle_id=batch_id)""",
+                              (scope, scope)).fetchall()
         for row in rows:
             status = outcome(row["action_id"]) if row["action_id"] else None
             # 无回执的生成/发送中批次不重放；待领取消息仍留在下一轮窗口。

@@ -92,6 +92,8 @@ def _reply_mode_status(
         return ""
     templates = services.reply_templates
     if config.window_reply_enabled and chat_domain_key(context) in config.window_reply_scope_keys:
+        if enabled and config.context_decision_enabled and chat_domain_key(context) in config.context_decision_scope_keys:
+            return "\n" + templates.render("ai.window.status.decision", interval_seconds=f"{config.window_reply_interval_seconds:g}")
         key = "ai.window.status.enabled" if enabled else "ai.window.status.paused"
         return "\n" + templates.render(key, interval_seconds=f"{config.window_reply_interval_seconds:g}")
     mode_key = "ai.reply.group" if context.is_group_chat() else "ai.reply.private"

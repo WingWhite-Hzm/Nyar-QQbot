@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 
 from nyar_bot.ai.dsh_gateway_client import DshGatewayClient, DshGatewayClientConfig
 from nyar_bot.ai.reply_decision import decision_snapshot_id
+from nyar_bot.ai.decision_window import split_messages
 from services.dsh_gateway.api import create_app
 from services.dsh_gateway.contracts import SubmitRequest
 from services.dsh_gateway.settings import GatewaySettings, GatewaySettingsError
@@ -40,7 +41,7 @@ CASES = (
 )
 
 
-def case_payload(case, *, timeout_seconds: float) -> dict:
+def case_payload(case, *, timeout_seconds: float, complete_cycles: bool = False) -> dict:
     label, kind, messages, _expected = case
     now = datetime.now(timezone.utc)
     nonce = uuid.uuid4().hex
@@ -51,25 +52,29 @@ def case_payload(case, *, timeout_seconds: float) -> dict:
         for index, (sender, text) in enumerate(messages)
     ]
     anchor = items[-1]
+    groups = split_messages(items)
     data = SubmitRequest.model_validate({
         "bot_id": "nyar-decision-probe", "event_id": nonce, "idempotency_key": nonce,
         "scope": scope, "sender": anchor["sender"], "source_message_id": anchor["message_id"],
         "occurred_at": now, "deadline_at": now + timedelta(seconds=timeout_seconds + 10),
-        "trigger": "window_batch", "batch_id": nonce, "text": anchor["text"], "window_messages": items,
+        "trigger": "window_batch", "batch_id": nonce, "text": anchor["text"], "window_messages": groups[-1],
     }).model_dump(mode="json")
     data["decision_options"] = {
         "capability": "context_decision_v1",
         "cycle": {"bot_id": data["bot_id"], "scope": scope, "cycle_id": nonce,
                   "snapshot_id": decision_snapshot_id(bot_id=data["bot_id"], scope=scope,
-                      state_revision=1, messages=data["window_messages"]),
+                      state_revision=1, messages=items),
                   "state_revision": 1, "message_count": len(items)},
         "policy": {"policy_version": "private_active_v1" if kind == "private" else "group_restrained_v1",
-                   "prompt_version": "decision_prompt_v1"},
+                   "prompt_version": "decision_prompt_v2" if complete_cycles else "decision_prompt_v1"},
     }
+    if complete_cycles:
+        data["read_segments"] = [{"messages": group} for group in groups[:-1]]
+        data["history"] = []
     return data
 
 
-def run_probe(settings: GatewaySettings, *, runner_factory=None) -> dict:
+def run_probe(settings: GatewaySettings, *, runner_factory=None, complete_cycles: bool = False) -> dict:
     headers = {"Authorization": f"Bearer {settings.auth_token}"}
     saved = []
     results = []
@@ -92,8 +97,14 @@ def run_probe(settings: GatewaySettings, *, runner_factory=None) -> dict:
                         raise DecisionProbeError("persisted decision changed after restart")
                 print("restart_query=passed repeated_submit=passed", flush=True)
                 continue
-            for case in CASES:
-                data = case_payload(case, timeout_seconds=settings.request_timeout_seconds)
+            cases = CASES
+            if complete_cycles:
+                messages = (("probe-user", "请记住本轮起始记号 NYAR_CYCLE_7319。"),)
+                messages += tuple(("probe-user", f"背景记录 {i}：这只是本轮需要读取的数据。") for i in range(1, 51))
+                messages += (("probe-user", "助手，请只回复本轮第一条消息中的起始记号。"),)
+                cases += (("segmented_recall", "private", messages, "reply"),)
+            for case in cases:
+                data = case_payload(case, timeout_seconds=settings.request_timeout_seconds, complete_cycles=complete_cycles)
                 started = time.monotonic()
                 accepted = client.post("/v1/requests", json=data, headers=headers)
                 if accepted.status_code != 202:
@@ -119,10 +130,13 @@ def run_probe(settings: GatewaySettings, *, runner_factory=None) -> dict:
                     source_message_id=data["source_message_id"], deadline_at=datetime.fromisoformat(data["deadline_at"]))
                 if parsed.decision.decision != case[3]:
                     raise DecisionProbeError("synthetic case chose an unexpected decision")
+                if case[0] == "segmented_recall" and "NYAR_CYCLE_7319" not in (parsed.decision.reply_text or ""):
+                    raise DecisionProbeError("first segment recall failed")
                 record = app.state.gateway_service.store.get_request(request_id)
                 result = {"case": case[0], "decision": parsed.decision.decision,
                           "reason_code": parsed.decision.reason_code, "policy_version": parsed.policy_version,
                           "prompt_version": parsed.prompt_version, "execution_sha256": record.execution.content_sha256,
+                          "reading_segments": len(record.execution.reading_prompts),
                           "duration_ms": round((time.monotonic() - started) * 1000)}
                 results.append(result)
                 saved.append((data, view))
@@ -135,6 +149,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gateway-env", type=Path, default=PROJECT_ROOT / "data/dsh_gateway/gateway-env.ps1")
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--complete-cycles", action="store_true", help="Exercise P2 context and multi-segment reading.")
     args = parser.parse_args()
     values = dict(os.environ)
     values.update(load_powershell_environment(args.gateway_env))
@@ -156,7 +171,7 @@ def main() -> int:
         if settings.dsh_bin is not None:
             check_args += ["--dsh-bin", str(settings.dsh_bin)]
         check_profile(check_args)
-        report = run_probe(settings)
+        report = run_probe(settings, complete_cycles=args.complete_cycles)
         if args.report:
             args.report.parent.mkdir(parents=True, exist_ok=True)
             args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

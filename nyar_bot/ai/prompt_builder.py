@@ -1,3 +1,4 @@
+from nyar_bot.prompt_resources import read_prompt
 import logging
 import time
 from dataclasses import dataclass
@@ -42,14 +43,8 @@ from nyar_bot.config import AiConfig
 
 
 _log = logging.getLogger(__name__)
-DEFAULT_SYSTEM_PROMPT = (
-    "你是 QQ 跑团骰娘的 AI 助手。请用简洁中文回答，不要展示思考过程。"
-)
-MEMORY_IDENTITY_RULES = (
-    "上下文中的“内部用户 U-xxxx”和“群聊 G-xxxx”只用于区分说话者和会话域；"
-    "不要在回复中用这些内部编号称呼用户。回复时优先使用用户昵称；"
-    "没有昵称时使用“你”“这位用户”等自然称呼。"
-)
+DEFAULT_SYSTEM_PROMPT = read_prompt("legacy_system_fallback.md")
+MEMORY_IDENTITY_RULES = read_prompt("memory_identity_rules.md")
 class PromptBuildError(Exception):
     """AI 提示词或记忆内容无法读取。"""
 

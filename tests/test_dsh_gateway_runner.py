@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -12,6 +13,7 @@ from services.dsh_gateway.runner import (
     RunnerFailedError,
     RunnerTimeoutError,
     RunnerUnavailableError,
+    RunnerInvalidDecisionError,
     normalize_reply,
 )
 from services.dsh_gateway.settings import GatewaySettings
@@ -111,6 +113,30 @@ class DshSessionRecoveryTest(unittest.TestCase):
             self.runner.run_decision("two", session_id="decision-a", system_prompt="frozen")
         self.assertEqual(self.history["decision-a"], ["one"])
         self.harnesses[0].resume_session.assert_not_called()
+
+    def test_segmented_cycle_reads_every_segment_before_one_final_decision(self):
+        self.runner._start("frozen")
+        session = FakeSession(self.harnesses[0], "cycle")
+        session.run = Mock(side_effect=[SimpleNamespace(finish_reason="completed", final_response=text)
+                                       for text in ("READ_SEGMENT_1_OK", "READ_SEGMENT_2_OK", "FINAL_JSON")])
+        self.harnesses[0].start_session.return_value = session
+        self.harnesses[0].start_session.side_effect = None
+        result = self.runner.run_decision_cycle("final", session_id="cycle", system_prompt="frozen",
+            reading_prompts=("segment-a", "segment-b"), deadline_at=datetime.now(timezone.utc) + timedelta(minutes=1))
+        self.assertEqual(result.text, "FINAL_JSON")
+        self.assertEqual([c.args[0] for c in session.run.call_args_list], ["segment-a", "segment-b", "final"])
+        self.harnesses[0].resume_session.assert_not_called()
+
+    def test_incomplete_segment_never_reaches_final_decision(self):
+        self.runner._start("frozen")
+        session = FakeSession(self.harnesses[0], "cycle")
+        session.run = Mock(return_value=SimpleNamespace(finish_reason="completed", final_response="wrong acknowledgement"))
+        self.harnesses[0].start_session.return_value = session
+        self.harnesses[0].start_session.side_effect = None
+        with self.assertRaises(RunnerInvalidDecisionError):
+            self.runner.run_decision_cycle("final", session_id="cycle", system_prompt="frozen",
+                reading_prompts=("segment-a", "segment-b"), deadline_at=datetime.now(timezone.utc) + timedelta(minutes=1))
+        session.run.assert_called_once_with("segment-a")
 
     def test_external_cli_is_forwarded_through_public_sdk_option(self):
         binary = self.settings.dsh_home / "dsh.cmd"

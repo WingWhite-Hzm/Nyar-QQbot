@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from nyar_bot.prompt_resources import read_prompt
+
 import ipaddress
 import os
 import re
@@ -12,10 +14,7 @@ class GatewaySettingsError(ValueError):
     """The gateway cannot start because required settings are unsafe or missing."""
 
 
-DEFAULT_SYSTEM_PROMPT = (
-    "你是 Nyar QQBot 的对话助手。只生成准备回复当前聊天的文本，"
-    "不要声称执行了工具、命令或外部操作。"
-)
+DEFAULT_SYSTEM_PROMPT = read_prompt("dsh_system.md")
 
 
 def _positive_int(value: str, name: str) -> int:
@@ -101,6 +100,16 @@ class GatewaySettings:
         if not credential_env:
             raise GatewaySettingsError("NYAR_DSH_CREDENTIAL_ENV cannot be empty")
 
+        system_prompt = values.get("NYAR_DSH_SYSTEM_PROMPT", DEFAULT_SYSTEM_PROMPT).strip()
+        if values.get("NYAR_DSH_SYSTEM_PROMPT_PATH", "").strip():
+            path = Path(values["NYAR_DSH_SYSTEM_PROMPT_PATH"]).expanduser()
+            if not path.is_absolute():
+                path = root / path
+            try:
+                system_prompt = path.read_text(encoding="utf-8").strip()
+            except (OSError, UnicodeError):
+                raise GatewaySettingsError("cannot read NYAR_DSH_SYSTEM_PROMPT_PATH") from None
+
         settings = cls(
             auth_token=required("NYAR_DSH_GATEWAY_TOKEN"),
             dsh_home=Path(required("NYAR_DSH_HOME")),
@@ -130,7 +139,7 @@ class GatewaySettings:
             environment=values.get("NYAR_DSH_ENVIRONMENT", "development").strip(),
             instance_id=values.get("NYAR_DSH_INSTANCE_ID", "").strip(),
             debug=_boolean(values.get("NYAR_DSH_DEBUG", "false"), "NYAR_DSH_DEBUG"),
-            system_prompt=values.get("NYAR_DSH_SYSTEM_PROMPT", DEFAULT_SYSTEM_PROMPT).strip(),
+            system_prompt=system_prompt,
             host=values.get("NYAR_DSH_HOST", "127.0.0.1").strip(),
             port=_positive_int(values.get("NYAR_DSH_PORT", "8765"), "NYAR_DSH_PORT"),
             queue_capacity=_positive_int(

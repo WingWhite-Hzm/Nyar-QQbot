@@ -19,7 +19,7 @@ SILENCE_REASON_CODES = frozenset({
 
 
 def decision_snapshot_id(*, bot_id: str, scope: dict, state_revision: int,
-                         messages: list[dict]) -> str:
+                         messages: list[dict], history: list[dict] | None = None) -> str:
     """Hash the ordered, complete cycle input, including its scope and revision."""
     canonical_messages = []
     for message in messages:
@@ -31,9 +31,22 @@ def decision_snapshot_id(*, bot_id: str, scope: dict, state_revision: int,
             raise DecisionProtocolError("snapshot requires aware timestamps")
         message["occurred_at"] = occurred.astimezone(timezone.utc).isoformat()
         canonical_messages.append(message)
+    material = {"bot_id": bot_id, "scope": scope, "state_revision": state_revision,
+                "messages": canonical_messages}
+    if history:
+        normalized_history = []
+        for entry in history:
+            entry = dict(entry)
+            occurred = entry["occurred_at"]
+            if isinstance(occurred, str):
+                occurred = datetime.fromisoformat(occurred)
+            if occurred.utcoffset() is None:
+                raise DecisionProtocolError("history requires aware timestamps")
+            entry["occurred_at"] = occurred.astimezone(timezone.utc).isoformat()
+            normalized_history.append(entry)
+        material["history"] = normalized_history
     canonical = json.dumps(
-        {"bot_id": bot_id, "scope": scope, "state_revision": state_revision,
-         "messages": canonical_messages},
+        material,
         ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()

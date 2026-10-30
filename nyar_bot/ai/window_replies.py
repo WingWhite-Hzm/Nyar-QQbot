@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from nyar_bot.ai.chat_state import chat_domain_key, is_command_message
 from nyar_bot.ai.dsh_gateway_client import DshGatewayError, DshGatewayTimeoutError, DshGatewayUnavailableError
 from nyar_bot.ai.reply_window import ReplyWindowStore, TERMINAL_STATES, WindowBatch
+from nyar_bot.ai.decision_window import DecisionWindowStore
+from nyar_bot.ai.decision_dispatch import drain_decision
 from nyar_bot.core.action import Action
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.reply_templates import ReplyTemplates
@@ -41,7 +43,7 @@ class WindowReplyService:
         self.display_name = display_name
         self.reply_templates = reply_templates or ReplyTemplates()
         self.clock = clock
-        self.store = ReplyWindowStore(config.window_reply_store_path)
+        self.store = DecisionWindowStore(config.window_reply_store_path)
         self._tasks: dict[str, asyncio.Task] = {}
         self._actions: dict[str, WindowBatch] = {}
         self._delivery_results: dict[str, tuple[str, str | None, str | None]] = {}
@@ -64,6 +66,10 @@ class WindowReplyService:
 
     def applies(self, context: MessageContext) -> bool:
         return chat_domain_key(context) in self.config.window_reply_scope_keys
+
+    def decisions_apply(self, context: MessageContext) -> bool:
+        return (self.config.context_decision_enabled
+                and chat_domain_key(context) in self.config.context_decision_scope_keys)
 
     def start(self, api) -> None:
         self.api = api
@@ -155,6 +161,7 @@ class WindowReplyService:
             task.cancel()
         self._pending_cancellations.add(scope)
         try:
+            self.store.cancel_cycles(scope, now=self.clock())
             self.store.cancel_pending(scope)
             self._pending_cancellations.discard(scope)
             self.store.refresh(scope, now=self.clock(), interval=self.interval)
@@ -175,6 +182,17 @@ class WindowReplyService:
         # QQ API 的实际结果先留在内存；本地 outbox 短暂写失败时仍可按原回执补偿。
         if action.delivery_action_id in self._actions:
             self._delivery_results[action.delivery_action_id] = (status, error_code, error_message)
+
+    def note_sent(self, context: MessageContext, action: Action) -> None:
+        if not action.delivery_action_id or not self.applies(context):
+            return
+        batch = self._actions.get(action.delivery_action_id)
+        revision = batch.revision if batch else self.state_store.snapshot(context).revision
+        try:
+            self.store.record_sent(bot_id=self.config.dsh_bot_id, scope=chat_domain_key(context), revision=revision,
+                action_id=action.delivery_action_id, text=action.content, now=self.clock())
+        except Exception as error:
+            self._defer(chat_domain_key(context), error)
 
     def pause_scope(self, context: MessageContext) -> None:
         self._paused.add(chat_domain_key(context))
@@ -298,6 +316,9 @@ class WindowReplyService:
             self._schedule_urgent(scope, context)
 
     async def _drain(self, scope: str, context: MessageContext, *, force: bool) -> bool:
+        cycle = self.store.active_cycle(scope)
+        if cycle is not None or (self.decisions_apply(context) and not force and not self.store.has_urgent(scope)):
+            return await drain_decision(self, scope, context, cycle)
         # 当前槽位尚未领取新批次；库内 running 只能是上次异常遗留。
         self.store.recover(self._delivery_outcome, now=self.clock(), scope=scope)
         state = self.state_store.snapshot(context)

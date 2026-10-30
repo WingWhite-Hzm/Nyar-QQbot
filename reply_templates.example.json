@@ -18,6 +18,7 @@
   "ai.reply.group": "回复模式：群聊关键词或可识别的 @ 触发。",
   "ai.reply.private": "回复模式：私聊逐条回复。",
   "ai.window.status.disabled": "周期回复未启用。",
+  "ai.window.status.decision": "回复模式：每 {interval_seconds} 秒结合上下文决定回复或沉默；已读与发送分别记录，关键词即时触发。",
   "ai.window.status.excluded": "当前聊天未加入周期回复名单。",
   "ai.window.status.enabled": "回复模式：每 {interval_seconds} 秒检查并合并待回复消息；关键词即时触发。",
   "ai.window.status.paused": "已配置每 {interval_seconds} 秒检查；当前聊天已关闭，使用 .ai on 启用。",

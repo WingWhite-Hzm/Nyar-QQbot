@@ -154,7 +154,7 @@ def create_app(
 
     @app.get("/v1/capabilities", dependencies=protected)
     async def capabilities():
-        return {"capabilities": ["window_batch_v1", CONTEXT_DECISION_CAPABILITY]}
+        return {"capabilities": ["window_batch_v1", CONTEXT_DECISION_CAPABILITY, "context_decision_segments_v1"]}
 
     @app.post(
         "/v1/requests",

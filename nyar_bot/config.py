@@ -1,3 +1,4 @@
+from nyar_bot.prompt_resources import read_prompt
 import json
 import math
 from dataclasses import dataclass
@@ -26,6 +27,8 @@ class AiConfig:
     window_reply_scope_keys: tuple[str, ...] = ()
     window_reply_interval_seconds: float = 30.0
     window_reply_store_path: str = "data/dsh_bot/reply_windows.sqlite3"
+    context_decision_enabled: bool = False
+    context_decision_scope_keys: tuple[str, ...] = ()
     base_url: str = "http://127.0.0.1:8080/v1"
     model: str = "qwen3-8b-q4_k_m"
     api_key: str = ""
@@ -55,19 +58,13 @@ class AiConfig:
     server_probe_timeout_seconds: float = 2.0
     server_log_path: str = "data/logs/llama-server.log"
     system_prompt_path: str = "resources/prompts/default_system.md"
-    system_prompt: str = (
-        "你是 QQ 跑团骰娘的 AI 助手。请用简洁中文回答，"
-        "不要展示思考过程。"
-    )
+    system_prompt: str = read_prompt("legacy_system_fallback.md")
     static_memory_path: str = "resources/prompts/static_memory.md"
     chat_state_path: str = "data/ai_chat/state.json"
     trigger_keywords: tuple[str, ...] = ("奈亚子",)
     proactive_reply_enabled: bool = True
     proactive_reply_interval_seconds: float = 300.0
-    proactive_reply_prompt: str = (
-        "请根据最近群聊的新消息，主动用自然、简短的方式参与对话。"
-        "如果没有适合接话的内容，就用一句轻松的话回应当前气氛。"
-    )
+    proactive_reply_prompt: str = read_prompt("proactive_reply.md")
     sensory_memory_path: str = "data/ai_memory/sensory_memory.json"
     sensory_memory_max_entries: int = 120
     sensory_memory_max_chars: int = 20000
@@ -136,6 +133,11 @@ class AiConfig:
     strip_reasoning: bool = True
 
     def __post_init__(self) -> None:
+        if self.context_decision_enabled:
+            if not self.window_reply_enabled or not self.context_decision_scope_keys:
+                raise ConfigError("上下文决策需要消息窗口和显式聊天域名单")
+            if not set(self.context_decision_scope_keys) <= set(self.window_reply_scope_keys):
+                raise ConfigError("上下文决策名单必须包含在消息窗口名单中")
         if not math.isfinite(self.window_reply_interval_seconds) or self.window_reply_interval_seconds <= 0:
             raise ConfigError("window_reply_interval_seconds 必须是有限正数")
         for scope in self.window_reply_scope_keys:
@@ -457,6 +459,9 @@ def _load_ai_config(settings: dict[str, Any], source: str | Path) -> AiConfig:
             raw_ai_config, "window_reply_interval_seconds", defaults.window_reply_interval_seconds, source),
         window_reply_store_path=_optional_string(
             raw_ai_config, "window_reply_store_path", defaults.window_reply_store_path, source),
+        context_decision_enabled=_optional_bool(raw_ai_config, "context_decision_enabled", False, source),
+        context_decision_scope_keys=_optional_string_tuple(
+            raw_ai_config, "context_decision_scope_keys", (), source, allow_empty=True),
         base_url=_optional_string(raw_ai_config, "base_url", defaults.base_url, source),
         model=_optional_string(raw_ai_config, "model", defaults.model, source),
         api_key=_optional_string(
