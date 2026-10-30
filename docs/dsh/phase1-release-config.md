@@ -1,5 +1,9 @@
 # DSH 一期正式上线测试配置与观察口径
 
+> 轻量版提示：本页描述旧 `v2.1.0`/历史实验，所述 AI/DSH 工具已从本分支移除；不要在轻量版执行旧启动步骤。需要维护旧系统时使用稳定标签。
+
+> 适用范围（2026-10-29）：本页供现有 V2.1.0 的 DSH 部署、维护或协议核对使用；其中验证记录以各自日期为准。当前开发转向[骰娘核心轻量化](../releases/v2-stable-plan.md)，不据此启动新的 DSH 扩展任务。最新状态见[当前进度](../releases/current-progress.md)。
+
 更新时间：2026-09-21
 
 本次上线测试使用已经通过真实本地模型冒烟的 `Qwen3-14B-Q4_K_M-GGUF`，环境固定为 `phase1-gray`。测试期间不要改变 `NYAR_DSH_ENVIRONMENT`、`dsh_bot_id` 或 gateway 数据库，否则同一聊天域会得到新的 DSH 会话。
@@ -33,7 +37,7 @@
 
 ## 3. Gateway 配置
 
-可直接复制的 PowerShell 模板位于 [dsh-gateway.phase1-gray.ps1.example](../../services/dsh_gateway/dsh-gateway.phase1-gray.ps1.example) 和 [dsh-bot.phase1-gray.ps1.example](../../services/dsh_gateway/dsh-bot.phase1-gray.ps1.example)。分别复制到被 Git 忽略的 `data/dsh_gateway/gateway-env.ps1`、`data/dsh_gateway/bot-env.ps1`，并让两个文件使用同一个随机令牌：
+可直接复制的 PowerShell 模板位于 [dsh-gateway.phase1-gray.ps1.example](https://github.com/WingWhite-Hzm/Nyar-QQbot/blob/e313223de1bc8547ca242f4b7cad77c16e5bc974/services/dsh_gateway/dsh-gateway.phase1-gray.ps1.example) 和 [dsh-bot.phase1-gray.ps1.example](https://github.com/WingWhite-Hzm/Nyar-QQbot/blob/e313223de1bc8547ca242f4b7cad77c16e5bc974/services/dsh_gateway/dsh-bot.phase1-gray.ps1.example)。分别复制到被 Git 忽略的 `data/dsh_gateway/gateway-env.ps1`、`data/dsh_gateway/bot-env.ps1`，并让两个文件使用同一个随机令牌：
 
 ```powershell
 New-Item -ItemType Directory -Force data\dsh_gateway | Out-Null

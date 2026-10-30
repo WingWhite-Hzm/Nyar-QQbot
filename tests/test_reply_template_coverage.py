@@ -4,7 +4,6 @@ import unittest
 from pathlib import Path
 
 from nyar_bot.commands.admin import handle_admin_command
-from nyar_bot.commands.ai import handle_ai_command
 from nyar_bot.commands.attributes import handle_attribute_command
 from nyar_bot.commands.dice import handle_dice
 from nyar_bot.commands.help import handle_help_command
@@ -46,8 +45,8 @@ class ReplyTemplateCoverageTest(unittest.TestCase):
         templates = ReplyTemplates()
 
         self.assertEqual(
-            templates.render("ai.disabled"),
-            DEFAULT_REPLY_TEMPLATES["ai.disabled"],
+            templates.render("system.dispatch_failed"),
+            DEFAULT_REPLY_TEMPLATES["system.dispatch_failed"],
         )
 
     def test_usage_and_error_replies_can_be_overridden(self):
@@ -55,7 +54,6 @@ class ReplyTemplateCoverageTest(unittest.TestCase):
             file_path=PROJECT_ROOT / "missing-reply-templates.json",
             overrides={
                 "admin.usage": "ADMIN",
-                "ai.disabled": "AI",
                 "attribute.recorder_unavailable": "ATTRIBUTE",
                 "dice.roll_error": "DICE",
                 "help.usage": "HELP",
@@ -69,7 +67,6 @@ class ReplyTemplateCoverageTest(unittest.TestCase):
 
         cases = [
             (handle_admin_command, make_context(".admin", is_admin=True), "ADMIN"),
-            (handle_ai_command, make_context(".ai"), "AI"),
             (handle_attribute_command, make_context(".st list"), "ATTRIBUTE"),
             (handle_dice, make_context(".r 1/1"), "DICE"),
             (handle_help_command, make_context(".help too many"), "HELP"),

@@ -1,7 +1,6 @@
 import base64
 import inspect
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timezone
 from pathlib import Path
 
 from botpy.message import C2CMessage, GroupMessage
@@ -17,10 +16,6 @@ class ActionExecutionError(Exception):
 
 class TextSendError(ActionExecutionError):
     """QQ 文字消息接口异常或未返回可确认的结果。"""
-
-
-class ActionExpiredError(ActionExecutionError):
-    """动作在调用 QQ 发送接口前已过期。"""
 
 
 class ImageActionError(ActionExecutionError):
@@ -278,143 +273,46 @@ async def execute_actions(
     api,
     context: MessageContext,
     actions: list[Action],
-    on_before_send: Callable[
-        [Action, TargetType, str],
-        Awaitable[bool | None] | bool | None,
-    ]
-    | None = None,
+    *,
     on_sent: Callable[[Action, TargetType, str], Awaitable[None] | None] | None = None,
-    on_failed: Callable[
-        [Action, TargetType, str, Exception],
-        Awaitable[None] | None,
-    ]
-    | None = None,
 ) -> None:
-    """按顺序将业务动作转换为 QQ API 调用。"""
+    """按顺序发送业务动作，确认发送后通知回放记录器；失败向调用方抛出。"""
     reply_sequence = 1
-
     for action in actions:
         if action.type == "none":
             continue
 
         if action.type == "reply_text":
-            try:
-                _ensure_reply_not_expired(action)
-                should_send = await _call_action_callback(
-                    on_before_send,
-                    action,
-                    context.chat_type,
-                    context.chat_id,
-                )
-                if should_send is False:
-                    continue
-                # 前置持久化或异步回调可能耗尽有效期，发送前须重新检查。
-                _ensure_reply_not_expired(action)
-                await _send_text(
-                    api=api,
-                    target_type=context.chat_type,
-                    target_id=context.chat_id,
-                    content=action.content,
-                    reply_message_id=context.message_id,
-                    reply_sequence=reply_sequence,
-                )
-            except ActionExpiredError as error:
-                await _call_action_callback(
-                    on_failed,
-                    action,
-                    context.chat_type,
-                    context.chat_id,
-                    error,
-                )
-                # 过期是发送前的确定性抑制，不应触发通用发送失败回复。
-                continue
-            except Exception as error:
-                await _call_action_callback(
-                    on_failed,
-                    action,
-                    context.chat_type,
-                    context.chat_id,
-                    error,
-                )
-                raise
-            await _call_action_callback(
-                on_sent,
-                action,
-                context.chat_type,
-                context.chat_id,
+            target_type, target_id = context.chat_type, context.chat_id
+            await _send_text(
+                api=api, target_type=target_type, target_id=target_id,
+                content=action.content, reply_message_id=context.message_id,
+                reply_sequence=reply_sequence,
             )
-            # 同一来源消息的多次回复必须使用不同序号，否则 QQ 会判定重复。
             reply_sequence += 1
-            continue
-
-        if action.type == "send_text":
+        elif action.type == "send_text":
             if not action.target_type:
                 raise ActionExecutionError("主动文字动作缺少目标类型")
-
-            try:
-                await _send_text(
-                    api=api,
-                    target_type=action.target_type,
-                    target_id=action.target_id,
-                    content=action.content,
-                )
-            except Exception as error:
-                await _call_action_callback(
-                    on_failed,
-                    action,
-                    action.target_type,
-                    action.target_id,
-                    error,
-                )
-                raise
-            await _call_action_callback(
-                on_sent,
-                action,
-                action.target_type,
-                action.target_id,
-            )
-            continue
-
-        if action.type == "send_image":
+            target_type, target_id = action.target_type, action.target_id
+            await _send_text(api=api, target_type=target_type, target_id=target_id,
+                             content=action.content)
+        elif action.type == "send_image":
             is_active_send = bool(action.target_type)
             target_type = action.target_type or context.chat_type
             target_id = action.target_id if is_active_send else context.chat_id
-            try:
-                await _send_image(
-                    api=api,
-                    target_type=target_type,
-                    target_id=target_id,
-                    image_url=action.image_url,
-                    image_path=action.image_path,
-                    content=action.content,
-                    reply_message_id="" if is_active_send else context.message_id,
-                    reply_sequence=reply_sequence,
-                )
-            except Exception as error:
-                await _call_action_callback(
-                    on_failed,
-                    action,
-                    target_type,
-                    target_id,
-                    error,
-                )
-                raise
-            await _call_action_callback(on_sent, action, target_type, target_id)
+            await _send_image(
+                api=api, target_type=target_type, target_id=target_id,
+                image_url=action.image_url, image_path=action.image_path,
+                content=action.content,
+                reply_message_id="" if is_active_send else context.message_id,
+                reply_sequence=reply_sequence,
+            )
             if not is_active_send:
                 reply_sequence += 1
-            continue
-
-        raise ActionExecutionError(f"尚未实现的动作类型：{action.type}")
-
-
-def _ensure_reply_not_expired(action: Action) -> None:
-    expires_at = action.expires_at
-    if expires_at is None:
-        return
-    if expires_at.tzinfo is None or expires_at.utcoffset() is None:
-        raise ActionExecutionError("回复动作过期时间缺少时区")
-    if expires_at.astimezone(timezone.utc) <= datetime.now(timezone.utc):
-        raise ActionExpiredError("回复动作已过期")
+        else:
+            raise ActionExecutionError(f"尚未实现的动作类型：{action.type}")
+        # 发送失败会提前抛出，不能为失败动作或后续未执行动作记录已发送回放。
+        await _call_action_callback(on_sent, action, target_type, target_id)
 
 
 async def _call_action_callback(callback, *args):

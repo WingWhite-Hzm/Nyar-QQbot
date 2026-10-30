@@ -1,4 +1,2 @@
-# 离线回归环境；生产部署仍将 QQBot 与 DSH Gateway 分开安装。
+# 轻量版测试只需 QQ 基础运行依赖，测试使用标准库 unittest。
 -r requirements.txt
--r requirements-dsh.txt
--r requirements-rag.txt

@@ -15,7 +15,7 @@ def merge_py_files_dfs(target_dir, output_dir=".", output_prefix="merged_output"
 
     # 需要忽略的文件或目录
     ignore_items = {
-        ".idea", "__pycache__", ".venv", "output_merged", "signs", "data", "test.py", "merge_file.py",
+        ".idea", ".git", ".codex-tmp", "__pycache__", ".venv", ".venv313", "output_merged", "signs", "data", "test.py", "merge_file.py",
         "chat", "chat_test.py", "memory_manager.py"
     }
 

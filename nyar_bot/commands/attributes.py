@@ -1,7 +1,6 @@
-import re
 import random
+import re
 
-from nyar_bot.commands.dice import DiceError, calculate_single_formula
 from nyar_bot.core.action import Action
 from nyar_bot.core.attribute_aliases import (
     canonical_attribute_name,
@@ -10,6 +9,8 @@ from nyar_bot.core.attribute_aliases import (
 )
 from nyar_bot.core.context import MessageContext
 from nyar_bot.core.services import CommandServices
+from nyar_bot.dice.expression import calculate_single_formula
+from nyar_bot.dice.models import DiceError
 
 
 ATTRIBUTE_COMMAND_PATTERN = re.compile(r"^[./]st(?:\s+|$)", re.IGNORECASE)
@@ -157,7 +158,7 @@ def handle_attribute_command(
         assignments[name] = value
     card = recorder.save_attributes(context, attributes, card_name=card_name)
 
-    name = str(card.get("name", "")).strip() or recorder.get_character_card_display_name(context)
+    name = str(card.get("name", "")).strip() or recorder.get_reply_display_name(context)
     summary = "，".join(f"{key}={value}" for key, value in assignments.items())
     reply = services.reply_templates.render(
         "attribute.updated",

@@ -1,51 +1,34 @@
-import logging
+"""轻量骰娘入口，仅启动 QQBot。"""
+import argparse
 import os
 import sys
 from pathlib import Path
 
-from nyar_bot.app import run_bot
 from nyar_bot.config import ConfigError, load_config
 
-
-_log = logging.getLogger(__name__)
-
-
-def warn_legacy_local_model_setting(config) -> None:
-    ai_config = config.ai
-    if (
-        ai_config.enabled
-        and ai_config.backend == "llama_cpp"
-        and ai_config.auto_start_server
-    ):
-        _log.warning(
-            "ai.auto_start_server is ignored by main.py; "
-            "use tools/run_with_local_llama.py for explicit local model management"
-        )
+PROJECT_ROOT = Path(__file__).resolve().parent
 
 
 def main(argv: list[str] | None = None) -> int:
-    from tools.run_dsh_stack import create_parser, run_stack
-
-    args = create_parser(entrypoint=True).parse_args(argv)
-    # Relative legacy data paths must not depend on the IDE's working directory.
-    for name, value in vars(args).items():
-        if isinstance(value, Path):
-            setattr(args, name, value.expanduser().resolve())
-    os.chdir(Path(__file__).resolve().parent)
+    parser = argparse.ArgumentParser(description="Nyar-QQbot 轻量骰娘")
+    parser.add_argument("--account", type=Path, default=PROJECT_ROOT / "account.json")
+    parser.add_argument("--config", type=Path, default=PROJECT_ROOT / "config.json")
+    parser.add_argument("--check-only", action="store_true", help="只校验配置，不连接 QQ")
+    # 保留旧纯 Bot 启动脚本的兼容参数；DSH 和模型参数不再接受。
+    parser.add_argument("--bot-only", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    account, settings = args.account.expanduser().resolve(), args.config.expanduser().resolve()
     try:
-        config = load_config(args.account, args.config)
+        config = load_config(account, settings)
     except ConfigError as error:
         print(f"Startup failed: {error}", file=sys.stderr)
         return 1
-    if config.ai.enabled and config.ai.backend == "dsh" and not args.bot_only:
-        return run_stack(args)
-    if args.local_model is not None:
-        print("--local-model requires supervised DSH mode", file=sys.stderr)
-        return 1
     if args.check_only:
-        print("QQBot configuration: OK")
+        print("QQBot configuration: OK (dice-only)")
         return 0
-    warn_legacy_local_model_setting(config)
+    # 仅实际启动时切换业务相对路径；预检不导入 SDK、不创建运行文件。
+    from nyar_bot.app import run_bot
+    os.chdir(PROJECT_ROOT)
     run_bot(config)
     return 0
 

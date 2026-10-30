@@ -1,5 +1,9 @@
 # DSH 一期接口契约
 
+> 轻量版提示：本页描述旧 `v2.1.0`/历史实验，所述 AI/DSH 工具已从本分支移除；不要在轻量版执行旧启动步骤。需要维护旧系统时使用稳定标签。
+
+> 适用范围（2026-10-29）：本页供现有 V2.1.0 的 DSH 部署、维护或协议核对使用；其中验证记录以各自日期为准。当前开发转向[骰娘核心轻量化](../releases/v2-stable-plan.md)，不据此启动新的 DSH 扩展任务。最新状态见[当前进度](../releases/current-progress.md)。
+
 协议版本：`1.0`
 
 一期使用“提交任务—查询结果—取消任务—确认投递”协议。它是 Nyar-QQbot 与独立 DSH gateway 之间的项目协议，不是 DSH 自带 API。
@@ -17,7 +21,7 @@
 | `POST /v1/sessions/reset` | 轮换指定 Bot 当前聊天域的 DSH 会话 generation |
 | `POST /v1/deliveries/{action_id}/receipt` | 记录 QQ 投递成功、失败、过期或结果不确定 |
 
-字段的可执行定义位于 [contracts.py](../../services/dsh_gateway/contracts.py)，示例位于 `tests/fixtures/dsh_gateway/`。
+字段的可执行定义位于 [contracts.py](https://github.com/WingWhite-Hzm/Nyar-QQbot/blob/e313223de1bc8547ca242f4b7cad77c16e5bc974/services/dsh_gateway/contracts.py)，示例位于 `tests/fixtures/dsh_gateway/`。
 
 二期以可选批次字段扩展现有请求，单条消息调用保持兼容。扩展语义见 [消息窗口协议与恢复](phase2-message-windows.md)。
 
@@ -69,7 +73,7 @@ Authorization: Bearer <NYAR_DSH_GATEWAY_TOKEN>
 
 ## 本地启动
 
-在独立虚拟环境安装 [requirements-dsh.txt](../../requirements-dsh.txt)，参照 [dsh-gateway.example.env](../../services/dsh_gateway/dsh-gateway.example.env) 设置环境变量，然后运行：
+在独立虚拟环境安装 [requirements-dsh.txt](https://github.com/WingWhite-Hzm/Nyar-QQbot/blob/e313223de1bc8547ca242f4b7cad77c16e5bc974/requirements-dsh.txt)，参照 [dsh-gateway.example.env](https://github.com/WingWhite-Hzm/Nyar-QQbot/blob/e313223de1bc8547ca242f4b7cad77c16e5bc974/services/dsh_gateway/dsh-gateway.example.env) 设置环境变量，然后运行：
 
 ```powershell
 python -m services.dsh_gateway

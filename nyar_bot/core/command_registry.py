@@ -1,5 +1,5 @@
 import inspect
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 from nyar_bot.core.action import Action
@@ -10,7 +10,7 @@ from nyar_bot.core.services import CommandServices
 CommandResult = list[Action] | None
 CommandHandler = Callable[
     [MessageContext, CommandServices],
-    CommandResult | Awaitable[CommandResult],
+    CommandResult,
 ]
 
 
@@ -57,22 +57,7 @@ class CommandRegistry:
                 close = getattr(actions, "close", None)
                 if close is not None:
                     close()
-                raise RuntimeError("异步命令处理器需要通过 dispatch_async 调用")
-            if actions is not None:
-                return actions
-
-        return []
-
-    async def dispatch_async(
-        self,
-        context: MessageContext,
-        services: CommandServices,
-    ) -> list[Action]:
-        """支持异步命令处理器；普通同步命令会按原样执行。"""
-        for command in self._commands:
-            actions = command.handler(context, services)
-            if inspect.isawaitable(actions):
-                actions = await actions
+                raise RuntimeError("当前命令分发仅支持同步处理器")
             if actions is not None:
                 return actions
 

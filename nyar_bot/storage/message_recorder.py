@@ -30,7 +30,7 @@ class MessageRecorder:
         if context.is_group_chat():
             self.group_store.record_group_message(context)
             # 已通过实际 QQ 环境确认群聊 member_openid 与单聊 user_openid 同值。
-            # 因此群聊发言者可以自然进入全局用户表，便于后续私聊主动消息和 AI 记忆索引；
+            # 因此群聊发言者可以自然进入全局用户表，便于后续私聊寻址；
             # 这里只补齐用户身份，不覆盖单聊昵称、属性或最近单聊消息。
             if str(context.user_id).strip():
                 self.user_store.ensure_user(context.user_id)
@@ -272,9 +272,6 @@ class MessageRecorder:
         cards = self.get_accessible_character_cards(context)
         return cards[0] if cards else None
 
-    def get_character_card_display_name(self, context: MessageContext) -> str:
-        """兼容旧调用；回复称呼不再直接采用当前域第一张可访问角色卡。"""
-        return self.get_reply_display_name(context)
 
     def get_reply_display_name(self, context: MessageContext) -> str:
         """返回回复称呼：昵称优先，否则取当前作用域内用户首张角色卡。"""
@@ -314,7 +311,7 @@ class MessageRecorder:
         return "用户" if context.is_private_chat() else "调查员"
 
     def get_display_name_info(self, context: MessageContext) -> dict[str, str]:
-        """返回 AI 记忆可用的显示名和来源，避免把 OpenID 当称呼。"""
+        """返回回放和业务回复使用的昵称及来源，避免把 OpenID 当称呼。"""
         if context.is_private_chat():
             user = self.user_store.get_user(context.user_id) or {}
             nickname = str(user.get("nickname", "")).strip()

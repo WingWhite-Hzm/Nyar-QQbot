@@ -1,8 +1,12 @@
-# DSH 一期基线
+# DSH 一期基线（历史记录）
+
+> 轻量版提示：本页描述旧 `v2.1.0`/历史实验，所述 AI/DSH 工具已从本分支移除；不要在轻量版执行旧启动步骤。需要维护旧系统时使用稳定标签。
+
+> 历史记录标记（2026-10-29）：下文提交、依赖、测试和端口状态仅描述记录时的环境，不代表当前部署。稳定版本见 [v2.1.0](../releases/v2.1.0.md)，当前任务见[项目进度](../releases/current-progress.md)。
 
 记录日期：2026-09-19；依赖更新：2026-10-20
 
-## 当前基线
+## 当时基线
 
 - Git 基线：`83f3a5b`（`main`）。
 - Python：3.13.5，目标环境为 Windows x86-64。
@@ -21,12 +25,12 @@
 
 ## T0 产物
 
-- [requirements-dsh.txt](../../requirements-dsh.txt) 固定独立 DSH 环境的直接依赖。
-- [check_dsh_profile.py](../../tools/check_dsh_profile.py) 校验 SDK／运行时版本及安全覆盖层展开结果。
-- [smoke_dsh_chat.py](../../tools/smoke_dsh_chat.py) 通过安全覆盖层执行真实模型调用；本地开发时添加 `--manage-local-model`，会话连续性测试再添加 `--multi-turn`。
-- [probe_dsh_context_window.py](../../tools/probe_dsh_context_window.py) 使用独立会话在多个压力档位验证首轮标记保留；只输出轮次、累计测试提示字符数、耗时和状态，不输出提示词、标记或模型回复。
-- [smoke_dsh_gateway.py](../../tools/smoke_dsh_gateway.py) 验证 HTTP、SQLite 持久队列、SDK 和真实本地模型的完整 T3/T4 链路。
-- [smoke_dsh_session_recovery.py](../../tools/smoke_dsh_session_recovery.py) 在临时数据目录验证三个合成聊天域的 12 轮交错应答、域内 ID 稳定和跨运行时重启的历史恢复。
+- [requirements-dsh.txt](https://github.com/WingWhite-Hzm/Nyar-QQbot/blob/e313223de1bc8547ca242f4b7cad77c16e5bc974/requirements-dsh.txt) 固定独立 DSH 环境的直接依赖。
+- [check_dsh_profile.py](https://github.com/WingWhite-Hzm/Nyar-QQbot/blob/e313223de1bc8547ca242f4b7cad77c16e5bc974/tools/check_dsh_profile.py) 校验 SDK／运行时版本及安全覆盖层展开结果。
+- [smoke_dsh_chat.py](https://github.com/WingWhite-Hzm/Nyar-QQbot/blob/e313223de1bc8547ca242f4b7cad77c16e5bc974/tools/smoke_dsh_chat.py) 通过安全覆盖层执行真实模型调用；本地开发时添加 `--manage-local-model`，会话连续性测试再添加 `--multi-turn`。
+- [probe_dsh_context_window.py](https://github.com/WingWhite-Hzm/Nyar-QQbot/blob/e313223de1bc8547ca242f4b7cad77c16e5bc974/tools/probe_dsh_context_window.py) 使用独立会话在多个压力档位验证首轮标记保留；只输出轮次、累计测试提示字符数、耗时和状态，不输出提示词、标记或模型回复。
+- [smoke_dsh_gateway.py](https://github.com/WingWhite-Hzm/Nyar-QQbot/blob/e313223de1bc8547ca242f4b7cad77c16e5bc974/tools/smoke_dsh_gateway.py) 验证 HTTP、SQLite 持久队列、SDK 和真实本地模型的完整 T3/T4 链路。
+- [smoke_dsh_session_recovery.py](https://github.com/WingWhite-Hzm/Nyar-QQbot/blob/e313223de1bc8547ca242f4b7cad77c16e5bc974/tools/smoke_dsh_session_recovery.py) 在临时数据目录验证三个合成聊天域的 12 轮交错应答、域内 ID 稳定和跨运行时重启的历史恢复。
 - DSH 运行数据继续使用被 Git 忽略的独立目录，不写入源码或提交凭据。
 
 ## 约束

@@ -1,8 +1,6 @@
 {
   "order": [
     "help",
-    "ai",
-    "rag",
     "replay",
     "r",
     "rh",
@@ -20,14 +18,6 @@
     "help": {
       "summary": ".help [命令]：展开奈亚子的指令小抄",
       "detail": ".help [命令]\n不带命令：列出当前可用指令\n带命令：查看指定指令的详细说明\n例如：.help r、.help rd\n记不住没关系，人类大脑会掉缓存，奈亚子的小抄不会"
-    },
-    "ai": {
-      "summary": ".ai [on|off|reset]：管理聊天功能与当前上下文",
-      "detail": ".ai / .ai status：查看当前聊天状态\n.ai on：开启当前单聊或群聊的聊天功能\n.ai off：关闭当前单聊或群聊的聊天功能\n.ai reset：仅重置当前聊天域的 DSH 上下文\n单聊开启后，奈亚子会回复非命令消息\n群聊开启后，正文需命中触发词；群全量消息不提供可靠的 @ 标记\n开关一开，混沌聊天探头就会从消息缝隙里伸出来"
-    },
-    "rag": {
-      "summary": ".rag <问题>：显式检索当前聊天域允许的本地资料",
-      "detail": ".rag <问题>\n仅在 RAG 发布模式为 explicit 或 auto 时可用\n只检索 global 与当前聊天域明确绑定的知识库\n回复末尾的相对路径、行号或 PDF 页码由程序生成\n外部模型还需要管理员单独允许资料外发"
     },
     "replay": {
       "summary": ".replay [on|off|status]：管理本地回放记录",

@@ -8,8 +8,6 @@ from nyar_bot.core.reply_templates import ReplyTemplates
 
 DEFAULT_HELP_ORDER = [
     "help",
-    "ai",
-    "rag",
     "replay",
     "r",
     "rh",
@@ -32,28 +30,6 @@ DEFAULT_HELP_TOPICS: dict[str, dict[str, Any]] = {
             "不带命令时列出所有命令的简要说明。\n"
             "带命令时查看该命令的详细说明，例如：.help r、.help rd。\n"
             "帮助内容可复制 help_topics.example.json 为 help_topics.json 后自行修改。"
-        ),
-    },
-    "ai": {
-        "summary": ".ai [on|off]：查看或切换当前聊天的 AI 聊天。",
-        "detail": (
-            ".ai / .ai status：查看当前聊天的 AI 状态。\n"
-            ".ai on：开启当前单聊或群聊的 AI 聊天。\n"
-            ".ai off：关闭当前聊天的 AI 聊天。\n"
-            "使用前需要在 config.json 中设置 ai.enabled=true。\n"
-            "单聊开启后会回复所有非命令消息；群聊全量消息中的 @ 标记不可见，"
-            "消息正文必须包含配置的触发词才会回复，"
-            "并可按配置主动参与群聊。"
-        ),
-    },
-    "rag": {
-        "summary": ".rag <问题>：显式使用当前聊天域允许的本地资料。",
-        "detail": (
-            ".rag <问题>\n"
-            "只在 RAG 发布模式为 explicit 或 auto 时可用。\n"
-            "检索范围严格限制为 global 和当前聊天域绑定的知识库；"
-            "回复末尾的路径、行号或页码引用由程序生成。\n"
-            "外部 API 还需要管理员显式允许本地资料外发。"
         ),
     },
     "replay": {
@@ -290,6 +266,8 @@ class HelpCatalog:
 
         for raw_name, raw_topic in topics.items():
             name = self.normalize_command_name(str(raw_name))
+            if name in {"ai", "rag"}:
+                continue  # 旧帮助文件不能重新显示已移除的命令。
             if not name:
                 raise HelpCatalogError(f"帮助命令名不能为空：{source}")
             self.topics[name] = self._merge_topic(

@@ -40,7 +40,7 @@ class HelpCommandTest(unittest.TestCase):
         self.assertIn("可用命令", actions[0].content)
         self.assertIn(".r 表达式", actions[0].content)
         self.assertIn(".jrrp", actions[0].content)
-        self.assertIn(".ai", actions[0].content)
+        self.assertNotIn(".ai", actions[0].content)
         self.assertIn(".help <命令>", actions[0].content)
 
     def test_help_with_command_returns_detail(self):
@@ -50,16 +50,13 @@ class HelpCommandTest(unittest.TestCase):
         self.assertIn(".r [表达式]", actions[0].content)
         self.assertIn("示例：.r 1d100", actions[0].content)
 
-    def test_ai_help_describes_status_switches_and_prerequisite(self):
-        actions = handle_help_command(make_context(".help ai"), make_services())
-
-        self.assertEqual(actions[0].type, "reply_text")
-        self.assertIn(".ai / .ai status", actions[0].content)
-        self.assertIn(".ai on", actions[0].content)
-        self.assertIn(".ai off", actions[0].content)
-        self.assertIn("ai.enabled=true", actions[0].content)
-        self.assertIn("单聊", actions[0].content)
-        self.assertIn("群聊", actions[0].content)
+    def test_removed_commands_are_not_advertised_by_legacy_help(self):
+        from nyar_bot.core.help_catalog import HelpCatalog
+        catalog = HelpCatalog(overrides={"order": ["ai", "rag", "r"], "topics": {
+            "ai": "OLD AI", "rag": "OLD RAG", "r": "骰点"}})
+        self.assertNotIn("OLD", catalog.render_summary())
+        self.assertNotIn("OLD", catalog.render_detail("ai"))
+        self.assertNotIn("OLD", catalog.render_detail("rag"))
 
     def test_help_normalizes_dot_and_alias(self):
         dot_actions = handle_help_command(make_context(".help .rd"), make_services())
@@ -99,7 +96,7 @@ class HelpCommandTest(unittest.TestCase):
     def test_default_help_catalog_uses_builtin_topics_only(self):
         catalog = HelpCatalog()
 
-        self.assertEqual(catalog.render_detail("ai"), DEFAULT_HELP_TOPICS["ai"]["detail"])
+        self.assertEqual(catalog.render_detail("r"), DEFAULT_HELP_TOPICS["r"]["detail"])
 
     def test_help_catalog_loads_external_file(self):
         with tempfile.TemporaryDirectory() as directory:

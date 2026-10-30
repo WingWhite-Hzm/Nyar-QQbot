@@ -1,182 +1,94 @@
+import ast
+import json
 import subprocess
 import sys
+import tempfile
 import unittest
-from unittest.mock import MagicMock, patch
-
-import main as production_main
-import tools.run_with_local_llama as local_launcher
+from pathlib import Path
+from unittest.mock import Mock
+import main
 from nyar_bot.app import run_bot
-from nyar_bot.config import AiConfig, AppConfig
-from tools.run_with_local_llama import (
-    LocalLlamaConfigurationError,
-    prepare_local_llama_config,
-)
+from nyar_bot.config import AppConfig
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
-def make_config(*, backend="dsh", auto_start_server=False, enabled=True):
-    return AppConfig(
-        appid="appid",
-        secret="secret",
-        admin_openid="admin",
-        qq_http_timeout_seconds=30,
-        ai=AiConfig(
-            enabled=enabled,
-            backend=backend,
-            auto_start_server=auto_start_server,
-        ),
-    )
+class AppEntrypointTest(unittest.TestCase):
+    def test_run_bot_constructs_only_qq_client(self):
+        config = AppConfig("app", "secret", "admin", 40)
+        factory, intents = Mock(), Mock()
+        run_bot(config, client_factory=factory, intents_factory=intents)
+        intents.assert_called_once_with(public_messages=True)
+        factory.assert_called_once_with(intents=intents.return_value, admin_openid="admin", timeout=40)
+        factory.return_value.run.assert_called_once_with(appid="app", secret="secret")
 
+    def test_preflight_from_other_directory_never_imports_sdk_or_mutates_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "account.json").write_text(json.dumps({"appid": "a", "secret": "s"}))
+            (root / "config.json").write_text(json.dumps({"admin_openid": "u", "ai": "BROKEN_SECRET"}))
+            before = {p.name: p.read_bytes() for p in root.iterdir()}
+            script = "import runpy,sys; sys.argv=" + repr([str(ROOT / 'main.py'),
+                '--account','account.json','--config','config.json','--check-only']) + "; "
+            script += "\ntry: runpy.run_path(sys.argv[0], run_name='__main__')\nexcept SystemExit as e: assert e.code == 0\n"
+            script += "assert 'botpy' not in sys.modules; assert 'nyar_bot.bot' not in sys.modules"
+            result = subprocess.run([sys.executable, '-c',
+                'import sys; sys.path.insert(0,' + repr(str(ROOT)) + ');' + script],
+                cwd=root, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn('BROKEN_SECRET', result.stdout + result.stderr)
+            self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, before)
 
-class FakeClient:
-    instances = []
+    def test_removed_model_arguments_fail_before_startup(self):
+        for args in (["--local-model", "secret.gguf"], ["--allow-enabled-domains", "2"]):
+            with self.subTest(args=args), self.assertRaises(SystemExit) as error:
+                main.main(args)
+            self.assertEqual(error.exception.code, 2)
 
-    def __init__(self, **kwargs):
-        self.kwargs = kwargs
-        self.run_calls = []
-        self.instances.append(self)
+    def test_clean_process_can_import_and_roll_without_ai_sources(self):
+        self.assertFalse((ROOT / 'nyar_bot/ai').exists())
+        self.assertFalse((ROOT / 'services/dsh_gateway').exists())
+        script = """
+import sys
+import importlib.abc
+class RetiredImportAttempt(BaseException):
+    pass
+class RejectRetiredModules(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if any(fullname == p or fullname.startswith(p + '.') for p in
+               ('nyar_bot.ai', 'services', 'dsh', 'fastapi', 'fastembed', 'uvicorn')):
+            raise RetiredImportAttempt(fullname)
+sys.meta_path.insert(0, RejectRetiredModules())
+from nyar_bot.bot import NyarClient
+from nyar_bot.config import AppConfig
+from nyar_bot.core.dispatcher import dispatch_message
+from nyar_bot.core.context import MessageContext
+context = MessageContext(chat_type='private', event_type='test', chat_id='u',
+    user_id='u', private_id='u', content='.r 1d1', clean_content='.r 1d1', message_id='m')
+result = dispatch_message(context)
+assert result and '1' in result[0].content
+from dataclasses import replace
+for content in ('普通聊天', '.ai on', '.rag query test'):
+    assert dispatch_message(replace(context, content=content, clean_content=content)) == []
+assert not any(n.startswith(('nyar_bot.ai', 'services.dsh', 'fastapi', 'fastembed', 'pydantic')) for n in sys.modules)
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run([sys.executable, '-c', 'import sys;sys.path.insert(0,'+
+                repr(str(ROOT))+');'+script], cwd=directory, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
-    def run(self, **kwargs):
-        self.run_calls.append(kwargs)
-
-
-class BotEntrypointTest(unittest.TestCase):
-    def setUp(self):
-        FakeClient.instances.clear()
-
-    def test_run_bot_only_constructs_and_runs_qq_client(self):
-        config = make_config()
-        intents = object()
-
-        run_bot(
-            config,
-            client_factory=FakeClient,
-            intents_factory=lambda **kwargs: intents,
-        )
-
-        client = FakeClient.instances[0]
-        self.assertIs(client.kwargs["intents"], intents)
-        self.assertEqual(client.kwargs["admin_openid"], "admin")
-        self.assertEqual(client.kwargs["timeout"], 30)
-        self.assertEqual(client.run_calls, [{"appid": "appid", "secret": "secret"}])
-
-    def test_run_bot_never_creates_model_process_for_any_backend(self):
-        for backend in ("dsh", "api", "llama_cpp"):
-            with self.subTest(backend=backend), patch.object(
-                subprocess,
-                "Popen",
-            ) as popen:
-                run_bot(
-                    make_config(backend=backend, auto_start_server=True),
-                    client_factory=FakeClient,
-                    intents_factory=lambda **kwargs: object(),
-                )
-                popen.assert_not_called()
-
-    def test_bot_only_delegates_without_recursively_starting_stack(self):
-        config = make_config()
-        with (
-            patch.object(production_main, "load_config", return_value=config),
-            patch.object(production_main, "run_bot") as delegated,
-        ):
-            production_main.main(["--bot-only"])
-
-        delegated.assert_called_once_with(config)
-        self.assertFalse(hasattr(production_main, "LlamaServerManager"))
-
-    def test_dsh_main_delegates_to_supervisor(self):
-        for argv, expected_count in (([], None), (["--allow-enabled-domains", "3"], 3),
-                                     (["--allow-enabled-domains", "0"], 0)):
-            with (
-                self.subTest(argv=argv),
-                patch.object(production_main, "load_config", return_value=make_config()),
-                patch.object(production_main, "run_bot") as bot,
-                patch("tools.run_dsh_stack.run_stack", return_value=7) as stack,
-            ):
-                result = production_main.main(argv)
-            self.assertEqual(result, 7)
-            bot.assert_not_called()
-            args = stack.call_args.args[0]
-            self.assertTrue(args.reuse_gateway)
-            self.assertEqual(args.allow_enabled_domains, expected_count)
-            self.assertIsNone(args.local_model)
-
-    def test_other_backends_do_not_start_stack(self):
-        for backend, enabled in (("api", True), ("llama_cpp", True), ("dsh", False)):
-            with (
-                self.subTest(backend=backend, enabled=enabled),
-                patch.object(production_main, "load_config", return_value=make_config(
-                    backend=backend, enabled=enabled,
-                )),
-                patch.object(production_main, "run_bot") as bot,
-                patch("tools.run_dsh_stack.run_stack") as stack,
-            ):
-                self.assertEqual(production_main.main([]), 0)
-                bot.assert_called_once()
-                stack.assert_not_called()
-
-    def test_bot_only_rejects_local_model(self):
-        with (
-            patch.object(production_main, "load_config", return_value=make_config()),
-            patch.object(production_main, "run_bot") as bot,
-        ):
-            self.assertEqual(production_main.main(["--bot-only", "--local-model", "model.gguf"]), 1)
-            bot.assert_not_called()
-
-    def test_legacy_main_setting_emits_migration_warning(self):
-        config = make_config(backend="llama_cpp", auto_start_server=True)
-
-        with self.assertLogs("main", level="WARNING") as logs:
-            production_main.warn_legacy_local_model_setting(config)
-
-        self.assertIn("ignored by main.py", "\n".join(logs.output))
-
-    def test_non_llama_backend_does_not_emit_legacy_warning(self):
-        with patch.object(production_main._log, "warning") as warning:
-            production_main.warn_legacy_local_model_setting(
-                make_config(backend="dsh", auto_start_server=True)
-            )
-
-        warning.assert_not_called()
-
-    def test_explicit_local_launcher_forces_model_management(self):
-        prepared = prepare_local_llama_config(
-            make_config(backend="llama_cpp", auto_start_server=False)
-        )
-
-        self.assertTrue(prepared.ai.auto_start_server)
-        self.assertEqual(prepared.ai.backend, "llama_cpp")
-
-    def test_explicit_local_launcher_rejects_disabled_ai(self):
-        with self.assertRaisesRegex(LocalLlamaConfigurationError, "enabled"):
-            prepare_local_llama_config(make_config(enabled=False))
-
-    def test_explicit_local_launcher_rejects_non_llama_backend(self):
-        with self.assertRaisesRegex(LocalLlamaConfigurationError, "llama_cpp"):
-            prepare_local_llama_config(make_config(backend="dsh"))
-
-    def test_explicit_local_launcher_owns_manager_lifecycle(self):
-        configured = make_config(backend="llama_cpp", auto_start_server=False)
-        manager = MagicMock()
-        manager.__enter__.return_value = manager
-        with (
-            patch.object(local_launcher, "load_config", return_value=configured),
-            patch.object(
-                local_launcher,
-                "LlamaServerManager",
-                return_value=manager,
-            ) as manager_factory,
-            patch.object(local_launcher, "run_bot") as delegated,
-            patch.object(sys, "argv", ["run_with_local_llama.py"]),
-        ):
-            status = local_launcher.main()
-
-        self.assertEqual(status, 0)
-        managed_config = manager_factory.call_args.args[0]
-        self.assertTrue(managed_config.auto_start_server)
-        delegated.assert_called_once()
-        manager.__enter__.assert_called_once_with()
-        manager.__exit__.assert_called_once()
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_runtime_sources_do_not_import_retired_services(self):
+        forbidden = ('services', 'nyar_bot.ai', 'dsh', 'fastapi', 'uvicorn', 'fastembed')
+        violations = []
+        for path in [ROOT / 'main.py', *(ROOT / 'nyar_bot').rglob('*.py')]:
+            for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+                if isinstance(node, ast.Import):
+                    modules = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom):
+                    modules = [node.module or '']
+                else:
+                    continue
+                for module in modules:
+                    if any(module == prefix or module.startswith(prefix + '.') for prefix in forbidden):
+                        violations.append(f'{path.relative_to(ROOT)}:{node.lineno}: {module}')
+        self.assertEqual(violations, [])

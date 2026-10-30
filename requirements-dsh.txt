@@ -1,8 +1,0 @@
-# DSH gateway environment. Keep it separate from the QQBot virtual environment.
-deepseek-harness-sdk==0.2.1rc2
-deepseek-harness-runtime-bin==0.2.1rc2
-fastapi==0.141.1
-uvicorn==0.53.0
-pydantic==2.13.5
-# Starlette 1.6 uses HTTPX2 for its in-process API test client.
-httpx2==2.13.0

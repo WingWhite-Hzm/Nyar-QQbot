@@ -1,10 +1,12 @@
-# DSH 三期：上下文回复决策
+# DSH 三期：上下文回复决策（历史实验）
 
-> 2026-10-23：旧三期 A 扩展已暂停，转为保留实验检查点；第一、二节保留已提交基础能力，未提交的第三节代码不纳入 V2 候选。下文为历史设计与验收记录，不再代表下一步实施安排。当前以 [V2 稳定发布 → V3 独立构建](../releases/v2-stable-plan.md) 为准。
+> 轻量版提示：本页描述旧 `v2.1.0`/历史实验，所述 AI/DSH 工具已从本分支移除；不要在轻量版执行旧启动步骤。需要维护旧系统时使用稳定标签。
+
+> 历史实验标记（2026-10-29）：本页保留旧三期协议、原分节方案及测试证据；未完成章节不再作为本仓库待办，也不代表实验代码已通过验收。V2 转向轻量骰娘，V3 在 Dice-Skill 独立发展。当前任务见[项目进度](../releases/current-progress.md)与[路线](../releases/v2-stable-plan.md)。
 
 更新时间：2026-10-22
 
-## 当前进度：三期 A 第一、二节完成（2026-10-22）
+## 历史进度：三期 A 第一、二节完成（2026-10-22）
 
 按用户“继续完成”的要求恢复推进。已关闭第一节暂停断点，完成第二节 Gateway 决策执行、持久化和 P1 提示词的真实模型协议冒烟。三期整体尚未完成，下一节接入 Bot 窗口已读结算与完整上下文。
 
@@ -37,11 +39,11 @@ Gateway 同时声明 `window_batch_v1` 和 `context_decision_v1`。旧 `SubmitRe
 
 ## 第一节交付
 
-- [共用决策与状态类型](../../nyar_bot/ai/reply_decision.py)：纯标准库实现，Bot 不导入 Gateway/DSH SDK/Pydantic。
-- [Gateway 决策契约](../../services/dsh_gateway/decision_contracts.py)：独立于旧 `SubmitRequest` / `RequestView`，成功结果可为回复或沉默。
-- [客户端结果解析](../../nyar_bot/ai/dsh_gateway_client.py)：校验请求、快照、域、开关版本、策略/提示词版本、原回复锚点和期限；尚未加入三期提交/轮询方法。
-- [P0 输出约定](../../resources/prompts/dsh_reply_decision_contract.md)：严格的 `reply/silence` JSON、原因枚举、输入信任边界及人格优先级；不是已部署的 P1 提示词。
-- [固定夹具和测试](../../tests/test_reply_decisions.py)：回复、沉默、格式错误、超时、关联信息伪造、过期恢复与旧契约兼容。
+- [共用决策与状态类型](https://github.com/WingWhite-Hzm/Nyar-QQbot/blob/e313223de1bc8547ca242f4b7cad77c16e5bc974/nyar_bot/ai/reply_decision.py)：纯标准库实现，Bot 不导入 Gateway/DSH SDK/Pydantic。
+- [Gateway 决策契约](https://github.com/WingWhite-Hzm/Nyar-QQbot/blob/e313223de1bc8547ca242f4b7cad77c16e5bc974/services/dsh_gateway/decision_contracts.py)：独立于旧 `SubmitRequest` / `RequestView`，成功结果可为回复或沉默。
+- [客户端结果解析](https://github.com/WingWhite-Hzm/Nyar-QQbot/blob/e313223de1bc8547ca242f4b7cad77c16e5bc974/nyar_bot/ai/dsh_gateway_client.py)：校验请求、快照、域、开关版本、策略/提示词版本、原回复锚点和期限；尚未加入三期提交/轮询方法。
+- [P0 输出约定](https://github.com/WingWhite-Hzm/Nyar-QQbot/blob/e313223de1bc8547ca242f4b7cad77c16e5bc974/resources/prompts/dsh_reply_decision_contract.md)：严格的 `reply/silence` JSON、原因枚举、输入信任边界及人格优先级；不是已部署的 P1 提示词。
+- [固定夹具和测试](https://github.com/WingWhite-Hzm/Nyar-QQbot/blob/e313223de1bc8547ca242f4b7cad77c16e5bc974/tests/test_reply_decisions.py)：回复、沉默、格式错误、超时、关联信息伪造、过期恢复与旧契约兼容。
 
 `invalid_decision` 是结构化决策错误的独立错误码；空输出为 `empty_response`，超时为 `timeout`，均不能计入正常沉默。
 
@@ -52,7 +54,7 @@ Gateway 同时声明 `window_batch_v1` 和 `context_decision_v1`。旧 `SubmitRe
 - Worker 严格解析模型 JSON，再将决策与动作原子落盘。`reply` 生成一个锚定原消息的动作，`silence` 的动作为空，不能创建投递回执。查询和重启恢复不再次调用模型；重启时仍处于 running 的请求标为 `gateway_restarted`，不冒充已读。
 - 结构化调用直接保留 JSON，不使用普通回复的思考标签正则清洗。SDK 运行时按冻结的系统提示词切换；决策采用独立、一次性的 session，不恢复隐藏历史，也不写入二期聊天会话。第三节提供明确的同域上下文。
 - 模型完成时超过发送期限的有效决策仍可落盘，动作保留原期限，供 Bot 后续结算已读及阻止迟到发送；排队时已过期、取消或 reset 的请求不会发布有效决策。同域 reset 取消尚未完成的决策，旧接口行为保持兼容。
-- [提示词渲染器](../../services/dsh_gateway/decision_prompt.py) 与 [P1 模板](../../resources/prompts/dsh_reply_decision_v1.md) 独立于调度。支持 `private_active_v1` / `group_restrained_v1`，拒绝未知或域不匹配的版本。后续修改提示词/策略应使用新版本；现有请求继续使用已冻结内容。
+- [提示词渲染器](https://github.com/WingWhite-Hzm/Nyar-QQbot/blob/e313223de1bc8547ca242f4b7cad77c16e5bc974/services/dsh_gateway/decision_prompt.py) 与 [P1 模板](https://github.com/WingWhite-Hzm/Nyar-QQbot/blob/e313223de1bc8547ca242f4b7cad77c16e5bc974/resources/prompts/dsh_reply_decision_v1.md) 独立于调度。支持 `private_active_v1` / `group_restrained_v1`，拒绝未知或域不匹配的版本。后续修改提示词/策略应使用新版本；现有请求继续使用已冻结内容。
 
 第二节仅接收能够完整装入现有 50 条/12000 字符边界的周期，严格核对消息总数和摘要，拒绝伪装为完整周期的部分批次。第三节必须增加超量分段协议和完整周期协调，不能逐段回复或把未展示消息标为已读。
 
@@ -85,7 +87,7 @@ Gateway 同时声明 `window_batch_v1` 和 `context_decision_v1`。旧 `SubmitRe
 
 发送失败不能恢复未读；沉默后无新消息不调用模型；未送达正文不能进入“Bot 已发送历史”。`.ai off/reset`、版本变化和迟到结果抑制需要在第三、四节接入，不由本节的纯状态类型替代。
 
-## 验证和下一步
+## 历史验证与原接续方案（不再执行）
 
 自动化和合成冒烟不代表三期已上线，仍需完成 Bot 侧第三、四节和第五节灰度。当前未变更现有二期运行配置、消息库和聊天会话。
 
@@ -105,4 +107,4 @@ Gateway 同时声明 `window_batch_v1` 和 `context_decision_v1`。旧 `SubmitRe
 .\.venv-dsh\Scripts\python.exe tools/probe_dsh_reply_decision.py --report .codex-tmp/phase3-decision-probe.json
 ```
 
-下一步从第三节开始：在 Bot 侧冻结本轮全部待处理消息并持久化请求关联；补齐超量分段读取后的一次最终决策；区分已读结算与投递结果；构建同域已接收消息和实际已发送 Bot 正文的上下文。随后第四节接入恢复、显式开关/域名单、状态查询和二期回滚，最后进入第五节评测及灰度。
+原接续方案曾计划从第三节开始：冻结完整周期、超量分段、同域上下文与已读结算，再接入恢复及灰度。该安排已经停止，当前按[轻量化路线](../releases/v2-stable-plan.md)推进；保留实验代码与证据供追溯。

@@ -1,4 +1,3 @@
-import asyncio
 import unittest
 
 from nyar_bot.core.action import Action
@@ -26,8 +25,6 @@ class CommandRegistryTest(unittest.TestCase):
         expected_names = (
             "help",
             "admin",
-            "ai",
-            "rag",
             "replay",
             "nickname",
             "attributes",
@@ -75,28 +72,6 @@ class CommandRegistryTest(unittest.TestCase):
             [],
         )
 
-    def test_dispatch_async_awaits_async_handler(self):
-        called_handlers: list[str] = []
-
-        async def first(context, services):
-            called_handlers.append("first")
-            return [Action.reply_text("异步匹配")]
-
-        def second(context, services):
-            called_handlers.append("second")
-            return [Action.reply_text("不应执行")]
-
-        registry = CommandRegistry(
-            [
-                RegisteredCommand("first", first),
-                RegisteredCommand("second", second),
-            ]
-        )
-
-        actions = asyncio.run(registry.dispatch_async(make_context(), CommandServices()))
-
-        self.assertEqual(actions[0].content, "异步匹配")
-        self.assertEqual(called_handlers, ["first"])
 
     def test_dispatch_rejects_async_handler(self):
         async def first(context, services):
@@ -104,7 +79,7 @@ class CommandRegistryTest(unittest.TestCase):
 
         registry = CommandRegistry([RegisteredCommand("first", first)])
 
-        with self.assertRaisesRegex(RuntimeError, "dispatch_async"):
+        with self.assertRaisesRegex(RuntimeError, "仅支持同步"):
             registry.dispatch(make_context(), CommandServices())
 
     def test_duplicate_command_name_is_rejected(self):

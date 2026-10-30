@@ -1,12 +1,10 @@
 import base64
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, call, patch
 
 from nyar_bot.adapters.qq_message import (
-    ActionExpiredError,
     ActionExecutionError,
     ImageSendError,
     ImageUploadError,
@@ -112,7 +110,7 @@ class ActionExecutionTest(unittest.IsolatedAsyncioTestCase):
     async def test_async_sent_callback_is_awaited(self):
         api = AsyncMock()
         on_sent = AsyncMock()
-        action = Action.reply_text("回复内容", delivery_action_id="act_001")
+        action = Action.reply_text("回复内容")
 
         await execute_actions(
             api,
@@ -123,93 +121,28 @@ class ActionExecutionTest(unittest.IsolatedAsyncioTestCase):
 
         on_sent.assert_awaited_once_with(action, "group", "group-1")
 
-    async def test_failed_callback_receives_uncertain_send_error(self):
-        api = AsyncMock()
-        api.post_group_message.return_value = None
-        on_failed = AsyncMock()
-        action = Action.reply_text("回复内容", delivery_action_id="act_001")
 
+    async def test_failed_batch_stops_and_records_only_successful_actions(self):
+        api, on_sent = AsyncMock(), Mock()
+        api.post_group_message.side_effect = [{"id": "ok"}, None]
+        actions = [Action.reply_text("first"), Action.reply_text("failed"), Action.reply_text("unreached")]
         with self.assertRaises(TextSendError):
-            await execute_actions(
-                api,
-                make_context("group"),
-                [action],
-                on_failed=on_failed,
-            )
+            await execute_actions(api, make_context(), actions, on_sent=on_sent)
+        self.assertEqual(api.post_group_message.await_count, 2)
+        on_sent.assert_called_once_with(actions[0], "group", "group-1")
 
-        callback_args = on_failed.await_args.args
-        self.assertEqual(callback_args[:3], (action, "group", "group-1"))
-        self.assertIsInstance(callback_args[3], TextSendError)
-
-    async def test_reply_expiring_during_presend_callback_is_not_sent(self):
-        for chat_type in ("group", "private"):
-            with self.subTest(chat_type=chat_type):
-                api = AsyncMock()
-                on_sent = AsyncMock()
-                on_failed = AsyncMock()
-                now = datetime(2026, 10, 18, tzinfo=timezone.utc)
-                expires_at = now + timedelta(seconds=1)
-                action = Action.reply_text("过期回复", expires_at=expires_at)
-                with patch("nyar_bot.adapters.qq_message.datetime") as clock:
-                    clock.now.return_value = now
-
-                    async def before_send(*_):
-                        clock.now.return_value = expires_at
-                        return True
-
-                    await execute_actions(
-                        api, make_context(chat_type), [action],
-                        on_before_send=before_send, on_sent=on_sent,
-                        on_failed=on_failed,
-                    )
-
-                api.post_group_message.assert_not_awaited()
-                api.post_c2c_message.assert_not_awaited()
-                on_sent.assert_not_awaited()
-                on_failed.assert_awaited_once()
-                self.assertIsInstance(on_failed.await_args.args[3], ActionExpiredError)
-
-    async def test_expired_reply_is_suppressed_before_qq_api_call(self):
-        api = AsyncMock()
-        on_sent = AsyncMock()
-        on_failed = AsyncMock()
-        action = Action.reply_text(
-            "已过期回复",
-            delivery_action_id="act_expired",
-            expires_at=datetime.now(timezone.utc) - timedelta(seconds=1),
-        )
-
-        await execute_actions(
-            api,
-            make_context("group"),
-            [action],
-            on_sent=on_sent,
-            on_failed=on_failed,
-        )
-
-        api.post_group_message.assert_not_awaited()
-        on_sent.assert_not_awaited()
-        callback_args = on_failed.await_args.args
-        self.assertEqual(callback_args[:3], (action, "group", "group-1"))
-        self.assertIsInstance(callback_args[3], ActionExpiredError)
-
-    async def test_before_send_callback_can_suppress_a_tracked_reply(self):
-        api = AsyncMock()
-        on_before_send = AsyncMock(return_value=False)
-        on_sent = AsyncMock()
-        action = Action.reply_text("duplicate", delivery_action_id="act_duplicate")
-
-        await execute_actions(
-            api,
-            make_context("group"),
-            [action],
-            on_before_send=on_before_send,
-            on_sent=on_sent,
-        )
-
-        on_before_send.assert_awaited_once_with(action, "group", "group-1")
-        api.post_group_message.assert_not_awaited()
-        on_sent.assert_not_awaited()
+    async def test_mixed_actions_keep_reply_sequence_and_actual_targets(self):
+        api, on_sent = AsyncMock(), Mock()
+        api.post_group_file.return_value = {"file_info": "media"}
+        actions = [Action.none(), Action.reply_text("first"),
+                   Action.send_text("private", "other", "active"),
+                   Action.send_image("image", "https://example.com/a.png"),
+                   Action.reply_text("last")]
+        await execute_actions(api, make_context(), actions, on_sent=on_sent)
+        self.assertEqual([c.kwargs["msg_seq"] for c in api.post_group_message.await_args_list], [1, 2, 3])
+        self.assertNotIn("msg_id", api.post_c2c_message.await_args.kwargs)
+        self.assertEqual([c.args[1:] for c in on_sent.call_args_list],
+                         [("group", "group-1"), ("private", "other"), ("group", "group-1"), ("group", "group-1")])
 
     async def test_reply_image_uploads_group_url_then_sends_media(self):
         api = AsyncMock()

@@ -31,7 +31,18 @@ def _check_path(name: str) -> None:
     parts = tuple(part.lower() for part in path.parts)
     if not parts or path.is_absolute() or ".." in parts or "\\" in name or ":" in name:
         raise ReleaseError(f"非法发布路径: {name}")
-    runtime_dirs = {".git", ".venv", ".venv-dsh", "venv", "env", ".codex-tmp", "__pycache__", "logs", "models", "llama.cpp", "chat"}
+    # 此工具属于轻量分支，不能将旧完整提交误标为轻量发行版。
+    # 历史 docs/dsh 文档不参与运行，允许保留；外部模型启动器也继续保留。
+    retired_roots = {("nyar_bot", "ai"), ("services", "dsh_gateway")}
+    retired_files = {
+        "requirements-dsh.txt", "requirements-rag.txt",
+        "nyar_bot/commands/ai.py", "nyar_bot/commands/rag.py",
+        "tools/run_with_local_llama.py",
+    }
+    if (parts[:2] in retired_roots or path.as_posix().lower() in retired_files
+            or parts[0] == "tools" and "dsh" in path.stem.lower()):
+        raise ReleaseError(f"轻量发布包包含已退役 AI/DSH 组件，请选择完成解耦后的提交: {name}")
+    runtime_dirs = {".git", ".venv", ".venv-dsh", ".venv313", "venv", "env", ".codex-tmp", "__pycache__", "logs", "models", "llama.cpp", "chat"}
     private_files = {"account.json", "config.json", "reply_templates.json", "help_topics.json", ".env"}
     if (any(part in runtime_dirs for part in parts) or parts[-1] in private_files
             or parts[0] == "data" and name != "data/.gitkeep"

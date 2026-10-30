@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Literal
 
 
@@ -25,22 +24,10 @@ class Action:
 
     image_path: str = ""
     image_url: str = ""
-    delivery_action_id: str = ""
-    expires_at: datetime | None = None
 
     @staticmethod
-    def reply_text(
-        content: str,
-        *,
-        delivery_action_id: str = "",
-        expires_at: datetime | None = None,
-    ) -> "Action":
-        return Action(
-            type="reply_text",
-            content=content,
-            delivery_action_id=delivery_action_id,
-            expires_at=expires_at,
-        )
+    def reply_text(content: str) -> "Action":
+        return Action(type="reply_text", content=content)
 
     @staticmethod
     def send_text(

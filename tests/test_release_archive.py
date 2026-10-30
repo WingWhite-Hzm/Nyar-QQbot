@@ -61,7 +61,7 @@ class ReleaseArchiveTest(unittest.TestCase):
         self.assertFalse((Path(self.temp.name) / "one").exists())
 
     def test_paths_reject_secrets_traversal_and_allow_examples(self):
-        for name in ("config.json", "data/x.json", "a/.env", "x/key.pem", "../main.py", "C:/main.py", "asset/picture/x.png"):
+        for name in ("config.json", "data/x.json", "a/.env", "x/key.pem", "../main.py", "C:/main.py", "asset/picture/x.png", ".venv313/Scripts/python.exe"):
             with self.subTest(name=name), self.assertRaises(ReleaseError):
                 _check_path(name)
         for name in ("config.example.json", "data/.gitkeep", "asset/picture/.gitkeep", "tests/fixtures/request.json"):
@@ -77,3 +77,31 @@ class ReleaseArchiveTest(unittest.TestCase):
         self.commit()
         with self.assertRaises(ReleaseError):
             self.build()
+
+    def test_retired_components_in_commit_block_lightweight_release(self):
+        for name in (
+            'services/dsh_gateway/__init__.py', 'nyar_bot/ai/runtime.py',
+            'requirements-dsh.txt', 'requirements-rag.txt',
+            'tools/run_dsh_stack.py', 'tools/run_with_local_llama.py',
+            'nyar_bot/commands/ai.py', 'nyar_bot/commands/rag.py',
+        ):
+            with self.subTest(name=name):
+                path = self.root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('retired fixture', encoding='utf-8')
+                self.commit()
+                with self.assertRaisesRegex(ReleaseError, '已退役 AI/DSH'):
+                    self.build()
+                self.assertFalse((Path(self.temp.name) / 'one').exists())
+                path.unlink()
+
+    def test_history_and_independent_launcher_remain_packagable(self):
+        for name in ('docs/dsh/phase1-contract.md', 'tools/run_local_model.py'):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('preserved fixture', encoding='utf-8')
+        self.commit()
+        result = self.build()
+        with zipfile.ZipFile(result['archive']) as archive:
+            self.assertTrue(any(n.endswith('/docs/dsh/phase1-contract.md') for n in archive.namelist()))
+            self.assertTrue(any(n.endswith('/tools/run_local_model.py') for n in archive.namelist()))
