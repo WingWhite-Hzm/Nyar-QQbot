@@ -1,6 +1,6 @@
 # Nyar-QQbot 使用指南
 
-> 当前分支是 V2 轻量化开发版：骰娘核心已解除 AI/DSH 依赖，尚未发布或完成真实 QQ 验收。V3 在独立 Dice-Skill 项目推进。迁移现有部署前阅读[迁移说明](docs/releases/v2-lightweight-migration.md)，进度见[当前记录](docs/releases/current-progress.md)。
+> **v2.3.0 轻量骰娘**正在准备发布。离线验证已通过，真实 QQ 验收待完成。V3 在独立 Dice-Skill 项目推进。[发布笔记](docs/releases/v2.3.0.md) · [迁移说明](docs/releases/v2-lightweight-migration.md) · [当前进度](docs/releases/current-progress.md)
 
 Nyar-QQbot 是一个基于 QQ 官方机器人接口的 TRPG/骰点机器人，提供骰点、角色卡、检定、昵称、跑团辅助。轻量版保留确定性的业务命令与本地回放，不提供 AI 对话、记忆或 RAG。
 
@@ -130,13 +130,13 @@ Copy-Item help_topics.example.json help_topics.json
 
 ## 6. 独立启动本地模型（可选维护工具）
 
-`llama.cpp` 是需保持原样的外部程序依赖；轻量骰娘不会使用、修改或管理其目录。仍需给 DSH 等调用方提供模型服务时，可独立运行：
+需要单独启动本地模型服务时，可使用可选维护工具：
 
 ```powershell
-python tools/run_local_model.py --server "E:/coding/python/Nyar-QQbot/llama.cpp/llama-server.exe" --model "E:/Model/你的模型.gguf" -- --host 127.0.0.1 --port 8080
+python tools/run_local_model.py --server "E:/tools/llama-server/llama-server.exe" --model "E:/Model/你的模型.gguf" -- --host 127.0.0.1 --port 8080
 ```
 
-按实际路径替换参数；`--` 后参数交给 llama-server。该工具只在前台运行指定程序，不读取 QQ 账号/AI 配置，不连接 QQ，也不接管已经运行的模型服务。它使用完整运行目录加载 DLL；本次不迁移或启动该外部程序。
+按实际路径替换参数；`--` 后参数交给 llama-server。该工具只在前台运行指定程序，不读取 QQ 账号/AI 配置，不连接 QQ，也不接管已经运行的模型服务。它使用完整运行目录加载 DLL。
 
 ## 7. 测试
 
